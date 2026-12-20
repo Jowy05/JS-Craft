@@ -1,0 +1,160 @@
+package dev.jowy05.jscraft.ui
+
+import android.app.Activity
+import android.content.Intent
+import android.os.Bundle
+import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.View
+import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.TextView
+import dev.jowy05.jscraft.JsCraftApp
+import dev.jowy05.jscraft.R
+import dev.jowy05.jscraft.core.ServerManager
+import dev.jowy05.jscraft.model.ServerConfig
+import dev.jowy05.jscraft.model.ServerRuntimeState
+import dev.jowy05.jscraft.model.ServerStatus
+
+class MainActivity : Activity(), ServerManager.Listener {
+    private lateinit var listContainer: LinearLayout
+    private val app get() = JsCraftApp.instance
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Ui.applyEdgeToEdge(this)
+        setContentView(R.layout.activity_main)
+
+        listContainer = findViewById(R.id.serverListContainer)
+
+        val btnSettings = findViewById<ImageButton>(R.id.btnAppSettings)
+        (btnSettings.layoutParams as? android.widget.FrameLayout.LayoutParams)?.let { lp ->
+            lp.topMargin = Ui.statusBarHeight(this) + Ui.dp(this, 8)
+            btnSettings.layoutParams = lp
+        }
+        btnSettings.setOnClickListener {
+            startActivity(Intent(this, AppSettingsActivity::class.java))
+        }
+
+        findViewById<View>(R.id.btnCreateServer).setOnClickListener {
+            startActivity(Intent(this, CreateServerActivity::class.java))
+        }
+
+        if (intent.getBooleanExtra("auto_start_last", false)) {
+            val lastId = app.prefs.lastActiveServerId
+            if (!lastId.isNullOrEmpty() && app.repository.loadServer(lastId) != null) {
+                openServer(lastId, autoStart = true)
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        app.serverManager.addListener(this)
+        renderServers()
+    }
+
+    override fun onPause() {
+        app.serverManager.removeListener(this)
+        super.onPause()
+    }
+
+    override fun onServerStateChanged(serverId: String, state: ServerRuntimeState) {
+        renderServers()
+    }
+
+    private fun renderServers() {
+        listContainer.removeAllViews()
+        val servers = app.repository.listServers()
+        if (servers.isEmpty()) {
+            val empty = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(Ui.dp(this@MainActivity, 12), Ui.dp(this@MainActivity, 44), Ui.dp(this@MainActivity, 12), Ui.dp(this@MainActivity, 24))
+                addView(TextView(this@MainActivity).apply {
+                    text = "Aún no tienes ningún servidor"
+                    setTextColor(getColor(R.color.text_primary))
+                    textSize = 17f
+                    typeface = android.graphics.Typeface.SERIF
+                    gravity = Gravity.CENTER
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = "Pulsa «Crear servidor» abajo para preparar tu primer mundo Soulshale 100 % Vanilla."
+                    setTextColor(getColor(R.color.text_secondary))
+                    textSize = 13.5f
+                    gravity = Gravity.CENTER
+                    setPadding(0, Ui.dp(this@MainActivity, 8), 0, 0)
+                })
+            }
+            listContainer.addView(empty)
+            return
+        }
+
+        val inflater = LayoutInflater.from(this)
+        for (srv in servers) {
+            val row = inflater.inflate(R.layout.item_server_row, listContainer, false)
+            bindRow(row, srv)
+            listContainer.addView(row)
+        }
+    }
+
+    private fun bindRow(row: View, srv: ServerConfig) {
+        val state = app.serverManager.getState(srv.id)
+        val tvName = row.findViewById<TextView>(R.id.tvServerName)
+        val dot = row.findViewById<View>(R.id.vStatusDot)
+        val tvStatus = row.findViewById<TextView>(R.id.tvServerStatus)
+        val btnAction = row.findViewById<ImageButton>(R.id.btnRowAction)
+
+        tvName.text = srv.name
+        when (state.status) {
+            ServerStatus.ONLINE -> {
+                dot.setBackgroundResource(R.drawable.dot_online)
+                tvStatus.text = "En línea · ${state.onlineCount}/${state.maxPlayers} jugadores"
+                btnAction.setImageResource(R.drawable.ic_chevron_right)
+                btnAction.setOnClickListener { openServer(srv.id, autoStart = false) }
+            }
+            ServerStatus.STARTING -> {
+                dot.setBackgroundResource(R.drawable.dot_starting)
+                tvStatus.text = "Iniciando · ${state.startPercent} %"
+                btnAction.setImageResource(R.drawable.ic_chevron_right)
+                btnAction.setOnClickListener { openServer(srv.id, autoStart = false) }
+            }
+            ServerStatus.SLEEPING -> {
+                dot.setBackgroundResource(R.drawable.dot_stopped)
+                tvStatus.text = "En reposo"
+                btnAction.setImageResource(R.drawable.ic_moon)
+                btnAction.setOnClickListener { openServer(srv.id, autoStart = false) }
+            }
+            ServerStatus.STOPPING -> {
+                dot.setBackgroundResource(R.drawable.dot_starting)
+                tvStatus.text = "Deteniendo…"
+                btnAction.setImageResource(R.drawable.ic_chevron_right)
+                btnAction.setOnClickListener { openServer(srv.id, autoStart = false) }
+            }
+            ServerStatus.ERROR -> {
+                dot.setBackgroundResource(R.drawable.dot_starting)
+                tvStatus.text = "Error · toca para ver consola"
+                btnAction.setImageResource(R.drawable.ic_play)
+                btnAction.setOnClickListener { openServer(srv.id, autoStart = true) }
+            }
+            ServerStatus.STOPPED -> {
+                dot.setBackgroundResource(R.drawable.dot_stopped)
+                tvStatus.text = "Detenido"
+                btnAction.setImageResource(R.drawable.ic_play)
+                btnAction.setOnClickListener { openServer(srv.id, autoStart = true) }
+            }
+        }
+
+        row.findViewById<View>(R.id.rowRoot).setOnClickListener {
+            openServer(srv.id, autoStart = false)
+        }
+    }
+
+    private fun openServer(serverId: String, autoStart: Boolean) {
+        val intent = Intent(this, ServerDetailActivity::class.java).apply {
+            putExtra(ServerDetailActivity.EXTRA_SERVER_ID, serverId)
+            putExtra(ServerDetailActivity.EXTRA_AUTO_START, autoStart)
+        }
+        startActivity(intent)
+    }
+}

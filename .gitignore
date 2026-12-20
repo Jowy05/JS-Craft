@@ -1,0 +1,14 @@
+.gradle/
+.kotlin/
+build/
+app/build/
+app/src/main/jniLibs/arm64-v8a/libsoulshale.so
+local.properties
+*.jks
+*.keystore
+.idea/
+.claude/
+native/soulshale/target/
+native/soulshale/
+apk/
+*.apk

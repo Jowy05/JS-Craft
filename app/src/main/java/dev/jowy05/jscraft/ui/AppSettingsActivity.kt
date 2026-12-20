@@ -1,0 +1,185 @@
+package dev.jowy05.jscraft.ui
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import dev.jowy05.jscraft.JsCraftApp
+import dev.jowy05.jscraft.R
+
+class AppSettingsActivity : Activity() {
+    private val app get() = JsCraftApp.instance
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        render()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        render()
+    }
+
+    private fun render() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(getColor(R.color.bg_root))
+        }
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(Ui.dp(this@AppSettingsActivity, 8), Ui.dp(this@AppSettingsActivity, 10), Ui.dp(this@AppSettingsActivity, 16), Ui.dp(this@AppSettingsActivity, 10))
+            addView(ImageButton(this@AppSettingsActivity).apply {
+                setImageResource(R.drawable.ic_back)
+                setBackgroundResource(R.drawable.bg_row_ripple)
+                setPadding(Ui.dp(this@AppSettingsActivity, 10), Ui.dp(this@AppSettingsActivity, 10), Ui.dp(this@AppSettingsActivity, 10), Ui.dp(this@AppSettingsActivity, 10))
+                setOnClickListener { finish() }
+            })
+            addView(TextView(this@AppSettingsActivity).apply {
+                text = "Ajustes de JS-Craft"
+                setTextColor(getColor(R.color.text_primary))
+                textSize = 20f
+                typeface = Typeface.SERIF
+                setPadding(Ui.dp(this@AppSettingsActivity, 8), 0, 0, 0)
+            })
+        }
+        root.addView(topBar)
+        root.addView(Ui.divider(this))
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        val isOwner = app.kioskManager.isDeviceOwner()
+        val battOk = app.kioskManager.isBatteryOptimizationIgnored()
+        val gestures = app.kioskManager.isGestureNavigationEnabled()
+        val tel = app.serverManager.readDeviceTelemetry()
+        val binExists = app.serverManager.binaryFile().exists()
+        val binSizeMb = if (binExists) app.serverManager.binaryFile().length() / (1024 * 1024) else 0L
+
+        body.addView(Ui.navRow(
+            this, R.drawable.ic_monitor,
+            "Device Owner (Modo kiosco real)",
+            if (isOwner) "Activo · bloqueo total habilitado" else "Inactivo · toca para copiar comando ADB",
+            trailingText = if (isOwner) "OK" else "ADB",
+            showChevron = !isOwner
+        ) {
+            if (!isOwner) {
+                Ui.copyToClipboard(this, "ADB Device Owner", app.kioskManager.adbProvisionCommand())
+            } else {
+                Toast.makeText(this, "Device Owner activo correctamente", Toast.LENGTH_SHORT).show()
+            }
+        })
+        body.addView(Ui.divider(this))
+
+        body.addView(Ui.navRow(
+            this, R.drawable.ic_battery,
+            "Optimización de batería",
+            if (battOk) "Sin restricciones (recomendado)" else "Restringida · toca para excluir JS-Craft",
+            trailingText = if (battOk) "OK" else "Abrir"
+        ) {
+            try {
+                val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(i)
+            } catch (_: Exception) {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+        })
+        body.addView(Ui.divider(this))
+
+        if (gestures) {
+            body.addView(Ui.navRow(
+                this, R.drawable.ic_warning,
+                "Navegación por gestos detectada",
+                "En Xiaomi se recomienda usar 3 botones para que el modo kiosco no se rompa",
+                showChevron = false
+            ) {})
+            body.addView(Ui.divider(this))
+        }
+
+        body.addView(Ui.switchRow(
+            this, R.drawable.ic_lock,
+            "Activar modo kiosco al encender server",
+            "Bloquea la pantalla en el servidor automáticamente",
+            "No bloquear automáticamente",
+            app.prefs.kioskAutoLock
+        ) { app.prefs.kioskAutoLock = it })
+        body.addView(Ui.divider(this))
+
+        body.addView(Ui.switchRow(
+            this, R.drawable.ic_cpu,
+            "Suspender otras apps durante el server",
+            "Congela apps de terceros (requiere Device Owner)",
+            "Dejar otras apps activas",
+            app.prefs.kioskSuspendApps
+        ) { app.prefs.kioskSuspendApps = it })
+        body.addView(Ui.divider(this))
+
+        body.addView(Ui.switchRow(
+            this, R.drawable.ic_clock,
+            "Abrir automáticamente al encender el móvil",
+            "Relanza el último servidor tras reiniciar",
+            "Inicio manual",
+            app.prefs.kioskAutoStartOnBoot
+        ) { app.prefs.kioskAutoStartOnBoot = it })
+        body.addView(Ui.divider(this))
+
+        body.addView(Ui.navRow(
+            this, R.drawable.ic_server_stack,
+            "Motor Soulshale (ARM64 Android)",
+            if (binExists) "v0.1.0-beta.35+mc26.4.1 · $binSizeMb MB · Apache-2.0" else "Binario no empaquetado",
+            showChevron = false
+        ) {})
+        body.addView(Ui.divider(this))
+
+        body.addView(Ui.navRow(
+            this, R.drawable.ic_database,
+            "Estado del dispositivo",
+            "RAM libre: ${tel.availRamMb} MB / ${tel.totalRamMb} MB · IP: ${tel.localIp} · ${tel.batteryPct}% (${tel.batteryTempC} °C)",
+            showChevron = false
+        ) {})
+        body.addView(Ui.divider(this))
+
+        body.addView(Ui.navRow(
+            this, R.drawable.ic_shield,
+            "Licencias y atribución (Apache 2.0)",
+            "Soulshale © 2026 Hannes Thöne · JS-Craft by Jowy05",
+            showChevron = true
+        ) {
+            showLicenseDialog()
+        })
+        body.addView(Ui.divider(this))
+
+        root.addView(ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            addView(body)
+        })
+        setContentView(root)
+    }
+
+    private fun showLicenseDialog() {
+        val text = try {
+            assets.open("licenses/SOULSHALE-NOTICE.txt").bufferedReader().readText()
+        } catch (_: Exception) {
+            "Soulshale — Apache License 2.0 (https://github.com/hthoene/soulshale)"
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Licencias (Apache 2.0)")
+            .setMessage(text)
+            .setPositiveButton("Cerrar", null)
+            .show()
+    }
+}

@@ -1,0 +1,258 @@
+﻿diff --git a/crates/soulshale-abi/src/target.rs b/crates/soulshale-abi/src/target.rs
+index 6844f47..b226e85 100644
+--- a/crates/soulshale-abi/src/target.rs
++++ b/crates/soulshale-abi/src/target.rs
+@@ -23,6 +23,7 @@ const fn triple() -> &'static str {
+         "x86_64-unknown-linux-musl": "x86_64", "linux", "musl";
+         "aarch64-unknown-linux-gnu": "aarch64", "linux", "gnu";
+         "aarch64-unknown-linux-musl": "aarch64", "linux", "musl";
++        "aarch64-linux-android": "aarch64", "android", "";
+         "riscv64gc-unknown-linux-gnu": "riscv64", "linux", "gnu";
+         "x86_64-apple-darwin": "x86_64", "macos", "";
+         "aarch64-apple-darwin": "aarch64", "macos", "";
+diff --git a/crates/soulshale-platform/src/native/limits.rs b/crates/soulshale-platform/src/native/limits.rs
+index 3850a4c..bb18212 100644
+--- a/crates/soulshale-platform/src/native/limits.rs
++++ b/crates/soulshale-platform/src/native/limits.rs
+@@ -5,7 +5,7 @@ use crate::limits::{HeldMemory, Limits, ProcessStats};
+ 
+ #[cfg(target_os = "linux")]
+ mod cgroup;
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "android"))]
+ mod proc;
+ mod process;
+ 
+@@ -83,9 +83,9 @@ impl Limits for Native {
+ 
+     #[inline]
+     fn allowed_cpus() -> Option<usize> {
+-        #[cfg(target_os = "linux")]
++        #[cfg(any(target_os = "linux", target_os = "android"))]
+         return proc::allowed_cpus();
+-        #[cfg(not(target_os = "linux"))]
++        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+         None
+     }
+ 
+@@ -106,17 +106,17 @@ impl Limits for Native {
+ 
+     #[inline]
+     fn total_memory() -> Option<u64> {
+-        #[cfg(target_os = "linux")]
++        #[cfg(any(target_os = "linux", target_os = "android"))]
+         return proc::meminfo("MemTotal:");
+-        #[cfg(not(target_os = "linux"))]
++        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+         None
+     }
+ 
+     #[inline]
+     fn available_memory() -> Option<u64> {
+-        #[cfg(target_os = "linux")]
++        #[cfg(any(target_os = "linux", target_os = "android"))]
+         return proc::meminfo("MemAvailable:");
+-        #[cfg(not(target_os = "linux"))]
++        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+         None
+     }
+ 
+@@ -135,17 +135,17 @@ impl Limits for Native {
+ 
+     #[inline]
+     fn cpu_model() -> Option<String> {
+-        #[cfg(target_os = "linux")]
++        #[cfg(any(target_os = "linux", target_os = "android"))]
+         return proc::cpu_model();
+-        #[cfg(not(target_os = "linux"))]
++        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+         None
+     }
+ 
+     #[inline]
+     fn steal_share() -> f64 {
+-        #[cfg(target_os = "linux")]
++        #[cfg(any(target_os = "linux", target_os = "android"))]
+         return proc::steal_share();
+-        #[cfg(not(target_os = "linux"))]
++        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+         0.0
+     }
+ 
+diff --git a/crates/soulshale-platform/src/native/limits/proc.rs b/crates/soulshale-platform/src/native/limits/proc.rs
+index a5519db..449574f 100644
+--- a/crates/soulshale-platform/src/native/limits/proc.rs
++++ b/crates/soulshale-platform/src/native/limits/proc.rs
+@@ -76,6 +76,7 @@ pub(super) fn steal_share() -> f64 {
+ }
+ 
+ /// `MADV_PAGEOUT` on every read-only file mapping of `/proc/self/maps`.
++#[cfg(target_os = "linux")]
+ pub(super) fn page_out_program() {
+     for (start, end, _) in program_mappings() {
+         advise(start, end - start, libc::MADV_PAGEOUT);
+@@ -84,6 +85,7 @@ pub(super) fn page_out_program() {
+ 
+ /// `madvise` on a range of the program's read-only file mappings with an advice that keeps
+ /// what the pages contain. A failure changes nothing.
++#[cfg(target_os = "linux")]
+ fn advise(start: usize, len: usize, advice: libc::c_int) {
+     // SAFETY: the range lies in a read-only file mapping of this process; `MADV_PAGEOUT` only
+     // reclaims its pages and `MADV_NOHUGEPAGE` only marks them, both keep what they contain.
+@@ -95,6 +97,7 @@ fn advise(start: usize, len: usize, advice: libc::c_int) {
+ /// Bytes of the program's code one page fault reads from the file at most after
+ /// [`small_program_reads`]: the code the tick runs is spread over the whole program, and with
+ /// a read-ahead of megabytes every fault would bring in megabytes around it.
++#[cfg(target_os = "linux")]
+ const PROGRAM_PIECE: usize = 64 << 10;
+ 
+ /// Splits every executable file mapping into mappings of [`PROGRAM_PIECE`]: Linux (6.17 on)
+@@ -102,6 +105,7 @@ const PROGRAM_PIECE: usize = 64 << 10;
+ /// pieces differ only in `MADV_NOHUGEPAGE`, which changes nothing for mappings far below a huge
+ /// page; `MADV_RANDOM` would bound the read as well, but reclaim then ignores the accesses and
+ /// drops the code the program runs first.
++#[cfg(target_os = "linux")]
+ pub(super) fn small_program_reads() {
+     for (start, end, exec) in program_mappings() {
+         if !exec {
+@@ -114,6 +118,7 @@ pub(super) fn small_program_reads() {
+ }
+ 
+ /// The read-only file mappings of `/proc/self/maps`: start, end and whether they are code.
++#[cfg(target_os = "linux")]
+ fn program_mappings() -> Vec<(usize, usize, bool)> {
+     let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else {
+         return Vec::new();
+diff --git a/crates/soulshale-storage/src/files.rs b/crates/soulshale-storage/src/files.rs
+index 9183016..b486905 100644
+--- a/crates/soulshale-storage/src/files.rs
++++ b/crates/soulshale-storage/src/files.rs
+@@ -67,7 +67,16 @@ fn keep_previous(path: &Path) {
+     let old = with_suffix(path, "_old");
+     let kept = match fs::remove_file(&old) {
+         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+-        _ => fs::hard_link(path, &old).or_else(|_| fs::write(&old, fs::read(path)?)),
++        _ => {
++            #[cfg(target_os = "android")]
++            {
++                fs::read(path).and_then(|bytes| fs::write(&old, bytes))
++            }
++            #[cfg(not(target_os = "android"))]
++            {
++                fs::hard_link(path, &old).or_else(|_| fs::write(&old, fs::read(path)?))
++            }
++        }
+     };
+     if let Err(e) = kept {
+         log::warn!(
+diff --git a/crates/soulshale-storage/src/format/journal.rs b/crates/soulshale-storage/src/format/journal.rs
+index 2456e63..e2ed753 100644
+--- a/crates/soulshale-storage/src/format/journal.rs
++++ b/crates/soulshale-storage/src/format/journal.rs
+@@ -169,9 +169,15 @@ pub(super) fn staged(
+             let side = job
+                 .target
+                 .with_file_name(path.file_name().ok_or_else(|| conflict(&path))?);
++            #[cfg(target_os = "android")]
++            fs::rename(&path, &side)?;
++            #[cfg(not(target_os = "android"))]
+             fs::hard_link(&path, &side)?;
+             linked.push(side);
+         }
++        #[cfg(target_os = "android")]
++        fs::rename(&staged.target, &job.target)?;
++        #[cfg(not(target_os = "android"))]
+         fs::hard_link(&staged.target, &job.target)?;
+         linked.push(job.target.clone());
+         files::sync_parent(&job.target)?;
+diff --git a/crates/soulshale-storage/src/vwr.rs b/crates/soulshale-storage/src/vwr.rs
+index 87bc829..10c021e 100644
+--- a/crates/soulshale-storage/src/vwr.rs
++++ b/crates/soulshale-storage/src/vwr.rs
+@@ -176,7 +176,20 @@ fn initialize(path: &Path) -> io::Result<()> {
+     index[8..12].copy_from_slice(&sum.to_le_bytes());
+     let result = fs::write_all_at(&file, &head, 0)
+         .and_then(|()| file.sync_all())
+-        .and_then(|()| fs::hard_link(&tmp, path));
++        .and_then(|()| {
++            #[cfg(target_os = "android")]
++            {
++                if path.try_exists()? {
++                    Err(io::Error::from(io::ErrorKind::AlreadyExists))
++                } else {
++                    fs::rename(&tmp, path)
++                }
++            }
++            #[cfg(not(target_os = "android"))]
++            {
++                fs::hard_link(&tmp, path)
++            }
++        });
+     drop(file);
+     let _ = fs::remove_file(tmp);
+     result?;
+diff --git a/crates/soulshale/src/alloc.rs b/crates/soulshale/src/alloc.rs
+index fe58850..95609ce 100644
+--- a/crates/soulshale/src/alloc.rs
++++ b/crates/soulshale/src/alloc.rs
+@@ -347,7 +347,7 @@ unsafe impl std::alloc::GlobalAlloc for Allocator {
+ /// Freed pages go back after 10 ms (mimalloc's default; 100 ms for arena pages) instead of at
+ /// once: the same RSS after load (the server's memory releases force it), and a page of its
+ /// own ([`Allocator`]) freed and asked for again soon after is not faulted in anew (#412).
+-#[cfg(all(target_os = "linux", alloc = "mimalloc"))]
++#[cfg(all(any(target_os = "linux", target_os = "android"), alloc = "mimalloc"))]
+ #[used]
+ #[unsafe(link_section = ".init_array.00100")]
+ static MIMALLOC_DEFAULTS: extern "C" fn() = {
+diff --git a/crates/soulshale/src/control.rs b/crates/soulshale/src/control.rs
+index db86877..99acc95 100644
+--- a/crates/soulshale/src/control.rs
++++ b/crates/soulshale/src/control.rs
+@@ -218,6 +218,16 @@ fn peer_uid(_stream: &UnixStream) -> Option<nix::unistd::Uid> {
+ 
+ /// Binds the socket at `path`, replacing a stale socket file; only owner and group may use it.
+ fn bind(path: &Path) -> io::Result<UnixListener> {
++    #[cfg(any(target_os = "linux", target_os = "android"))]
++    if let Some(name) = path.to_str().and_then(|s| s.strip_prefix('@')) {
++        #[cfg(target_os = "linux")]
++        use std::os::linux::net::SocketAddrExt;
++        #[cfg(target_os = "android")]
++        use std::os::android::net::SocketAddrExt;
++        use std::os::unix::net::SocketAddr;
++        let addr = SocketAddr::from_abstract_name(name)?;
++        return UnixListener::bind_addr(&addr);
++    }
+     if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+         std::fs::remove_file(path)?;
+     }
+@@ -254,6 +264,10 @@ impl Control {
+             return;
+         }
+         let admin = peer_is_admin(&stream);
++        #[cfg(target_os = "android")]
++        if !admin {
++            return;
++        }
+         let Ok(writer) = stream.try_clone() else {
+             return;
+         };
+diff --git a/crates/soulshale/src/main.rs b/crates/soulshale/src/main.rs
+index 3958e93..f09d649 100644
+--- a/crates/soulshale/src/main.rs
++++ b/crates/soulshale/src/main.rs
+@@ -381,7 +381,14 @@ fn start_logging(dir: &Path) -> Option<soulshale_config::Config> {
+ #[cfg(unix)]
+ fn control_socket(config: Option<&soulshale_config::Config>, dir: &Path) -> Option<PathBuf> {
+     let path = &config?.server.admin.control_socket;
+-    (!path.is_empty()).then(|| dir.join(path))
++    if path.is_empty() {
++        return None;
++    }
++    #[cfg(any(target_os = "linux", target_os = "android"))]
++    if path.starts_with('@') {
++        return Some(PathBuf::from(path));
++    }
++    Some(dir.join(path))
+ }
+ 
+ /// Ctrl-C and SIGTERM, installed before the server starts.

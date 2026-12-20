@@ -1,0 +1,924 @@
+package dev.jowy05.jscraft.ui
+
+import android.app.AlertDialog
+import android.content.Intent
+import android.graphics.Typeface
+import android.net.Uri
+import android.provider.Settings
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+import dev.jowy05.jscraft.JsCraftApp
+import dev.jowy05.jscraft.R
+import dev.jowy05.jscraft.model.DeviceTelemetry
+import dev.jowy05.jscraft.model.ServerConfig
+import dev.jowy05.jscraft.model.ServerProfile
+import dev.jowy05.jscraft.model.ServerRuntimeState
+import dev.jowy05.jscraft.model.ServerStatus
+import dev.jowy05.jscraft.model.WorldFormat
+import dev.jowy05.jscraft.ui.views.QrCodeView
+import dev.jowy05.jscraft.ui.views.TpsSparklineView
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class ServerSettingsPanels(
+    private val activity: ServerDetailActivity
+) {
+    private val app get() = JsCraftApp.instance
+
+    private fun wrapScroll(content: LinearLayout): View {
+        return ScrollView(activity).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(content)
+        }
+    }
+
+    private fun bottomSaveButton(label: String = "Guardar", onClick: () -> Unit): View {
+        return LinearLayout(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Ui.dp(activity, 46)
+            ).apply {
+                val m = Ui.dp(activity, 16)
+                setMargins(m, Ui.dp(activity, 18), m, Ui.dp(activity, 20))
+            }
+            setBackgroundResource(R.drawable.bg_btn_secondary)
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            addView(TextView(activity).apply {
+                text = label
+                setTextColor(activity.getColor(R.color.text_primary))
+                textSize = 15f
+            })
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun editTextDialog(title: String, initial: String, numeric: Boolean = false, onOk: (String) -> Unit) {
+        val input = EditText(activity).apply {
+            setText(initial)
+            setSelection(initial.length)
+            if (numeric) inputType = InputType.TYPE_CLASS_NUMBER
+            setTextColor(activity.getColor(R.color.text_primary))
+            setBackgroundResource(R.drawable.bg_input)
+            val p = Ui.dp(activity, 12)
+            setPadding(p, p, p, p)
+        }
+        val box = LinearLayout(activity).apply {
+            setPadding(Ui.dp(activity, 20), Ui.dp(activity, 12), Ui.dp(activity, 20), 0)
+            addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle(title)
+            .setView(box)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Aceptar") { _, _ -> onOk(input.text.toString().trim()) }
+            .show()
+    }
+
+    fun buildConnection(cfg: ServerConfig, state: ServerRuntimeState, tel: DeviceTelemetry): View {
+        var draft = cfg
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        fun rebuild() {
+            list.removeAllViews()
+            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Puerto Java", "TCP ${draft.javaPort}", monoSubtitle = true) {
+                editTextDialog("Puerto Java (TCP)", draft.javaPort.toString(), numeric = true) { v ->
+                    v.toIntOrNull()?.coerceIn(1024, 65535)?.let { draft = draft.copy(javaPort = it); rebuild() }
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.switchRow(activity, R.drawable.ic_link, "Túnel", "Activado", "Desactivado", draft.tunnelEnabled) { on ->
+                if (on && !draft.onlineMode && !draft.tunnelConfirmOffline) {
+                    activity.showOfflineTunnelSheet(
+                        initialWhitelist = draft.whitelist,
+                        onConfirm = { enableWl ->
+                            draft = draft.copy(tunnelEnabled = true, tunnelConfirmOffline = true, whitelist = enableWl)
+                            saveAndApplyTunnel(draft)
+                            rebuild()
+                        },
+                        onCancel = { rebuild() }
+                    )
+                } else {
+                    draft = draft.copy(tunnelEnabled = on)
+                    rebuild()
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(activity, R.drawable.ic_globe, "Subdominio", draft.tunnelName.ifEmpty { "Automático" }, monoSubtitle = draft.tunnelName.isNotEmpty()) {
+                editTextDialog("Subdominio del túnel (a-z, 0-9, -)", draft.tunnelName) { v ->
+                    val clean = v.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9-]"), "").take(32)
+                    draft = draft.copy(tunnelName = clean)
+                    rebuild()
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            val tunnelHost = state.tunnelAddress.ifEmpty {
+                if (draft.tunnelName.isNotEmpty()) "${draft.tunnelName}.tunnel.soulshale.org"
+                else "Sin conectar aún"
+            }
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 14))
+                setBackgroundResource(R.drawable.bg_row_ripple)
+                addView(ImageView(activity).apply {
+                    setImageResource(R.drawable.ic_link)
+                    layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 20), Ui.dp(activity, 20)).apply {
+                        marginEnd = Ui.dp(activity, 14)
+                    }
+                })
+                addView(TextView(activity).apply {
+                    text = tunnelHost
+                    setTextColor(activity.getColor(R.color.text_primary))
+                    textSize = 13.5f
+                    typeface = Typeface.MONOSPACE
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                addView(ImageView(activity).apply {
+                    setImageResource(R.drawable.ic_copy)
+                    layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 18), Ui.dp(activity, 18))
+                })
+                setOnClickListener {
+                    if (tunnelHost.contains(".")) Ui.copyToClipboard(activity, "Dirección túnel", tunnelHost)
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            if (state.tunnelCaptchaUrl != null) {
+                list.addView(Ui.navRow(activity, R.drawable.ic_shield, "Verificar túnel (QR)", "Se requiere verificación Turnstile") {
+                    activity.openSubPage(ServerDetailActivity.SubPage.TUNNEL_QR)
+                })
+                list.addView(Ui.divider(activity))
+            }
+
+            val localAddr = "${tel.localIp}:${draft.javaPort}"
+            list.addView(Ui.navRow(activity, R.drawable.ic_monitor, "IP local", localAddr, showChevron = false, monoSubtitle = true) {
+                Ui.copyToClipboard(activity, "IP local", localAddr)
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.switchRow(activity, R.drawable.ic_gamepad, "Bedrock", "Activado", "Desactivado", draft.bedrockEnabled) {
+                draft = draft.copy(bedrockEnabled = it); rebuild()
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Puerto UDP/TCP", draft.bedrockPort.toString(), monoSubtitle = true) {
+                editTextDialog("Puerto Bedrock (UDP/TCP)", draft.bedrockPort.toString(), numeric = true) { v ->
+                    v.toIntOrNull()?.coerceIn(1024, 65535)?.let { draft = draft.copy(bedrockPort = it); rebuild() }
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.switchRow(activity, R.drawable.ic_globe, "Xbox Live", "Activado", "Sin verificar (solo LAN)", draft.bedrockOnlineMode) {
+                draft = draft.copy(bedrockOnlineMode = it); rebuild()
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(activity, R.drawable.ic_sliders, "Prefijo", draft.bedrockPrefix.ifEmpty { "(ninguno)" }) {
+                editTextDialog("Prefijo de nombres Bedrock", draft.bedrockPrefix) { v ->
+                    draft = draft.copy(bedrockPrefix = v.take(4)); rebuild()
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            // Info banner matching mockup 3
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 4))
+                addView(ImageView(activity).apply {
+                    setImageResource(R.drawable.ic_warning)
+                    layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 18), Ui.dp(activity, 18)).apply {
+                        marginEnd = Ui.dp(activity, 12)
+                    }
+                })
+                addView(TextView(activity).apply {
+                    text = "El túnel solo admite Java. Bedrock externo requiere abrir el puerto UDP."
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    textSize = 12.5f
+                })
+            })
+
+            list.addView(bottomSaveButton("Guardar") {
+                saveAndApplyTunnel(draft)
+                Toast.makeText(activity, "Conexión guardada", Toast.LENGTH_SHORT).show()
+            })
+        }
+
+        rebuild()
+        return wrapScroll(list)
+    }
+
+    private fun saveAndApplyTunnel(cfg: ServerConfig) {
+        activity.updateServerConfig(cfg)
+        val state = app.serverManager.getState(cfg.id)
+        if (state.status == ServerStatus.ONLINE) {
+            if (cfg.tunnelEnabled) {
+                if (cfg.tunnelName.isNotEmpty()) {
+                    app.serverManager.runCommand(cfg.id, "soulshale tunnel name ${cfg.tunnelName}") {}
+                }
+                val cmd = if (cfg.onlineMode) "soulshale tunnel on" else "soulshale tunnel on confirm"
+                app.serverManager.runCommand(cfg.id, cmd) {}
+            } else {
+                app.serverManager.runCommand(cfg.id, "soulshale tunnel off") {}
+            }
+        }
+    }
+
+    fun buildTunnelQr(state: ServerRuntimeState): View {
+        val url = state.tunnelCaptchaUrl ?: "https://tunnel.soulshale.org"
+        val box = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(Ui.dp(activity, 24), Ui.dp(activity, 28), Ui.dp(activity, 24), Ui.dp(activity, 24))
+
+            val qrSize = Ui.dp(activity, 236)
+            addView(QrCodeView(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(qrSize, qrSize)
+                setContent(url)
+            })
+
+            addView(TextView(activity).apply {
+                text = "Escanea el código con otro dispositivo\no abre el enlace en un navegador."
+                setTextColor(activity.getColor(R.color.text_primary))
+                textSize = 14.5f
+                gravity = Gravity.CENTER
+                setPadding(0, Ui.dp(activity, 26), 0, Ui.dp(activity, 22))
+            })
+
+            addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                addView(ProgressBar(activity).apply {
+                    layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 22), Ui.dp(activity, 22)).apply {
+                        marginEnd = Ui.dp(activity, 12)
+                    }
+                })
+                addView(TextView(activity).apply {
+                    text = if (state.tunnelCaptchaUrl != null) "Esperando verificación…" else "Sin captcha pendiente"
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    textSize = 14f
+                })
+            })
+
+            addView(View(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(1, Ui.dp(activity, 28))
+            })
+
+            addView(bottomSaveButton("Copiar enlace") {
+                Ui.copyToClipboard(activity, "Verificación túnel", url)
+            })
+            addView(bottomSaveButton("Volver") {
+                activity.popSubPage()
+            }.apply {
+                (layoutParams as LinearLayout.LayoutParams).topMargin = Ui.dp(activity, 4)
+            })
+        }
+        return wrapScroll(box)
+    }
+
+    fun buildPerformance(cfg: ServerConfig, state: ServerRuntimeState, tel: DeviceTelemetry): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        // Top TPS + Uptime + Sparkline matching mockup 4
+        list.addView(LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(Ui.dp(activity, 16), Ui.dp(activity, 12), Ui.dp(activity, 16), Ui.dp(activity, 8))
+            addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                addView(LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(View(activity).apply {
+                        layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 8), Ui.dp(activity, 8)).apply {
+                            marginEnd = Ui.dp(activity, 7)
+                        }
+                        setBackgroundResource(
+                            if (state.status == ServerStatus.ONLINE) R.drawable.dot_online else R.drawable.dot_stopped
+                        )
+                    })
+                    addView(TextView(activity).apply {
+                        text = if (state.status == ServerStatus.ONLINE) "En línea" else "Detenido"
+                        setTextColor(activity.getColor(R.color.text_primary))
+                        textSize = 14.5f
+                    })
+                })
+                addView(TextView(activity).apply {
+                    text = if (state.status == ServerStatus.ONLINE) String.format(Locale.US, "%.1f TPS", state.tps) else "— TPS"
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    textSize = 13f
+                    typeface = Typeface.MONOSPACE
+                    setPadding(0, Ui.dp(activity, 3), 0, 0)
+                })
+            })
+            addView(TextView(activity).apply {
+                text = if (state.status == ServerStatus.ONLINE) "${state.uptimeMinutes} min" else "—"
+                setTextColor(activity.getColor(R.color.text_secondary))
+                textSize = 13f
+                typeface = Typeface.MONOSPACE
+            })
+        })
+
+        list.addView(TpsSparklineView(activity).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(activity, 56)).apply {
+                setMargins(Ui.dp(activity, 12), 0, Ui.dp(activity, 12), Ui.dp(activity, 8))
+            }
+            setSamples(state.tpsHistory)
+        })
+        list.addView(Ui.divider(activity))
+
+        fun metricRow(icon: Int, label: String, value: String) {
+            list.addView(Ui.navRow(activity, icon, label, trailingText = value, showChevron = false) {})
+            list.addView(Ui.divider(activity))
+        }
+
+        val online = state.status == ServerStatus.ONLINE
+        metricRow(R.drawable.ic_clock, "MSPT medio", if (online) String.format(Locale.US, "%.1f ms", state.msptMean) else "—")
+        metricRow(R.drawable.ic_sliders, "P95", if (online) String.format(Locale.US, "%.1f ms", state.msptP95) else "—")
+        metricRow(R.drawable.ic_world, "Chunks", if (online) state.chunks.toString() else "0")
+        metricRow(R.drawable.ic_users, "Entidades", if (online) state.entities.toString() else "0")
+        metricRow(R.drawable.ic_cpu, "RAM usada", "${state.serverRamMb} MB")
+        metricRow(R.drawable.ic_cpu, "RAM libre", "${tel.availRamMb} MB")
+        metricRow(R.drawable.ic_battery, "Batería", "${tel.batteryPct} %")
+        metricRow(R.drawable.ic_thermometer, "Temperatura", String.format(Locale.US, "%.1f °C", tel.batteryTempC))
+        metricRow(
+            R.drawable.ic_link,
+            "Relay",
+            if (state.tunnelRelayMs >= 0) "${state.tunnelRelayMs} ms" else if (state.tunnelAddress.isNotEmpty()) "Conectado" else "Inactivo"
+        )
+
+        list.addView(Ui.navRow(activity, R.drawable.ic_sliders, "Recursos", "${cfg.profile.label} · Visión ${cfg.viewDistance} · ${cfg.computeThreads} hilos") {
+            activity.openSubPage(ServerDetailActivity.SubPage.RESOURCES)
+        })
+        list.addView(Ui.divider(activity))
+        list.addView(Ui.navRow(activity, R.drawable.ic_database, "Memoria y reposo", if (cfg.autoMemory) "Automática · ${cfg.worldFormat.label}" else "${cfg.manualMemoryMb} MiB · ${cfg.worldFormat.label}") {
+            activity.openSubPage(ServerDetailActivity.SubPage.MEMORY)
+        })
+        list.addView(Ui.divider(activity))
+
+        return wrapScroll(list)
+    }
+
+    fun buildResources(cfg: ServerConfig): View {
+        var draft = cfg
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        fun radioRow(profile: ServerProfile, selected: Boolean, onPick: () -> Unit): LinearLayout {
+            return LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_row_ripple)
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 14))
+                isClickable = true
+                addView(Ui.radioIndicator(activity, selected))
+                addView(LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    addView(TextView(activity).apply {
+                        text = profile.label
+                        setTextColor(activity.getColor(R.color.text_primary))
+                        textSize = 15.5f
+                    })
+                    addView(TextView(activity).apply {
+                        text = profile.desc
+                        setTextColor(activity.getColor(R.color.text_secondary))
+                        textSize = 12.5f
+                        setPadding(0, Ui.dp(activity, 2), 0, 0)
+                    })
+                })
+                setOnClickListener { onPick() }
+            }
+        }
+
+        fun sliderRow(icon: Int, label: String, min: Int, max: Int, current: Int, unit: String, onChange: (Int) -> Unit): LinearLayout {
+            val valTv = TextView(activity).apply {
+                text = "$current $unit".trim()
+                setTextColor(activity.getColor(R.color.text_secondary))
+                textSize = 13.5f
+                typeface = Typeface.MONOSPACE
+            }
+            return LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 14))
+                addView(LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(ImageView(activity).apply {
+                        setImageResource(icon)
+                        layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 20), Ui.dp(activity, 20)).apply {
+                            marginEnd = Ui.dp(activity, 12)
+                        }
+                    })
+                    addView(TextView(activity).apply {
+                        text = label
+                        setTextColor(activity.getColor(R.color.text_primary))
+                        textSize = 15f
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    addView(valTv)
+                })
+                addView(SeekBar(activity).apply {
+                    this.max = max - min
+                    progress = (current - min).coerceIn(0, max - min)
+                    setPadding(0, Ui.dp(activity, 10), 0, 0)
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                            val v = min + p
+                            valTv.text = "$v $unit".trim()
+                            onChange(v)
+                        }
+                        override fun onStartTrackingTouch(sb: SeekBar?) {}
+                        override fun onStopTrackingTouch(sb: SeekBar?) {}
+                    })
+                })
+            }
+        }
+
+        fun rebuild() {
+            list.removeAllViews()
+            for (p in ServerProfile.entries) {
+                list.addView(radioRow(p, draft.profile == p) { draft = draft.copy(profile = p); rebuild() })
+            }
+            list.addView(Ui.divider(activity))
+            list.addView(sliderRow(R.drawable.ic_globe, "Visión", 4, 16, draft.viewDistance, "chunks") {
+                draft = draft.copy(viewDistance = it)
+            })
+            list.addView(Ui.divider(activity))
+            list.addView(sliderRow(R.drawable.ic_world, "Simulación", 3, 12, draft.simulationDistance, "chunks") {
+                draft = draft.copy(simulationDistance = it)
+            })
+            list.addView(Ui.divider(activity))
+            list.addView(sliderRow(R.drawable.ic_cpu, "Hilos de cálculo", 1, 6, draft.computeThreads, "") {
+                draft = draft.copy(computeThreads = it)
+            })
+            list.addView(Ui.divider(activity))
+            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Memoria y reposo") {
+                activity.updateServerConfig(draft)
+                activity.openSubPage(ServerDetailActivity.SubPage.MEMORY)
+            })
+            list.addView(Ui.divider(activity))
+            list.addView(bottomSaveButton("Guardar") {
+                activity.updateServerConfig(draft)
+                Toast.makeText(activity, "Recursos guardados (reinicia para aplicar hilos)", Toast.LENGTH_SHORT).show()
+            })
+        }
+
+        rebuild()
+        return wrapScroll(list)
+    }
+
+    fun buildMemory(cfg: ServerConfig): View {
+        var draft = cfg
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        fun radioItem(title: String, desc: String, selected: Boolean, onPick: () -> Unit): LinearLayout {
+            return LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_row_ripple)
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 12), Ui.dp(activity, 16), Ui.dp(activity, 12))
+                isClickable = true
+                addView(Ui.radioIndicator(activity, selected))
+                addView(LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    addView(TextView(activity).apply {
+                        text = title
+                        setTextColor(activity.getColor(R.color.text_primary))
+                        textSize = 15f
+                    })
+                    addView(TextView(activity).apply {
+                        text = desc
+                        setTextColor(activity.getColor(R.color.text_secondary))
+                        textSize = 12.5f
+                    })
+                })
+                setOnClickListener { onPick() }
+            }
+        }
+
+        fun rebuild() {
+            list.removeAllViews()
+            list.addView(TextView(activity).apply {
+                text = "RAM"
+                setTextColor(activity.getColor(R.color.text_primary))
+                textSize = 15f
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 4))
+            })
+            list.addView(radioItem("Automática", "Ajusta la memoria según el dispositivo.", draft.autoMemory) {
+                draft = draft.copy(autoMemory = true); rebuild()
+            })
+            list.addView(radioItem("Manual", "Usa un presupuesto fijo de memoria.", !draft.autoMemory) {
+                draft = draft.copy(autoMemory = false); rebuild()
+            })
+
+            if (!draft.autoMemory) {
+                list.addView(Ui.navRow(activity, 0, "Presupuesto", trailingText = "${draft.manualMemoryMb} MiB", showChevron = false) {
+                    editTextDialog("Presupuesto de RAM (MiB)", draft.manualMemoryMb.toString(), numeric = true) { v ->
+                        v.toIntOrNull()?.coerceIn(256, 6144)?.let { draft = draft.copy(manualMemoryMb = it); rebuild() }
+                    }
+                })
+            }
+            list.addView(TextView(activity).apply {
+                text = "Al 85 % se reduce la distancia de visión automáticamente."
+                setTextColor(activity.getColor(R.color.text_secondary))
+                textSize = 12.5f
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 4), Ui.dp(activity, 16), Ui.dp(activity, 14))
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(activity, R.drawable.ic_clock, "Pausa sin jugadores", trailingText = "${draft.pauseWhenEmptySec} s", showChevron = false) {
+                editTextDialog("Segundos antes de pausar ticks (0 = nunca)", draft.pauseWhenEmptySec.toString(), numeric = true) { v ->
+                    v.toIntOrNull()?.coerceIn(0, 3600)?.let { draft = draft.copy(pauseWhenEmptySec = it); rebuild() }
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.switchRow(activity, R.drawable.ic_database, "Liberar caché en reposo", "Activado (60 s)", "Desactivado", draft.releaseWhenEmpty) {
+                draft = draft.copy(releaseWhenEmpty = it)
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(TextView(activity).apply {
+                text = "Formato del mundo"
+                setTextColor(activity.getColor(R.color.text_primary))
+                textSize = 15f
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 4))
+            })
+            for (wf in WorldFormat.entries) {
+                list.addView(radioItem(wf.label, wf.desc, draft.worldFormat == wf) {
+                    draft = draft.copy(worldFormat = wf); rebuild()
+                })
+            }
+
+            list.addView(bottomSaveButton("Guardar") {
+                activity.updateServerConfig(draft)
+                Toast.makeText(activity, "Memoria y reposo guardados", Toast.LENGTH_SHORT).show()
+            })
+        }
+
+        rebuild()
+        return wrapScroll(list)
+    }
+
+    fun buildWorld(cfg: ServerConfig, state: ServerRuntimeState): View {
+        var draft = cfg
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        fun rebuild() {
+            list.removeAllViews()
+            list.addView(Ui.navRow(activity, R.drawable.ic_world, "Nombre", draft.name) {
+                editTextDialog("Nombre del servidor", draft.name) { if (it.isNotEmpty()) { draft = draft.copy(name = it); rebuild() } }
+            })
+            list.addView(Ui.divider(activity))
+            list.addView(Ui.navRow(activity, R.drawable.ic_terminal, "MOTD", draft.motd) {
+                editTextDialog("Mensaje del servidor (MOTD)", draft.motd) { if (it.isNotEmpty()) { draft = draft.copy(motd = it); rebuild() } }
+            })
+            list.addView(Ui.divider(activity))
+            list.addView(Ui.navRow(activity, R.drawable.ic_gamepad, "Modo de juego", draft.gamemode) {
+                val modes = arrayOf("survival", "creative", "adventure", "spectator")
+                AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Modo de juego")
+                    .setItems(modes) { _, i -> draft = draft.copy(gamemode = modes[i]); rebuild() }
+                    .show()
+            })
+            list.addView(Ui.divider(activity))
+            list.addView(Ui.navRow(activity, R.drawable.ic_shield, "Dificultad", draft.difficulty) {
+                val diffs = arrayOf("peaceful", "easy", "normal", "hard")
+                AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Dificultad")
+                    .setItems(diffs) { _, i ->
+                        draft = draft.copy(difficulty = diffs[i])
+                        if (state.status == ServerStatus.ONLINE) {
+                            app.serverManager.runCommand(draft.id, "difficulty ${diffs[i]}") {}
+                        }
+                        rebuild()
+                    }.show()
+            })
+            list.addView(Ui.divider(activity))
+            list.addView(Ui.switchRow(activity, R.drawable.ic_warning, "Modo Hardcore", "Activado", "Desactivado", draft.hardcore) {
+                draft = draft.copy(hardcore = it)
+            })
+            list.addView(Ui.divider(activity))
+            list.addView(Ui.navRow(activity, R.drawable.ic_globe, "Semilla", draft.seed.ifEmpty { "Aleatoria" }) {
+                editTextDialog("Semilla (para mundos nuevos)", draft.seed) { draft = draft.copy(seed = it); rebuild() }
+            })
+            list.addView(Ui.divider(activity))
+            list.addView(Ui.navRow(activity, R.drawable.ic_server_stack, "Versiones Java aceptadas", draft.multiversion) {
+                editTextDialog("Versiones (\"all\" = 1.20 a 26.4.1)", draft.multiversion) {
+                    draft = draft.copy(multiversion = it.ifEmpty { "all" }); rebuild()
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            val sizeMb = app.repository.worldSizeBytes(draft.id) / (1024 * 1024)
+            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Tamaño del mundo", "$sizeMb MB en almacenamiento interno", showChevron = false) {})
+            list.addView(Ui.divider(activity))
+
+            list.addView(bottomSaveButton("Guardar") {
+                activity.updateServerConfig(draft)
+                Toast.makeText(activity, "Ajustes de mundo guardados", Toast.LENGTH_SHORT).show()
+            })
+
+            if (state.status == ServerStatus.STOPPED || state.status == ServerStatus.ERROR) {
+                list.addView(bottomSaveButton("Eliminar servidor") {
+                    AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                        .setTitle("Eliminar «${draft.name}»")
+                        .setMessage("Se borrarán el mundo, copias de seguridad y configuración. Esta acción no se puede deshacer.")
+                        .setNegativeButton("Cancelar", null)
+                        .setPositiveButton("Eliminar") { _, _ ->
+                            app.repository.deleteServer(draft.id)
+                            activity.finish()
+                        }.show()
+                }.apply {
+                    ((this as LinearLayout).getChildAt(0) as TextView).setTextColor(activity.getColor(R.color.status_danger))
+                })
+            }
+        }
+
+        rebuild()
+        return wrapScroll(list)
+    }
+
+    fun buildAccess(cfg: ServerConfig, state: ServerRuntimeState): View {
+        var draft = cfg
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        fun rebuild() {
+            list.removeAllViews()
+            list.addView(Ui.switchRow(activity, R.drawable.ic_lock, "Modo Online (Premium)", "Autenticación Mojang", "Sin verificación (LAN/no-premium)", draft.onlineMode) {
+                draft = draft.copy(onlineMode = it)
+            })
+            list.addView(Ui.divider(activity))
+            list.addView(Ui.switchRow(activity, R.drawable.ic_shield, "Lista blanca (Whitelist)", "Solo jugadores permitidos", "Abierto", draft.whitelist) {
+                draft = draft.copy(whitelist = it)
+                if (state.status == ServerStatus.ONLINE) {
+                    app.serverManager.runCommand(draft.id, if (it) "whitelist on" else "whitelist off") {}
+                }
+            })
+            list.addView(Ui.divider(activity))
+            list.addView(Ui.switchRow(activity, R.drawable.ic_ban, "Forzar lista blanca", "Expulsa no autorizados al recargar", "Desactivado", draft.enforceWhitelist) {
+                draft = draft.copy(enforceWhitelist = it)
+            })
+            list.addView(Ui.divider(activity))
+            list.addView(Ui.navRow(activity, R.drawable.ic_users, "Máximo de jugadores", "${draft.maxPlayers} jugadores") {
+                editTextDialog("Máximo de jugadores", draft.maxPlayers.toString(), numeric = true) { v ->
+                    v.toIntOrNull()?.coerceIn(1, 100)?.let { draft = draft.copy(maxPlayers = it); rebuild() }
+                }
+            })
+            list.addView(Ui.divider(activity))
+            list.addView(Ui.navRow(activity, R.drawable.ic_world, "Protección del spawn", "${draft.spawnProtection} bloques") {
+                editTextDialog("Radio de protección del spawn (0 = desactivado)", draft.spawnProtection.toString(), numeric = true) { v ->
+                    v.toIntOrNull()?.coerceIn(0, 256)?.let { draft = draft.copy(spawnProtection = it); rebuild() }
+                }
+            })
+            list.addView(Ui.divider(activity))
+            list.addView(bottomSaveButton("Guardar") {
+                activity.updateServerConfig(draft)
+                Toast.makeText(activity, "Ajustes de acceso guardados", Toast.LENGTH_SHORT).show()
+            })
+        }
+
+        rebuild()
+        return wrapScroll(list)
+    }
+
+    fun buildRules(cfg: ServerConfig, state: ServerRuntimeState): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        if (state.status != ServerStatus.ONLINE) {
+            list.addView(TextView(activity).apply {
+                text = "Inicia el servidor para consultar y modificar las gamerules en vivo."
+                setTextColor(activity.getColor(R.color.text_secondary))
+                textSize = 14f
+                setPadding(Ui.dp(activity, 18), Ui.dp(activity, 24), Ui.dp(activity, 18), Ui.dp(activity, 12))
+            })
+            return wrapScroll(list)
+        }
+
+        val rulesMeta = listOf(
+            "keepInventory" to "Mantener inventario al morir",
+            "doDaylightCycle" to "Ciclo día/noche",
+            "doWeatherCycle" to "Ciclo de clima",
+            "doMobSpawning" to "Aparición de mobs",
+            "mobGriefing" to "Destrucción por mobs (creepers, endermen)",
+            "doFireTick" to "Propagación del fuego",
+            "pvp" to "Combate entre jugadores (PvP)"
+        )
+
+        list.addView(TextView(activity).apply {
+            text = "Cargando reglas del servidor…"
+            setTextColor(activity.getColor(R.color.text_secondary))
+            setPadding(Ui.dp(activity, 16), Ui.dp(activity, 16), Ui.dp(activity, 16), Ui.dp(activity, 16))
+        })
+
+        app.serverManager.queryGamerules(cfg.id) { map ->
+            list.removeAllViews()
+            for ((key, title) in rulesMeta) {
+                val cur = map[key]?.equals("true", true) ?: map[key.lowercase(Locale.ROOT)]?.equals("true", true) ?: (key != "keepInventory")
+                list.addView(Ui.switchRow(activity, R.drawable.ic_sliders, title, "Activado ($key)", "Desactivado ($key)", cur) { on ->
+                    app.serverManager.runCommand(cfg.id, "gamerule $key $on") {
+                        Toast.makeText(activity, "$key = $on", Toast.LENGTH_SHORT).show()
+                    }
+                })
+                list.addView(Ui.divider(activity))
+            }
+        }
+        return wrapScroll(list)
+    }
+
+    fun buildBackups(cfg: ServerConfig, state: ServerRuntimeState): View {
+        var draft = cfg
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val fmt = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
+
+        fun rebuild() {
+            list.removeAllViews()
+            list.addView(Ui.navRow(activity, R.drawable.ic_save, "Crear copia de seguridad ahora", if (state.status == ServerStatus.ONLINE) "En caliente sin desconectar jugadores" else "Inicia el servidor primero") {
+                app.serverManager.createBackup(cfg.id) { ok, msg ->
+                    Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                    if (ok) rebuild()
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Exportar mundo a Vanilla (.zip)", "Formato Anvil compatible con PC / oficial") {
+                val outDir = File(activity.getExternalFilesDir(null) ?: activity.filesDir, "exports").apply { mkdirs() }
+                val dest = File(outDir, "${cfg.id}-vanilla-${System.currentTimeMillis() / 1000}.zip")
+                Toast.makeText(activity, "Exportando mundo…", Toast.LENGTH_SHORT).show()
+                app.serverManager.exportWorldZip(cfg.id, dest) { _, msg ->
+                    Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(activity, R.drawable.ic_clock, "Copia automática cada", if (draft.backupIntervalMin > 0) "${draft.backupIntervalMin} min" else "Desactivada") {
+                editTextDialog("Intervalo en minutos (0 = desactivada)", draft.backupIntervalMin.toString(), numeric = true) { v ->
+                    v.toIntOrNull()?.coerceIn(0, 10080)?.let {
+                        draft = draft.copy(backupIntervalMin = it)
+                        activity.updateServerConfig(draft)
+                        rebuild()
+                    }
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            val backups = app.repository.listBackups(cfg.id)
+            list.addView(TextView(activity).apply {
+                text = "Copias guardadas (${backups.size})"
+                setTextColor(activity.getColor(R.color.text_secondary))
+                textSize = 13f
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 16), Ui.dp(activity, 16), Ui.dp(activity, 6))
+            })
+            if (backups.isEmpty()) {
+                list.addView(TextView(activity).apply {
+                    text = "Todavía no hay copias de seguridad."
+                    setTextColor(activity.getColor(R.color.text_tertiary))
+                    textSize = 13.5f
+                    setPadding(Ui.dp(activity, 16), Ui.dp(activity, 8), Ui.dp(activity, 16), Ui.dp(activity, 16))
+                })
+            } else {
+                for (b in backups) {
+                    val mb = (b.walkTopDown().filter { it.isFile }.sumOf { it.length() } / (1024 * 1024)).coerceAtLeast(1)
+                    list.addView(Ui.navRow(activity, R.drawable.ic_database, b.name, "${fmt.format(Date(b.lastModified()))} · $mb MB", trailingText = "Restaurar", showChevron = false) {
+                        if (state.status != ServerStatus.STOPPED) {
+                            Toast.makeText(activity, "Detén el servidor antes de restaurar", Toast.LENGTH_SHORT).show()
+                        } else {
+                            AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                                .setTitle("Restaurar copia")
+                                .setMessage("¿Restaurar ${b.name}? Se guardará antes el estado actual.")
+                                .setNegativeButton("Cancelar", null)
+                                .setPositiveButton("Restaurar") { _, _ ->
+                                    app.serverManager.restoreBackupOffline(cfg.id, b.name) { _, msg ->
+                                        Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                                    }
+                                }.show()
+                        }
+                    })
+                    list.addView(Ui.divider(activity))
+                }
+            }
+        }
+
+        rebuild()
+        return wrapScroll(list)
+    }
+
+    fun buildDatapacks(cfg: ServerConfig, state: ServerRuntimeState): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        list.addView(Ui.navRow(activity, R.drawable.ic_puzzle, "Importar datapack (.zip)", "Se copiará en world/datapacks/") {
+            activity.launchDatapackPicker()
+        })
+        list.addView(Ui.divider(activity))
+
+        if (state.status == ServerStatus.STOPPED || state.status == ServerStatus.ERROR) {
+            list.addView(Ui.navRow(activity, R.drawable.ic_warning, "Iniciar en modo seguro (--safeMode)", "Arranca solo con el datapack Vanilla si alguno da error") {
+                app.serverManager.startServer(cfg.id, safeMode = true)
+                activity.popToRootTab(0)
+            })
+            list.addView(Ui.divider(activity))
+        }
+
+        val packs = app.repository.listDatapacks(cfg.id)
+        list.addView(TextView(activity).apply {
+            text = "Datapacks instalados (${packs.size})"
+            setTextColor(activity.getColor(R.color.text_secondary))
+            textSize = 13f
+            setPadding(Ui.dp(activity, 16), Ui.dp(activity, 16), Ui.dp(activity, 16), Ui.dp(activity, 6))
+        })
+        if (packs.isEmpty()) {
+            list.addView(TextView(activity).apply {
+                text = "Ningún datapack adicional instalado."
+                setTextColor(activity.getColor(R.color.text_tertiary))
+                textSize = 13.5f
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 8), Ui.dp(activity, 16), Ui.dp(activity, 16))
+            })
+        } else {
+            for (p in packs) {
+                list.addView(Ui.navRow(activity, R.drawable.ic_puzzle, p.name, "${p.length() / 1024} KB", trailingText = "Quitar", showChevron = false) {
+                    p.deleteRecursively()
+                    Toast.makeText(activity, "Eliminado ${p.name}", Toast.LENGTH_SHORT).show()
+                    activity.refreshCurrentView()
+                })
+                list.addView(Ui.divider(activity))
+            }
+        }
+        return wrapScroll(list)
+    }
+
+    fun buildKiosk(): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val isOwner = app.kioskManager.isDeviceOwner()
+        val battOk = app.kioskManager.isBatteryOptimizationIgnored()
+        val gestures = app.kioskManager.isGestureNavigationEnabled()
+
+        list.addView(Ui.navRow(
+            activity, R.drawable.ic_monitor,
+            "Device Owner",
+            if (isOwner) "Activo · Lock Task total habilitado" else "Inactivo · toca para copiar comando ADB",
+            trailingText = if (isOwner) "OK" else "ADB",
+            showChevron = !isOwner
+        ) {
+            if (!isOwner) Ui.copyToClipboard(activity, "ADB", app.kioskManager.adbProvisionCommand())
+        })
+        list.addView(Ui.divider(activity))
+
+        list.addView(Ui.switchRow(activity, R.drawable.ic_lock, "Bloquear pantalla al iniciar server", "Entra en modo kiosco automáticamente", "Sin bloqueo automático", app.prefs.kioskAutoLock) {
+            app.prefs.kioskAutoLock = it
+        })
+        list.addView(Ui.divider(activity))
+
+        list.addView(Ui.switchRow(activity, R.drawable.ic_cpu, "Suspender otras apps de usuario", "Libera CPU y RAM durante la sesión", "Desactivado", app.prefs.kioskSuspendApps) {
+            app.prefs.kioskSuspendApps = it
+        })
+        list.addView(Ui.divider(activity))
+
+        list.addView(Ui.navRow(
+            activity, R.drawable.ic_battery,
+            "Ahorro de batería",
+            if (battOk) "Excluido correctamente" else "Toca para poner en Sin restricciones",
+            trailingText = if (battOk) "OK" else "Ajustar"
+        ) {
+            try {
+                activity.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:${activity.packageName}")
+                })
+            } catch (_: Exception) {
+            }
+        })
+        list.addView(Ui.divider(activity))
+
+        list.addView(Ui.navRow(
+            activity, R.drawable.ic_sliders,
+            "Navegación del sistema",
+            if (gestures) "Gestos activos · cambia a 3 botones en Ajustes" else "3 botones activos (correcto para modo kiosco)",
+            trailingText = if (gestures) "Aviso" else "OK",
+            showChevron = false
+        ) {})
+        list.addView(Ui.divider(activity))
+
+        return wrapScroll(list)
+    }
+}

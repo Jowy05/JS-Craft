@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.JsCraft" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/bg_root</item>
+        <item name="android:colorBackground">@color/bg_root</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@color/bg_root</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:colorPrimary">@color/accent</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:textColorPrimary">@color/text_primary</item>
+        <item name="android:textColorSecondary">@color/text_secondary</item>
+        <item name="android:editTextColor">@color/text_primary</item>
+        <item name="android:textColorHint">@color/text_tertiary</item>
+        <item name="android:windowAnimationStyle">@style/JsCraftWindowAnim</item>
+    </style>
+
+    <style name="JsCraftWindowAnim" parent="@android:style/Animation.Activity">
+        <item name="android:activityOpenEnterAnimation">@anim/fade_in_ease</item>
+        <item name="android:activityOpenExitAnimation">@anim/fade_out_ease</item>
+        <item name="android:activityCloseEnterAnimation">@anim/fade_in_ease</item>
+        <item name="android:activityCloseExitAnimation">@anim/fade_out_ease</item>
+    </style>
+</resources>

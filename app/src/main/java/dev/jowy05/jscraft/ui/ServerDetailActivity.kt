@@ -1,0 +1,1308 @@
+package dev.jowy05.jscraft.ui
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.graphics.Typeface
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.OpenableColumns
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import dev.jowy05.jscraft.JsCraftApp
+import dev.jowy05.jscraft.R
+import dev.jowy05.jscraft.core.ServerManager
+import dev.jowy05.jscraft.model.DeviceTelemetry
+import dev.jowy05.jscraft.model.PlayerRecord
+import dev.jowy05.jscraft.model.ServerConfig
+import dev.jowy05.jscraft.model.ServerRuntimeState
+import dev.jowy05.jscraft.model.ServerStatus
+import dev.jowy05.jscraft.ui.views.HoldToConfirmButton
+import dev.jowy05.jscraft.ui.views.PlayerAvatarView
+import dev.jowy05.jscraft.ui.views.TpsSparklineView
+import java.util.Locale
+
+class ServerDetailActivity : Activity(), ServerManager.Listener {
+    enum class SubPage(val title: String) {
+        NONE(""),
+        PLAYER_LIST("Jugadores"),
+        PLAYER_DETAIL("Jugador"),
+        WORLD("Mundo"),
+        ACCESS("Acceso"),
+        CONNECTION("Conexión"),
+        TUNNEL_QR("Verificar túnel"),
+        PERFORMANCE("Rendimiento"),
+        RESOURCES("Recursos"),
+        MEMORY("Memoria y reposo"),
+        RULES("Reglas"),
+        BACKUPS("Copias de seguridad"),
+        DATAPACKS("Datapacks"),
+        KIOSK("Modo kiosco")
+    }
+
+    private val app get() = JsCraftApp.instance
+    private lateinit var serverId: String
+    private lateinit var config: ServerConfig
+    private lateinit var panels: ServerSettingsPanels
+
+    private var currentTab = 0 // 0=Actividad, 1=Jugadores, 2=Ajustes
+    private var showLiveConsole = false // false=Resumen timeline, true=En directo console
+    private var currentSubPage = SubPage.NONE
+    private var playerListTab = 1 // 0=Operadores, 1=Lista blanca, 2=Baneados
+    private var selectedPlayer: PlayerRecord? = null
+    private var cachedPlayers: List<PlayerRecord> = emptyList()
+    private var lastTelemetry = DeviceTelemetry()
+    private var kioskEngaged = false
+    private var screenSaverOn = false
+    private var lastSaverTapMs = 0L
+    private var shownCaptchaUrl: String? = null
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var suggestRunnable: Runnable? = null
+
+    private lateinit var tvTopTitle: TextView
+    private lateinit var statusHeaderBox: View
+    private lateinit var vHeaderDot: View
+    private lateinit var tvHeaderStatus: TextView
+    private lateinit var tvHeaderMetrics: TextView
+    private lateinit var tvHeaderPlayers: TextView
+    private lateinit var avatarRow: LinearLayout
+    private lateinit var tpsSparkline: TpsSparklineView
+    private lateinit var contentHost: FrameLayout
+    private lateinit var consoleInputArea: View
+    private lateinit var suggestScroll: View
+    private lateinit var suggestContainer: LinearLayout
+    private lateinit var etCommand: EditText
+    private lateinit var runningActionBar: View
+    private lateinit var stoppedActionBar: View
+    private lateinit var bottomBarDivider: View
+    private lateinit var sheetScrim: FrameLayout
+    private lateinit var sheetContainer: LinearLayout
+    private lateinit var screenSaverOverlay: FrameLayout
+    private lateinit var screenSaverContent: LinearLayout
+    private lateinit var tvSaverTitle: TextView
+    private lateinit var tvSaverMetrics: TextView
+
+    private lateinit var tvTabActivity: TextView
+    private lateinit var tvTabPlayers: TextView
+    private lateinit var tvTabSettings: TextView
+    private lateinit var indTabActivity: View
+    private lateinit var indTabPlayers: View
+    private lateinit var indTabSettings: View
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_server_detail)
+
+        serverId = intent.getStringExtra(EXTRA_SERVER_ID) ?: run { finish(); return }
+        config = app.repository.loadServer(serverId) ?: run { finish(); return }
+        panels = ServerSettingsPanels(this)
+        lastTelemetry = app.serverManager.readDeviceTelemetry()
+
+        bindViews()
+        setupListeners()
+
+        if (intent.getBooleanExtra(EXTRA_AUTO_START, false)) {
+            app.serverManager.startServer(serverId)
+        }
+
+        renderHeaderAndBars(app.serverManager.getState(serverId))
+        renderContent()
+    }
+
+    private fun bindViews() {
+        tvTopTitle = findViewById(R.id.tvTopTitle)
+        statusHeaderBox = findViewById(R.id.statusHeaderBox)
+        vHeaderDot = findViewById(R.id.vHeaderDot)
+        tvHeaderStatus = findViewById(R.id.tvHeaderStatus)
+        tvHeaderMetrics = findViewById(R.id.tvHeaderMetrics)
+        tvHeaderPlayers = findViewById(R.id.tvHeaderPlayers)
+        avatarRow = findViewById(R.id.avatarRow)
+        tpsSparkline = findViewById(R.id.tpsSparkline)
+        contentHost = findViewById(R.id.contentHost)
+        consoleInputArea = findViewById(R.id.consoleInputArea)
+        suggestScroll = findViewById(R.id.suggestScroll)
+        suggestContainer = findViewById(R.id.suggestContainer)
+        etCommand = findViewById(R.id.etCommand)
+        runningActionBar = findViewById(R.id.runningActionBar)
+        stoppedActionBar = findViewById(R.id.stoppedActionBar)
+        bottomBarDivider = findViewById(R.id.bottomBarDivider)
+        sheetScrim = findViewById(R.id.sheetScrim)
+        sheetContainer = findViewById(R.id.sheetContainer)
+        screenSaverOverlay = findViewById(R.id.screenSaverOverlay)
+        screenSaverContent = findViewById(R.id.screenSaverContent)
+        tvSaverTitle = findViewById(R.id.tvSaverTitle)
+        tvSaverMetrics = findViewById(R.id.tvSaverMetrics)
+
+        tvTabActivity = findViewById(R.id.tvTabActivity)
+        tvTabPlayers = findViewById(R.id.tvTabPlayers)
+        tvTabSettings = findViewById(R.id.tvTabSettings)
+        indTabActivity = findViewById(R.id.indTabActivity)
+        indTabPlayers = findViewById(R.id.indTabPlayers)
+        indTabSettings = findViewById(R.id.indTabSettings)
+    }
+
+    private fun setupListeners() {
+        findViewById<ImageButton>(R.id.btnBack).setOnClickListener { handleBackAction() }
+        findViewById<ImageButton>(R.id.btnTopGear).setOnClickListener {
+            if (currentSubPage == SubPage.NONE && currentTab == 2) {
+                openSubPage(SubPage.KIOSK)
+            } else {
+                popToRootTab(2)
+            }
+        }
+
+        findViewById<View>(R.id.tabActivity).setOnClickListener { selectMainTab(0) }
+        findViewById<View>(R.id.tabPlayers).setOnClickListener {
+            selectMainTab(1)
+            refreshPlayersList()
+        }
+        findViewById<View>(R.id.tabSettings).setOnClickListener { selectMainTab(2) }
+
+        findViewById<View>(R.id.btnActionSave).setOnClickListener {
+            app.serverManager.saveWorld(serverId) { _, msg ->
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+        findViewById<View>(R.id.btnActionScreen).setOnClickListener { toggleScreenSaver(true) }
+        findViewById<View>(R.id.btnActionStop).setOnClickListener { showStopKioskSheet() }
+        findViewById<View>(R.id.btnStartServer).setOnClickListener {
+            app.serverManager.startServer(serverId)
+        }
+
+        findViewById<View>(R.id.btnSendCommand).setOnClickListener { sendCurrentCommand() }
+        etCommand.setOnEditorActionListener { _, actionId, event ->
+            if (actionId == EditorInfo.IME_ACTION_SEND || event?.keyCode == KeyEvent.KEYCODE_ENTER) {
+                sendCurrentCommand()
+                true
+            } else false
+        }
+        etCommand.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val text = s?.toString() ?: ""
+                suggestRunnable?.let { mainHandler.removeCallbacks(it) }
+                if (text.isBlank()) {
+                    suggestScroll.visibility = View.GONE
+                    return
+                }
+                val r = Runnable {
+                    app.serverManager.suggestCommand(serverId, text) { res ->
+                        renderSuggestions(text, res.start, res.suggestions)
+                    }
+                }
+                suggestRunnable = r
+                mainHandler.postDelayed(r, 140L)
+            }
+        })
+
+        sheetScrim.setOnClickListener { hideBottomSheet() }
+        screenSaverOverlay.setOnClickListener {
+            val now = System.currentTimeMillis()
+            if (now - lastSaverTapMs < 450L) {
+                toggleScreenSaver(false)
+            }
+            lastSaverTapMs = now
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        app.serverManager.addListener(this)
+        val st = app.serverManager.getState(serverId)
+        renderHeaderAndBars(st)
+        maybeEngageKiosk(st)
+        if (currentTab == 1 || currentSubPage == SubPage.PLAYER_LIST) {
+            refreshPlayersList()
+        }
+    }
+
+    override fun onPause() {
+        app.serverManager.removeListener(this)
+        super.onPause()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        handleBackAction()
+    }
+
+    private fun handleBackAction() {
+        if (screenSaverOn) {
+            toggleScreenSaver(false)
+            return
+        }
+        if (sheetScrim.visibility == View.VISIBLE) {
+            hideBottomSheet()
+            return
+        }
+        if (currentSubPage != SubPage.NONE) {
+            popSubPage()
+            return
+        }
+        val st = app.serverManager.getState(serverId)
+        if (st.status == ServerStatus.ONLINE || st.status == ServerStatus.STARTING || st.status == ServerStatus.SLEEPING) {
+            showStopKioskSheet()
+            return
+        }
+        finish()
+    }
+
+    private fun maybeEngageKiosk(state: ServerRuntimeState) {
+        val active = state.status == ServerStatus.ONLINE || state.status == ServerStatus.STARTING || state.status == ServerStatus.SLEEPING
+        if (active && app.prefs.kioskAutoLock && !kioskEngaged) {
+            kioskEngaged = app.kioskManager.enterKiosk(this)
+        }
+        if (!active && kioskEngaged) {
+            app.kioskManager.exitKiosk(this)
+            kioskEngaged = false
+        }
+    }
+
+    override fun onServerStateChanged(serverId: String, state: ServerRuntimeState) {
+        if (serverId != this.serverId) return
+        renderHeaderAndBars(state)
+        maybeEngageKiosk(state)
+
+        // Auto-open QR verification screen if Soulshale emitted a new captcha URL
+        val cap = state.tunnelCaptchaUrl
+        if (cap != null && cap != shownCaptchaUrl) {
+            shownCaptchaUrl = cap
+            openSubPage(SubPage.TUNNEL_QR)
+            return
+        }
+
+        if (currentSubPage == SubPage.NONE && currentTab == 0) {
+            renderContent(animate = false)
+        } else if (currentSubPage == SubPage.PERFORMANCE || currentSubPage == SubPage.TUNNEL_QR) {
+            renderContent(animate = false)
+        }
+    }
+
+    override fun onTelemetryUpdated(telemetry: DeviceTelemetry) {
+        lastTelemetry = telemetry
+        if (currentSubPage == SubPage.PERFORMANCE) {
+            renderContent(animate = false)
+        }
+    }
+
+    private fun renderHeaderAndBars(state: ServerRuntimeState) {
+        val showHeader = currentSubPage == SubPage.NONE || currentSubPage == SubPage.PLAYER_LIST || currentSubPage == SubPage.PLAYER_DETAIL
+        tvTopTitle.text = if (showHeader) config.name else currentSubPage.title
+        statusHeaderBox.visibility = if (showHeader) View.VISIBLE else View.GONE
+
+        // Update dot & status text
+        when (state.status) {
+            ServerStatus.ONLINE -> {
+                vHeaderDot.setBackgroundResource(R.drawable.dot_online)
+                tvHeaderStatus.text = "En línea"
+            }
+            ServerStatus.STARTING -> {
+                vHeaderDot.setBackgroundResource(R.drawable.dot_starting)
+                tvHeaderStatus.text = "Iniciando · ${state.startPercent} %"
+            }
+            ServerStatus.SLEEPING -> {
+                vHeaderDot.setBackgroundResource(R.drawable.dot_stopped)
+                tvHeaderStatus.text = "En reposo"
+            }
+            ServerStatus.STOPPING -> {
+                vHeaderDot.setBackgroundResource(R.drawable.dot_starting)
+                tvHeaderStatus.text = "Deteniendo…"
+            }
+            ServerStatus.ERROR -> {
+                vHeaderDot.setBackgroundResource(R.drawable.dot_starting)
+                tvHeaderStatus.text = "Error"
+            }
+            ServerStatus.STOPPED -> {
+                vHeaderDot.setBackgroundResource(R.drawable.dot_stopped)
+                tvHeaderStatus.text = "Detenido"
+            }
+        }
+
+        val ramText = if (state.serverRamMb >= 1024) {
+            String.format(Locale.US, "%.1f GB RAM", state.serverRamMb / 1024.0)
+        } else {
+            "${state.serverRamMb} MB RAM"
+        }
+        tvHeaderMetrics.text = if (state.status == ServerStatus.ONLINE) {
+            String.format(Locale.US, "%.1f TPS · %.1f ms · %s", state.tps, state.msptMean, ramText)
+        } else if (state.status == ServerStatus.STARTING) {
+            state.startStep.ifEmpty { "Cargando mundo…" }
+        } else {
+            "— TPS · — ms · $ramText"
+        }
+
+        tvHeaderPlayers.text = "${state.onlineCount}/${state.maxPlayers} jugadores"
+        avatarRow.removeAllViews()
+        for (p in state.onlinePlayers.take(4)) {
+            avatarRow.addView(PlayerAvatarView(this).apply {
+                setPlayerName(p)
+                val sz = Ui.dp(this@ServerDetailActivity, 21)
+                layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
+                    marginStart = Ui.dp(this@ServerDetailActivity, 4)
+                }
+            })
+        }
+
+        tpsSparkline.setSamples(state.tpsHistory)
+
+        // Update screen saver overlay info
+        tvSaverTitle.text = config.name
+        tvSaverMetrics.text = if (state.status == ServerStatus.ONLINE) {
+            String.format(
+                Locale.US,
+                "%.1f TPS · %d/%d jugadores · %d MB · %d%% (%.0f°C)",
+                state.tps, state.onlineCount, state.maxPlayers, state.serverRamMb,
+                lastTelemetry.batteryPct, lastTelemetry.batteryTempC
+            )
+        } else {
+            tvHeaderStatus.text
+        }
+
+        // Bottom console & action bar visibility
+        val running = state.status == ServerStatus.ONLINE || state.status == ServerStatus.STARTING || state.status == ServerStatus.SLEEPING
+        val isRootView = currentSubPage == SubPage.NONE || currentSubPage == SubPage.PLAYER_LIST || currentSubPage == SubPage.PLAYER_DETAIL
+        consoleInputArea.visibility = if (running && isRootView) View.VISIBLE else View.GONE
+        bottomBarDivider.visibility = if (isRootView) View.VISIBLE else View.GONE
+        runningActionBar.visibility = if (running && isRootView) View.VISIBLE else View.GONE
+        stoppedActionBar.visibility = if (!running && isRootView) View.VISIBLE else View.GONE
+
+        // Update tab bar styles
+        val mainTabsBar = findViewById<View>(R.id.mainTabsBar)
+        mainTabsBar.visibility = if (currentSubPage == SubPage.NONE) View.VISIBLE else View.GONE
+        updateTabStyle(tvTabActivity, indTabActivity, currentTab == 0)
+        updateTabStyle(tvTabPlayers, indTabPlayers, currentTab == 1)
+        updateTabStyle(tvTabSettings, indTabSettings, currentTab == 2)
+    }
+
+    private fun updateTabStyle(tv: TextView, ind: View, active: Boolean) {
+        tv.setTextColor(getColor(if (active) R.color.text_primary else R.color.text_secondary))
+        ind.visibility = if (active) View.VISIBLE else View.INVISIBLE
+    }
+
+    private fun selectMainTab(tab: Int) {
+        currentSubPage = SubPage.NONE
+        currentTab = tab
+        renderHeaderAndBars(app.serverManager.getState(serverId))
+        renderContent(animate = true)
+    }
+
+    fun openSubPage(page: SubPage) {
+        currentSubPage = page
+        renderHeaderAndBars(app.serverManager.getState(serverId))
+        renderContent(animate = true)
+    }
+
+    fun popSubPage() {
+        currentSubPage = when (currentSubPage) {
+            SubPage.MEMORY -> SubPage.RESOURCES
+            SubPage.RESOURCES -> SubPage.PERFORMANCE
+            SubPage.TUNNEL_QR -> SubPage.CONNECTION
+            SubPage.PLAYER_DETAIL -> SubPage.PLAYER_LIST
+            else -> SubPage.NONE
+        }
+        renderHeaderAndBars(app.serverManager.getState(serverId))
+        renderContent(animate = true)
+    }
+
+    fun popToRootTab(tab: Int) {
+        selectMainTab(tab)
+    }
+
+    fun refreshCurrentView() {
+        renderContent(animate = false)
+    }
+
+    fun updateServerConfig(updated: ServerConfig) {
+        config = updated
+        app.repository.saveServer(updated)
+        renderHeaderAndBars(app.serverManager.getState(serverId))
+    }
+
+    private fun renderContent(animate: Boolean = false) {
+        val state = app.serverManager.getState(serverId)
+        val view: View = when (currentSubPage) {
+            SubPage.NONE -> when (currentTab) {
+                0 -> buildActivityTab(state)
+                1 -> buildPlayersTab(state)
+                else -> buildSettingsTab()
+            }
+            SubPage.PLAYER_LIST -> buildPlayerListSubPage()
+            SubPage.PLAYER_DETAIL -> buildPlayerDetailSubPage()
+            SubPage.WORLD -> panels.buildWorld(config, state)
+            SubPage.ACCESS -> panels.buildAccess(config, state)
+            SubPage.CONNECTION -> panels.buildConnection(config, state, lastTelemetry)
+            SubPage.TUNNEL_QR -> panels.buildTunnelQr(state)
+            SubPage.PERFORMANCE -> panels.buildPerformance(config, state, lastTelemetry)
+            SubPage.RESOURCES -> panels.buildResources(config)
+            SubPage.MEMORY -> panels.buildMemory(config)
+            SubPage.RULES -> panels.buildRules(config, state)
+            SubPage.BACKUPS -> panels.buildBackups(config, state)
+            SubPage.DATAPACKS -> panels.buildDatapacks(config, state)
+            SubPage.KIOSK -> panels.buildKiosk()
+        }
+        contentHost.removeAllViews()
+        contentHost.addView(view)
+        if (animate) Ui.fadeSwap(view, this)
+    }
+
+    private fun buildActivityTab(state: ServerRuntimeState): View {
+        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        // Mode toggle strip: Resumen vs En directo (consola)
+        val toggleBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 10), Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 6))
+
+            val liveDot = View(this@ServerDetailActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 7), Ui.dp(this@ServerDetailActivity, 7)).apply {
+                    marginEnd = Ui.dp(this@ServerDetailActivity, 7)
+                }
+                setBackgroundResource(if (state.status == ServerStatus.ONLINE) R.drawable.dot_online else R.drawable.dot_stopped)
+            }
+            addView(liveDot)
+            addView(TextView(this@ServerDetailActivity).apply {
+                text = if (showLiveConsole) "En directo" else "Actividad reciente"
+                setTextColor(getColor(R.color.text_primary))
+                textSize = 13.5f
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            addView(TextView(this@ServerDetailActivity).apply {
+                text = if (showLiveConsole) "Ver resumen" else "Ver consola"
+                setTextColor(getColor(R.color.accent))
+                textSize = 12.5f
+                setPadding(Ui.dp(this@ServerDetailActivity, 10), Ui.dp(this@ServerDetailActivity, 4), Ui.dp(this@ServerDetailActivity, 10), Ui.dp(this@ServerDetailActivity, 4))
+                setBackgroundResource(R.drawable.bg_btn_secondary)
+                setOnClickListener {
+                    showLiveConsole = !showLiveConsole
+                    renderContent(animate = true)
+                }
+            })
+        }
+        container.addView(toggleBar)
+
+        if (state.lastError != null) {
+            container.addView(TextView(this).apply {
+                text = state.lastError
+                setTextColor(getColor(R.color.status_danger))
+                textSize = 12.5f
+                typeface = Typeface.MONOSPACE
+                setPadding(Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 4), Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 8))
+            })
+        }
+
+        val feed = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 4), Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 12))
+        }
+
+        if (showLiveConsole) {
+            if (state.consoleLines.isEmpty()) {
+                feed.addView(emptyHint("La consola aparecerá aquí al iniciar el servidor."))
+            } else {
+                for (line in state.consoleLines.takeLast(80)) {
+                    feed.addView(LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        setPadding(0, Ui.dp(this@ServerDetailActivity, 3), 0, Ui.dp(this@ServerDetailActivity, 3))
+                        addView(TextView(this@ServerDetailActivity).apply {
+                            text = line.time
+                            setTextColor(getColor(R.color.text_tertiary))
+                            textSize = 12f
+                            typeface = Typeface.MONOSPACE
+                            setPadding(0, 0, Ui.dp(this@ServerDetailActivity, 10), 0)
+                        })
+                        addView(TextView(this@ServerDetailActivity).apply {
+                            text = line.text
+                            setTextColor(getColor(R.color.text_primary))
+                            textSize = 12.5f
+                            typeface = Typeface.MONOSPACE
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        })
+                    })
+                }
+            }
+        } else {
+            // Connection summary pill when online
+            if (state.status == ServerStatus.ONLINE) {
+                val addr = state.tunnelAddress.ifEmpty { "${lastTelemetry.localIp}:${config.javaPort}" }
+                feed.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(R.drawable.bg_btn_secondary)
+                    setPadding(Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 10), Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 10))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = Ui.dp(this@ServerDetailActivity, 10)
+                    }
+                    addView(ImageView(this@ServerDetailActivity).apply {
+                        setImageResource(R.drawable.ic_link)
+                        layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 18), Ui.dp(this@ServerDetailActivity, 18)).apply {
+                            marginEnd = Ui.dp(this@ServerDetailActivity, 10)
+                        }
+                    })
+                    addView(TextView(this@ServerDetailActivity).apply {
+                        text = addr
+                        setTextColor(getColor(R.color.text_primary))
+                        textSize = 13f
+                        typeface = Typeface.MONOSPACE
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    addView(ImageView(this@ServerDetailActivity).apply {
+                        setImageResource(R.drawable.ic_copy)
+                        layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 17), Ui.dp(this@ServerDetailActivity, 17))
+                    })
+                    setOnClickListener { Ui.copyToClipboard(this@ServerDetailActivity, "Dirección", addr) }
+                })
+            }
+
+            if (state.activityEvents.isEmpty()) {
+                feed.addView(emptyHint("Pulsa «Iniciar servidor» para arrancar Soulshale en este móvil."))
+            } else {
+                for (ev in state.activityEvents.take(25)) {
+                    val iconRes = when (ev.kind) {
+                        "join", "leave" -> R.drawable.ic_users
+                        "backup", "save" -> R.drawable.ic_database
+                        "tunnel" -> R.drawable.ic_link
+                        else -> R.drawable.ic_server_stack
+                    }
+                    feed.addView(LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(0, Ui.dp(this@ServerDetailActivity, 9), 0, Ui.dp(this@ServerDetailActivity, 9))
+                        if (ev.copyText != null) {
+                            setBackgroundResource(R.drawable.bg_row_ripple)
+                            setOnClickListener { Ui.copyToClipboard(this@ServerDetailActivity, "Dirección", ev.copyText) }
+                        }
+                        addView(ImageView(this@ServerDetailActivity).apply {
+                            setImageResource(iconRes)
+                            layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 19), Ui.dp(this@ServerDetailActivity, 19)).apply {
+                                marginEnd = Ui.dp(this@ServerDetailActivity, 12)
+                            }
+                        })
+                        addView(LinearLayout(this@ServerDetailActivity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                            addView(TextView(this@ServerDetailActivity).apply {
+                                text = ev.title
+                                setTextColor(getColor(R.color.text_primary))
+                                textSize = 14f
+                            })
+                            if (!ev.subtitle.isNullOrEmpty()) {
+                                addView(TextView(this@ServerDetailActivity).apply {
+                                    text = ev.subtitle
+                                    setTextColor(getColor(R.color.text_secondary))
+                                    textSize = 12f
+                                    typeface = Typeface.MONOSPACE
+                                })
+                            }
+                        })
+                        addView(TextView(this@ServerDetailActivity).apply {
+                            text = ev.time
+                            setTextColor(getColor(R.color.text_secondary))
+                            textSize = 12.5f
+                            typeface = Typeface.MONOSPACE
+                        })
+                    })
+                }
+            }
+        }
+
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(feed)
+            if (showLiveConsole) post { fullScroll(View.FOCUS_DOWN) }
+        }
+        container.addView(scroll)
+        return container
+    }
+
+    private fun buildPlayersTab(state: ServerRuntimeState): View {
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val onlineList = cachedPlayers.filter { it.isOnline }.ifEmpty {
+            state.onlinePlayers.map { PlayerRecord(it, isOnline = true, onlineSince = state.onlineSinceMap[it]) }
+        }
+
+        if (onlineList.isEmpty()) {
+            list.addView(emptyHint("No hay jugadores conectados ahora mismo.").apply {
+                setPadding(Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 18), Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 18))
+            })
+        } else {
+            for (p in onlineList) {
+                list.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(R.drawable.bg_row_ripple)
+                    setPadding(Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 12))
+                    addView(PlayerAvatarView(this@ServerDetailActivity).apply {
+                        setPlayerName(p.name)
+                        val sz = Ui.dp(this@ServerDetailActivity, 32)
+                        layoutParams = LinearLayout.LayoutParams(sz, sz).apply { marginEnd = Ui.dp(this@ServerDetailActivity, 14) }
+                    })
+                    addView(LinearLayout(this@ServerDetailActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        addView(TextView(this@ServerDetailActivity).apply {
+                            text = p.name
+                            setTextColor(getColor(R.color.text_primary))
+                            textSize = 15.5f
+                        })
+                        if (p.isOp) {
+                            addView(TextView(this@ServerDetailActivity).apply {
+                                text = "Operador"
+                                setTextColor(getColor(R.color.text_secondary))
+                                textSize = 12f
+                            })
+                        }
+                    })
+                    addView(ImageView(this@ServerDetailActivity).apply {
+                        setImageResource(R.drawable.ic_chevron_right)
+                        layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 18), Ui.dp(this@ServerDetailActivity, 18))
+                    })
+                    setOnClickListener {
+                        selectedPlayer = p
+                        openSubPage(SubPage.PLAYER_DETAIL)
+                    }
+                })
+            }
+        }
+
+        list.addView(Ui.divider(this))
+        list.addView(Ui.navRow(this, R.drawable.ic_users, "Operadores") {
+            playerListTab = 0; openSubPage(SubPage.PLAYER_LIST); refreshPlayersList()
+        })
+        list.addView(Ui.divider(this))
+        list.addView(Ui.navRow(this, R.drawable.ic_shield, "Lista blanca") {
+            playerListTab = 1; openSubPage(SubPage.PLAYER_LIST); refreshPlayersList()
+        })
+        list.addView(Ui.divider(this))
+        list.addView(Ui.navRow(this, R.drawable.ic_ban, "Baneados") {
+            playerListTab = 2; openSubPage(SubPage.PLAYER_LIST); refreshPlayersList()
+        })
+        list.addView(Ui.divider(this))
+
+        return ScrollView(this).apply {
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(list)
+        }
+    }
+
+    private fun buildPlayerListSubPage(): View {
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        // 3 sub-tabs: Operadores | Lista blanca | Baneados (matching mockup 1!)
+        val subTabs = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@ServerDetailActivity, 44))
+        }
+        val names = listOf("Operadores", "Lista blanca", "Baneados")
+        for (i in 0..2) {
+            val active = playerListTab == i
+            subTabs.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                setBackgroundResource(R.drawable.bg_row_ripple)
+                addView(TextView(this@ServerDetailActivity).apply {
+                    text = names[i]
+                    setTextColor(getColor(if (active) R.color.text_primary else R.color.text_secondary))
+                    textSize = 13.5f
+                    gravity = Gravity.CENTER
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, 0, 1f)
+                })
+                addView(View(this@ServerDetailActivity).apply {
+                    setBackgroundColor(getColor(R.color.accent_strong))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@ServerDetailActivity, 2)).apply {
+                        setMargins(Ui.dp(this@ServerDetailActivity, 8), 0, Ui.dp(this@ServerDetailActivity, 8), 0)
+                    }
+                    visibility = if (active) View.VISIBLE else View.INVISIBLE
+                })
+                setOnClickListener { playerListTab = i; renderContent(animate = false) }
+            })
+        }
+        root.addView(subTabs)
+        root.addView(Ui.divider(this))
+
+        // Search box
+        var query = ""
+        val itemsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        fun fillItems() {
+            itemsBox.removeAllViews()
+            val filtered = cachedPlayers.filter { p ->
+                val matchesTab = when (playerListTab) {
+                    0 -> p.isOp
+                    1 -> p.isWhitelisted
+                    else -> p.isBanned
+                }
+                matchesTab && (query.isEmpty() || p.name.contains(query, true))
+            }
+            for (p in filtered) {
+                itemsBox.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(R.drawable.bg_row_ripple)
+                    setPadding(Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 11), Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 11))
+                    addView(PlayerAvatarView(this@ServerDetailActivity).apply {
+                        setPlayerName(p.name)
+                        val sz = Ui.dp(this@ServerDetailActivity, 32)
+                        layoutParams = LinearLayout.LayoutParams(sz, sz).apply { marginEnd = Ui.dp(this@ServerDetailActivity, 14) }
+                    })
+                    addView(TextView(this@ServerDetailActivity).apply {
+                        text = p.name
+                        setTextColor(getColor(R.color.text_primary))
+                        textSize = 15.5f
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    addView(ImageButton(this@ServerDetailActivity).apply {
+                        setImageResource(R.drawable.ic_close)
+                        setBackgroundResource(R.drawable.bg_row_ripple)
+                        val pad = Ui.dp(this@ServerDetailActivity, 8)
+                        setPadding(pad, pad, pad, pad)
+                        setOnClickListener {
+                            if (app.serverManager.getState(serverId).status != ServerStatus.ONLINE) {
+                                Toast.makeText(this@ServerDetailActivity, "Inicia el servidor para modificar jugadores", Toast.LENGTH_SHORT).show()
+                                return@setOnClickListener
+                            }
+                            val cmd = when (playerListTab) {
+                                0 -> "deop ${p.name}"
+                                1 -> "whitelist remove ${p.name}"
+                                else -> "pardon ${p.name}"
+                            }
+                            app.serverManager.runCommand(serverId, cmd) {
+                                Toast.makeText(this@ServerDetailActivity, "Actualizado", Toast.LENGTH_SHORT).show()
+                                refreshPlayersList()
+                            }
+                        }
+                    })
+                    setOnClickListener { selectedPlayer = p; openSubPage(SubPage.PLAYER_DETAIL) }
+                })
+            }
+
+            // + Añadir jugador
+            itemsBox.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_row_ripple)
+                setPadding(Ui.dp(this@ServerDetailActivity, 20), Ui.dp(this@ServerDetailActivity, 15), Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 15))
+                addView(TextView(this@ServerDetailActivity).apply {
+                    text = "+   Añadir jugador"
+                    setTextColor(getColor(R.color.text_primary))
+                    textSize = 15f
+                })
+                setOnClickListener { promptAddPlayer() }
+            })
+        }
+
+        val searchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.bg_input)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@ServerDetailActivity, 42)).apply {
+                val m = Ui.dp(this@ServerDetailActivity, 14)
+                setMargins(m, m, m, Ui.dp(this@ServerDetailActivity, 8))
+            }
+            setPadding(Ui.dp(this@ServerDetailActivity, 12), 0, Ui.dp(this@ServerDetailActivity, 12), 0)
+            addView(ImageView(this@ServerDetailActivity).apply {
+                setImageResource(R.drawable.ic_search)
+                layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 18), Ui.dp(this@ServerDetailActivity, 18)).apply {
+                    marginEnd = Ui.dp(this@ServerDetailActivity, 10)
+                }
+            })
+            addView(EditText(this@ServerDetailActivity).apply {
+                hint = "Buscar jugador"
+                background = null
+                setTextColor(getColor(R.color.text_primary))
+                setHintTextColor(getColor(R.color.text_tertiary))
+                textSize = 14.5f
+                isSingleLine = true
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                    override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                    override fun afterTextChanged(s: Editable?) { query = s?.toString()?.trim() ?: ""; fillItems() }
+                })
+            })
+        }
+        root.addView(searchRow)
+        fillItems()
+        root.addView(ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            addView(itemsBox)
+        })
+        return root
+    }
+
+    private fun buildPlayerDetailSubPage(): View {
+        val p = selectedPlayer ?: return emptyHint("Sin jugador seleccionado")
+        var opVal = p.isOp
+        var wlVal = p.isWhitelisted
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 16))
+        }
+
+        // Player header (matching mockup 1 center!)
+        box.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, Ui.dp(this@ServerDetailActivity, 14))
+            addView(PlayerAvatarView(this@ServerDetailActivity).apply {
+                setPlayerName(p.name)
+                val sz = Ui.dp(this@ServerDetailActivity, 44)
+                layoutParams = LinearLayout.LayoutParams(sz, sz).apply { marginEnd = Ui.dp(this@ServerDetailActivity, 14) }
+            })
+            addView(LinearLayout(this@ServerDetailActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(this@ServerDetailActivity).apply {
+                    text = p.name
+                    setTextColor(getColor(R.color.text_primary))
+                    textSize = 18f
+                })
+                addView(TextView(this@ServerDetailActivity).apply {
+                    text = if (p.isOnline) "En línea desde las ${p.onlineSince ?: "--:--"}" else "Desconectado"
+                    setTextColor(getColor(R.color.text_secondary))
+                    textSize = 12.5f
+                    typeface = Typeface.MONOSPACE
+                })
+            })
+        })
+
+        box.addView(Ui.switchRow(this, R.drawable.ic_shield, "Operador", "Nivel 4", "Jugador normal", opVal) { opVal = it })
+        box.addView(Ui.switchRow(this, R.drawable.ic_users, "Lista blanca", "Autorizado", "No incluido", wlVal) { wlVal = it })
+
+        box.addView(TextView(this).apply {
+            text = "Motivo opcional"
+            setTextColor(getColor(R.color.text_secondary))
+            textSize = 13.5f
+            setPadding(Ui.dp(this@ServerDetailActivity, 4), Ui.dp(this@ServerDetailActivity, 12), 0, Ui.dp(this@ServerDetailActivity, 6))
+        })
+        val etReason = EditText(this).apply {
+            hint = "Motivo opcional"
+            setTextColor(getColor(R.color.text_primary))
+            setHintTextColor(getColor(R.color.text_tertiary))
+            textSize = 14f
+            minLines = 2
+            gravity = Gravity.TOP or Gravity.START
+            setBackgroundResource(R.drawable.bg_input)
+            val pad = Ui.dp(this@ServerDetailActivity, 12)
+            setPadding(pad, pad, pad, pad)
+        }
+        box.addView(etReason)
+
+        // Expulsar | Banear
+        box.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@ServerDetailActivity, 44)).apply {
+                topMargin = Ui.dp(this@ServerDetailActivity, 14)
+            }
+            addView(TextView(this@ServerDetailActivity).apply {
+                text = "Expulsar"
+                setTextColor(getColor(R.color.text_primary))
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setBackgroundResource(R.drawable.bg_btn_secondary)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                    marginEnd = Ui.dp(this@ServerDetailActivity, 8)
+                }
+                setOnClickListener {
+                    val reason = etReason.text.toString().trim()
+                    val cmd = if (reason.isEmpty()) "kick ${p.name}" else "kick ${p.name} $reason"
+                    app.serverManager.runCommand(serverId, cmd) {
+                        Toast.makeText(this@ServerDetailActivity, "${p.name} expulsado", Toast.LENGTH_SHORT).show()
+                        refreshPlayersList()
+                    }
+                }
+            })
+            addView(TextView(this@ServerDetailActivity).apply {
+                text = "Banear"
+                setTextColor(getColor(R.color.text_primary))
+                textSize = 14f
+                gravity = Gravity.CENTER
+                setBackgroundResource(R.drawable.bg_btn_secondary)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                    marginStart = Ui.dp(this@ServerDetailActivity, 8)
+                }
+                setOnClickListener {
+                    val reason = etReason.text.toString().trim()
+                    val cmd = if (reason.isEmpty()) "ban ${p.name}" else "ban ${p.name} $reason"
+                    app.serverManager.runCommand(serverId, cmd) {
+                        Toast.makeText(this@ServerDetailActivity, "${p.name} baneado", Toast.LENGTH_SHORT).show()
+                        refreshPlayersList()
+                        popSubPage()
+                    }
+                }
+            })
+        })
+
+        // Guardar cambios primary lavender button
+        box.addView(LinearLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@ServerDetailActivity, 48)).apply {
+                topMargin = Ui.dp(this@ServerDetailActivity, 12)
+            }
+            setBackgroundResource(R.drawable.bg_btn_primary)
+            gravity = Gravity.CENTER
+            isClickable = true
+            addView(TextView(this@ServerDetailActivity).apply {
+                text = "Guardar cambios"
+                setTextColor(getColor(R.color.text_on_accent))
+                textSize = 15.5f
+                setTypeface(null, Typeface.BOLD)
+            })
+            setOnClickListener {
+                if (app.serverManager.getState(serverId).status != ServerStatus.ONLINE) {
+                    Toast.makeText(this@ServerDetailActivity, "Inicia el servidor para guardar cambios de jugador", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                if (opVal != p.isOp) {
+                    app.serverManager.runCommand(serverId, if (opVal) "op ${p.name}" else "deop ${p.name}") {}
+                }
+                if (wlVal != p.isWhitelisted) {
+                    app.serverManager.runCommand(serverId, if (wlVal) "whitelist add ${p.name}" else "whitelist remove ${p.name}") {}
+                }
+                Toast.makeText(this@ServerDetailActivity, "Cambios guardados", Toast.LENGTH_SHORT).show()
+                refreshPlayersList()
+                popSubPage()
+            }
+        })
+
+        return ScrollView(this).apply { addView(box) }
+    }
+
+    private fun buildSettingsTab(): View {
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val rows = listOf(
+            Triple(R.drawable.ic_world, "Mundo", SubPage.WORLD),
+            Triple(R.drawable.ic_lock, "Acceso", SubPage.ACCESS),
+            Triple(R.drawable.ic_wifi, "Conexión", SubPage.CONNECTION),
+            Triple(R.drawable.ic_cpu, "Rendimiento", SubPage.PERFORMANCE),
+            Triple(R.drawable.ic_sliders, "Reglas", SubPage.RULES),
+            Triple(R.drawable.ic_database, "Copias de seguridad", SubPage.BACKUPS),
+            Triple(R.drawable.ic_puzzle, "Datapacks", SubPage.DATAPACKS),
+            Triple(R.drawable.ic_monitor, "Modo kiosco", SubPage.KIOSK)
+        )
+        for ((icon, title, page) in rows) {
+            list.addView(Ui.navRow(this, icon, title) { openSubPage(page) })
+            list.addView(Ui.divider(this))
+        }
+        return ScrollView(this).apply {
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(list)
+        }
+    }
+
+    private fun showStopKioskSheet() {
+        sheetContainer.removeAllViews()
+        sheetContainer.addView(sheetHandle())
+        sheetContainer.addView(TextView(this).apply {
+            text = "Detener y salir"
+            setTextColor(getColor(R.color.text_primary))
+            textSize = 19f
+            gravity = Gravity.CENTER
+            setPadding(0, Ui.dp(this@ServerDetailActivity, 10), 0, Ui.dp(this@ServerDetailActivity, 6))
+        })
+        sheetContainer.addView(TextView(this).apply {
+            text = "Se guardará el mundo antes de salir del modo kiosco."
+            setTextColor(getColor(R.color.text_secondary))
+            textSize = 13.5f
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, Ui.dp(this@ServerDetailActivity, 18))
+        })
+        sheetContainer.addView(HoldToConfirmButton(this).apply {
+            holdDurationMs = 3000L
+            label = "Mantén pulsado 3 s"
+            onConfirmed = {
+                hideBottomSheet()
+                Toast.makeText(this@ServerDetailActivity, "Guardando y deteniendo servidor…", Toast.LENGTH_SHORT).show()
+                app.serverManager.stopServer(serverId) {
+                    app.kioskManager.exitKiosk(this@ServerDetailActivity)
+                    kioskEngaged = false
+                    finish()
+                }
+            }
+        })
+        sheetContainer.addView(TextView(this).apply {
+            text = "Cancelar"
+            setTextColor(getColor(R.color.text_primary))
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setBackgroundResource(R.drawable.bg_btn_secondary)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@ServerDetailActivity, 46)).apply {
+                topMargin = Ui.dp(this@ServerDetailActivity, 12)
+            }
+            setOnClickListener { hideBottomSheet() }
+        })
+        showBottomSheet()
+    }
+
+    fun showOfflineTunnelSheet(
+        initialWhitelist: Boolean,
+        onConfirm: (enableWhitelist: Boolean) -> Unit,
+        onCancel: () -> Unit
+    ) {
+        var wl = initialWhitelist
+        var riskAccepted = false
+
+        sheetContainer.removeAllViews()
+        sheetContainer.addView(sheetHandle())
+        sheetContainer.addView(TextView(this).apply {
+            text = "Túnel sin modo online"
+            setTextColor(getColor(R.color.text_primary))
+            textSize = 18.5f
+            gravity = Gravity.CENTER
+            setPadding(0, Ui.dp(this@ServerDetailActivity, 10), 0, Ui.dp(this@ServerDetailActivity, 8))
+        })
+        sheetContainer.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, Ui.dp(this@ServerDetailActivity, 12))
+            addView(ImageView(this@ServerDetailActivity).apply {
+                setImageResource(R.drawable.ic_warning)
+                layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 22), Ui.dp(this@ServerDetailActivity, 22)).apply {
+                    marginEnd = Ui.dp(this@ServerDetailActivity, 12)
+                }
+            })
+            addView(TextView(this@ServerDetailActivity).apply {
+                text = "Cualquiera podría entrar con el nombre de otro jugador."
+                setTextColor(getColor(R.color.text_secondary))
+                textSize = 13.5f
+            })
+        })
+        sheetContainer.addView(Ui.divider(this))
+        sheetContainer.addView(Ui.switchRow(this, R.drawable.ic_users, "Activar lista blanca", "Recomendado", "Desactivada", wl) { wl = it })
+        sheetContainer.addView(Ui.divider(this))
+
+        val btnConfirm = TextView(this).apply {
+            text = "Confirmar y abrir túnel"
+            setTextColor(getColor(R.color.text_tertiary))
+            textSize = 14.5f
+            gravity = Gravity.CENTER
+            setBackgroundResource(R.drawable.bg_btn_secondary)
+            alpha = 0.55f
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@ServerDetailActivity, 46)).apply {
+                topMargin = Ui.dp(this@ServerDetailActivity, 10)
+            }
+            setOnClickListener {
+                if (!riskAccepted) {
+                    Toast.makeText(this@ServerDetailActivity, "Marca «Entiendo el riesgo» para continuar", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                hideBottomSheet()
+                onConfirm(wl)
+            }
+        }
+
+        sheetContainer.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, Ui.dp(this@ServerDetailActivity, 10), 0, Ui.dp(this@ServerDetailActivity, 10))
+            addView(CheckBox(this@ServerDetailActivity).apply {
+                setOnCheckedChangeListener { _, checked ->
+                    riskAccepted = checked
+                    btnConfirm.alpha = if (checked) 1f else 0.55f
+                    btnConfirm.setTextColor(getColor(if (checked) R.color.text_primary else R.color.text_tertiary))
+                }
+            })
+            addView(TextView(this@ServerDetailActivity).apply {
+                text = "Entiendo el riesgo"
+                setTextColor(getColor(R.color.text_primary))
+                textSize = 14.5f
+                setPadding(Ui.dp(this@ServerDetailActivity, 6), 0, 0, 0)
+            })
+        })
+
+        sheetContainer.addView(TextView(this).apply {
+            text = "Volver a ajustes"
+            setTextColor(getColor(R.color.text_primary))
+            textSize = 14.5f
+            gravity = Gravity.CENTER
+            setBackgroundResource(R.drawable.bg_btn_secondary)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@ServerDetailActivity, 44))
+            setOnClickListener {
+                hideBottomSheet()
+                onCancel()
+            }
+        })
+        sheetContainer.addView(btnConfirm)
+        showBottomSheet()
+    }
+
+    private fun sheetHandle(): View = View(this).apply {
+        setBackgroundColor(0xFF6B627E.toInt())
+        layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 38), Ui.dp(this@ServerDetailActivity, 4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            bottomMargin = Ui.dp(this@ServerDetailActivity, 6)
+        }
+    }
+
+    private fun showBottomSheet() {
+        sheetScrim.visibility = View.VISIBLE
+        Ui.fadeSwap(sheetScrim, this)
+    }
+
+    private fun hideBottomSheet() {
+        sheetScrim.visibility = View.GONE
+    }
+
+    private fun toggleScreenSaver(enable: Boolean) {
+        screenSaverOn = enable
+        screenSaverOverlay.visibility = if (enable) View.VISIBLE else View.GONE
+        val lp = window.attributes
+        lp.screenBrightness = if (enable) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        window.attributes = lp
+        if (enable) {
+            // Slight random offset to prevent AMOLED burn-in on Redmi Note 11 Pro 5G
+            val shift = ((System.currentTimeMillis() / 1000) % 24 - 12).toFloat()
+            screenSaverContent.translationY = shift * resources.displayMetrics.density
+            Ui.fadeSwap(screenSaverOverlay, this)
+        }
+    }
+
+    private fun sendCurrentCommand() {
+        val text = etCommand.text.toString().trim()
+        if (text.isEmpty()) return
+        etCommand.setText("")
+        suggestScroll.visibility = View.GONE
+        showLiveConsole = true
+        if (currentSubPage != SubPage.NONE || currentTab != 0) {
+            currentSubPage = SubPage.NONE
+            currentTab = 0
+            renderHeaderAndBars(app.serverManager.getState(serverId))
+        }
+        app.serverManager.runCommand(serverId, text) {
+            renderContent(animate = false)
+        }
+    }
+
+    private fun renderSuggestions(currentText: String, start: Int, suggestions: List<String>) {
+        suggestContainer.removeAllViews()
+        if (suggestions.isEmpty()) {
+            suggestScroll.visibility = View.GONE
+            return
+        }
+        suggestScroll.visibility = View.VISIBLE
+        for (s in suggestions) {
+            suggestContainer.addView(TextView(this).apply {
+                text = s
+                setTextColor(getColor(R.color.text_primary))
+                textSize = 12.5f
+                typeface = Typeface.MONOSPACE
+                setBackgroundResource(R.drawable.bg_btn_secondary)
+                setPadding(Ui.dp(this@ServerDetailActivity, 10), Ui.dp(this@ServerDetailActivity, 6), Ui.dp(this@ServerDetailActivity, 10), Ui.dp(this@ServerDetailActivity, 6))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = Ui.dp(this@ServerDetailActivity, 8)
+                }
+                setOnClickListener {
+                    val safeStart = start.coerceIn(0, currentText.length)
+                    val replaced = currentText.substring(0, safeStart) + s + " "
+                    etCommand.setText(replaced)
+                    etCommand.setSelection(replaced.length)
+                }
+            })
+        }
+    }
+
+    private fun refreshPlayersList() {
+        app.serverManager.queryPlayersAndLists(serverId) { list ->
+            cachedPlayers = list
+            if (currentTab == 1 || currentSubPage == SubPage.PLAYER_LIST) {
+                renderContent(animate = false)
+            }
+        }
+    }
+
+    private fun promptAddPlayer() {
+        val title = when (playerListTab) {
+            0 -> "Añadir operador"
+            1 -> "Añadir a la lista blanca"
+            else -> "Banear jugador"
+        }
+        val input = EditText(this).apply {
+            hint = "Nombre del jugador"
+            setTextColor(getColor(R.color.text_primary))
+            setBackgroundResource(R.drawable.bg_input)
+            val p = Ui.dp(this@ServerDetailActivity, 12)
+            setPadding(p, p, p, p)
+        }
+        val box = LinearLayout(this).apply {
+            setPadding(Ui.dp(this@ServerDetailActivity, 20), Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 20), 0)
+            addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle(title)
+            .setView(box)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Añadir") { _, _ ->
+                val name = input.text.toString().trim()
+                if (name.isEmpty()) return@setPositiveButton
+                val cmd = when (playerListTab) {
+                    0 -> "op $name"
+                    1 -> "whitelist add $name"
+                    else -> "ban $name"
+                }
+                app.serverManager.runCommand(serverId, cmd) {
+                    Toast.makeText(this, "Comando enviado: $cmd", Toast.LENGTH_SHORT).show()
+                    refreshPlayersList()
+                }
+            }.show()
+    }
+
+    fun launchDatapackPicker() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(i, REQ_PICK_DATAPACK)
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_DATAPACK && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            var name = "datapack.zip"
+            contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && c.moveToFirst()) name = c.getString(idx) ?: name
+            }
+            val imported = app.repository.importDatapack(serverId, uri, name)
+            Toast.makeText(
+                this,
+                if (imported != null) "Datapack importado: ${imported.name}" else "No se pudo importar el datapack",
+                Toast.LENGTH_SHORT
+            ).show()
+            renderContent(animate = false)
+        }
+    }
+
+    private fun emptyHint(text: String): TextView = TextView(this).apply {
+        this.text = text
+        setTextColor(getColor(R.color.text_tertiary))
+        textSize = 13.5f
+    }
+
+    companion object {
+        const val EXTRA_SERVER_ID = "server_id"
+        const val EXTRA_AUTO_START = "auto_start"
+        private const val REQ_PICK_DATAPACK = 401
+    }
+}

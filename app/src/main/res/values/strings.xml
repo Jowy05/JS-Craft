@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">JS-Craft</string>
+    <string name="app_subtitle">(minecraft server in android by Jowy05)</string>
+    <string name="section_servers">Servidores</string>
+    <string name="btn_create_server">Crear servidor</string>
+    <string name="device_admin_desc">Permite activar el modo kiosco real (Lock Task) y suspender otras apps mientras corre un servidor de Minecraft.</string>
+</resources>
