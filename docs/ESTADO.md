@@ -1,9 +1,26 @@
-# Estado de JS-Craft (`v0.1.1`)
+# Estado de JS-Craft (`v0.1.2`)
 
 - **Última actualización**: 20-12-2026
 - **Proyecto**: `js-craft`
-- **APK Release**: `apk/JS-Craft-0.1.1.apk` (`versionCode = 2`, actualiza en caliente sobre `0.1.0` conservando mundos y caché Vanilla)
+- **APK Release**: `apk/JS-Craft-0.1.2.apk` (`versionCode = 3`, `26,69 MB`, SHA-256 `619e71944f1530b20085c842070d746c012ae49f905b7ff4b52fc602d3015819`; copiada y verificada en `/sdcard/Download/JS-Craft-0.1.2.apk` del Redmi Note 8T `<serie>`; actualiza en caliente sin perder mundos ni caché Vanilla)
 - **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, licencia Apache-2.0) compilado nativamente en Rust para `aarch64-linux-android` con asignador `mimalloc` (`release-allocator`) y alineación de páginas 16 KB.
+
+## Novedades de `v0.1.2`
+- **Permisos de Operador (OP / comandos) y gamerules `26.4.1` corregidos**:
+  - En la ficha de jugador (`Jugadores → <jugador>`), los interruptores **Operador** y **Lista blanca** aplican ahora el comando al instante contra Soulshale, esperan su respuesta real, muestran el resultado traducido al español y actualizan la lista al terminar (ya no fallan silenciosamente si se vuelve atrás ni hacen race condition con `refreshPlayersList()`).
+  - En **Operadores / Lista blanca / Baneados → `+ Añadir jugador`**, comprueba que el servidor esté en línea, auto-resuelve las mayúsculas/minúsculas exactas si el jugador está conectado y muestra la respuesta real de Soulshale.
+  - Detección explícita de desajuste de mayúsculas en **modo sin verificar (`online-mode=false`)**: si `ops.json` tenía `"jugador..."` pero el jugador entró como `"JugaDor..."`, JS-Craft ya no muestra un falso positivo de Operador — avisa del distinto UUID y lo corrige al pulsar Operador.
+  - Escrito explícitamente `op-permission-level=4` y `function-permission-level=2` en `server.properties`.
+  - Corregido **Ajustes → Reglas** para usar los nombres reales `snake_case` de Minecraft `26.4.1` (`keep_inventory`, `advance_time`, `advance_weather`, `spawn_mobs`, `mob_griefing`, `pvp`, `command_blocks_work`, `send_command_feedback`, `immediate_respawn`, `natural_health_regeneration`, `tnt_explodes`, `show_death_messages`).
+- **Cálculos de batería reales corregidos para Xiaomi / Qualcomm (`pmi632`)**:
+  - Detectado en vivo en el Redmi Note 8T (`<serie>`) que `BATTERY_PROPERTY_CHARGE_COUNTER` queda fijo en la capacidad total aprendida (`3963 mAh` tanto al 90 % como al 95 % y 96 %). Ahora se lee la capacidad de diseño vía `PowerProfile`, se detecta cuando el contador reporta capacidad total y se calcula `remainingMah = fullMah * pct / 100`.
+  - Detector fijo de microamperios (`>= 15 000`) para evitar que lecturas bajas en goteo (p. ej. `5000 µA`) se interpreten como `5000 mA`, media recortada de 60 muestras (~2,5 min), ventana de estabilización de 10 s tras desenchufar, calibración persistida en `AppPrefs` y contraste con caída real de `%`.
+  - Fila `Consumo / carga` de **Rendimiento** rediseñada para mostrar `Descarga / Cargando · X / Y mAh` sin recortes ni saltos de línea.
+- **Nuevo apartado `Ajustes → Gasto eléctrico` (y acceso desde `Rendimiento`)**:
+  - Calcula consumo del teléfono (`W`), consumo real en enchufe (eficiencia ~80 % + 0,2 W del cargador de 67 W en baja carga), kWh y coste diario/mensual/anual usando por defecto la media PVPC España 2026 con impuestos (`0,204 €/kWh`), editable junto a horas/día (`1–24 h`) y modo de pantalla (`Pantalla` vs brillo normal), o usando la corriente real calibrada del propio móvil.
+- **Protección automática por batería baja (`< 10 %`)**:
+  - Activada por defecto (configurable en **Gasto eléctrico**, **Modo kiosco** y **Ajustes de JS-Craft**): cuando el móvil baja del 10 % sin enchufar y el servidor está en línea, auto-guarda el mundo inmediatamente y cada 10 minutos mientras siga por debajo del 10 %, avisando en rojo por el chat de Minecraft (`tellraw @a` con fallback a `say`) del `%` restante.
+- **Pruebas**: 7 tests unitarios en `CoreLogicTest` (`testDebugUnitTest` 100 % verde) + 2 pasadas visuales en emulador Android 10 (API 29) con 0 crashes.
 
 ## Novedades de `v0.1.1`
 - **Jugadores conectados en vivo + caras reales de skin**:

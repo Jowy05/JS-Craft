@@ -137,6 +137,15 @@ class AppSettingsActivity : Activity() {
         ) { app.prefs.kioskAutoStartOnBoot = it })
         body.addView(Ui.divider(this))
 
+        body.addView(Ui.switchRow(
+            this, R.drawable.ic_warning,
+            "Protección batería baja (< 10 %)",
+            "Auto-guarda el mundo y avisa por el chat cada 10 min",
+            "Desactivada",
+            app.prefs.lowBatteryAutoSaveAlert
+        ) { app.prefs.lowBatteryAutoSaveAlert = it })
+        body.addView(Ui.divider(this))
+
         body.addView(Ui.navRow(
             this, R.drawable.ic_server_stack,
             "Motor Soulshale (ARM64 Android)",

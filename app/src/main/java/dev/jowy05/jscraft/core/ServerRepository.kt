@@ -188,6 +188,8 @@ class ServerRepository(private val context: Context) {
         sb.appendLine("simulation-distance=${c.simulationDistance}")
         sb.appendLine("pause-when-empty-seconds=${c.pauseWhenEmptySec}")
         sb.appendLine("enforce-secure-profile=${c.onlineMode}")
+        sb.appendLine("op-permission-level=4")
+        sb.appendLine("function-permission-level=2")
         sb.appendLine("enable-status=true")
         sb.appendLine("sync-chunk-writes=true")
         File(dir, "server.properties").writeText(sb.toString())

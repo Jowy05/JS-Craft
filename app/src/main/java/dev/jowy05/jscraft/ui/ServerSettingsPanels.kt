@@ -71,11 +71,21 @@ class ServerSettingsPanels(
         }
     }
 
-    private fun editTextDialog(title: String, initial: String, numeric: Boolean = false, onOk: (String) -> Unit) {
+    private fun editTextDialog(
+        title: String,
+        initial: String,
+        numeric: Boolean = false,
+        decimal: Boolean = false,
+        onOk: (String) -> Unit
+    ) {
         val input = EditText(activity).apply {
             setText(initial)
             setSelection(initial.length)
-            if (numeric) inputType = InputType.TYPE_CLASS_NUMBER
+            if (decimal) {
+                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            } else if (numeric) {
+                inputType = InputType.TYPE_CLASS_NUMBER
+            }
             setTextColor(activity.getColor(R.color.text_primary))
             setBackgroundResource(R.drawable.bg_input)
             val p = Ui.dp(activity, 12)
@@ -367,20 +377,40 @@ class ServerSettingsPanels(
             "Batería",
             if (tel.batteryPlugged) "${tel.batteryPct} % (Cargando)" else "${tel.batteryPct} % (Sin enchufar)"
         )
-        metricRow(
+        list.addView(Ui.navRow(
+            activity,
             R.drawable.ic_clock,
             "Autonomía sin enchufar",
-            tel.formatRemainingTime()
-        )
-        if (tel.batteryCurrentMa > 0 || tel.batteryChargeMah > 0) {
-            val drawText = buildString {
-                if (tel.batteryCurrentMa > 0) append("${tel.batteryCurrentMa} mA")
-                if (tel.batteryChargeMah > 0) {
-                    if (isNotEmpty()) append(" · ")
-                    append("${tel.batteryChargeMah} mAh")
+            subtitle = tel.batteryMethod.ifEmpty { null },
+            trailingText = tel.formatRemainingTime(includeTag = true),
+            showChevron = false
+        ) {})
+        list.addView(Ui.divider(activity))
+        val currSummary = tel.formatCurrentSummary()
+        if (currSummary.isNotEmpty()) {
+            val shortTrailing = when {
+                tel.batteryPlugged && tel.batteryCurrentMa >= 35 -> "+${tel.batteryCurrentMa} mA"
+                !tel.batteryPlugged && tel.batteryCurrentMa >= 20 -> "${tel.batteryCurrentMa} mA"
+                else -> ""
+            }
+            val subCap = buildString {
+                append(if (tel.batteryPlugged) "Cargando" else "Descarga")
+                if (tel.batteryChargeMah > 0 && tel.batteryFullMah > 0) {
+                    append(" · ${tel.batteryChargeMah} / ${tel.batteryFullMah} mAh")
+                } else if (tel.batteryChargeMah > 0) {
+                    append(" · ${tel.batteryChargeMah} mAh")
                 }
             }
-            metricRow(R.drawable.ic_battery, "Consumo / carga", drawText)
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_battery,
+                "Consumo / carga",
+                subtitle = subCap,
+                trailingText = shortTrailing.ifEmpty { null },
+                showChevron = false,
+                monoSubtitle = true
+            ) {})
+            list.addView(Ui.divider(activity))
         }
         metricRow(R.drawable.ic_thermometer, "Temperatura", String.format(Locale.US, "%.1f °C", tel.batteryTempC))
         metricRow(
@@ -388,6 +418,17 @@ class ServerSettingsPanels(
             "Relay",
             if (state.tunnelRelayMs >= 0) "${state.tunnelRelayMs} ms" else if (state.tunnelAddress.isNotEmpty()) "Conectado" else "Inactivo"
         )
+
+        val power = app.serverManager.estimateServerPowerCost()
+        list.addView(Ui.navRow(
+            activity,
+            R.drawable.ic_battery,
+            "Gasto eléctrico",
+            String.format(Locale.getDefault(), "~%.2f €/mes · %.1f W en enchufe (%d h/día)", power.eurPerMonth, power.wallWatts, power.hoursPerDay)
+        ) {
+            activity.openSubPage(ServerDetailActivity.SubPage.POWER_COST)
+        })
+        list.addView(Ui.divider(activity))
 
         list.addView(Ui.navRow(activity, R.drawable.ic_sliders, "Recursos", "${cfg.profile.label} · Visión ${cfg.viewDistance} · ${cfg.computeThreads} hilos") {
             activity.openSubPage(ServerDetailActivity.SubPage.RESOURCES)
@@ -398,6 +439,209 @@ class ServerSettingsPanels(
         })
         list.addView(Ui.divider(activity))
 
+        return wrapScroll(list)
+    }
+
+    fun buildPowerCost(cfg: ServerConfig, state: ServerRuntimeState, tel: DeviceTelemetry): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        fun metricRow(icon: Int, label: String, value: String, subtitle: String? = null) {
+            list.addView(Ui.navRow(activity, icon, label, subtitle = subtitle, trailingText = value, showChevron = false) {})
+            list.addView(Ui.divider(activity))
+        }
+
+        fun rebuild() {
+            list.removeAllViews()
+            val price = app.prefs.electricityPriceEurKwh.toDouble()
+            val hours = app.prefs.electricityHoursPerDay
+            val dimmed = app.prefs.electricityAssumeDimmed
+            val est = app.serverManager.estimateServerPowerCost(price, hours, dimmed)
+            val estDimmed = dev.jowy05.jscraft.core.ServerManager.computePowerCost(320, price, hours, false)
+            val estBright = dev.jowy05.jscraft.core.ServerManager.computePowerCost(500, price, hours, false)
+
+            // Hero summary card
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bg_btn_secondary)
+                val pad = Ui.dp(activity, 16)
+                setPadding(pad, pad, pad, pad)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    val m = Ui.dp(activity, 16)
+                    setMargins(m, m, m, Ui.dp(activity, 12))
+                }
+                addView(TextView(activity).apply {
+                    text = "Gasto mensual estimado (${cfg.name})"
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    textSize = 13f
+                })
+                addView(TextView(activity).apply {
+                    text = String.format(Locale.getDefault(), "%.2f €/mes", est.eurPerMonth)
+                    setTextColor(activity.getColor(R.color.text_primary))
+                    textSize = 30f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(0, Ui.dp(activity, 4), 0, Ui.dp(activity, 2))
+                })
+                addView(TextView(activity).apply {
+                    text = String.format(
+                        Locale.getDefault(),
+                        "≈ %.2f €/año · %.2f kWh/mes · %.1f W en enchufe",
+                        est.eurPerYear, est.kwhPerMonth, est.wallWatts
+                    )
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    textSize = 13f
+                    typeface = Typeface.MONOSPACE
+                })
+                addView(TextView(activity).apply {
+                    text = if (est.isCalibrated) {
+                        "Base: consumo real calibrado de este móvil (${est.drawMa} mA)"
+                    } else {
+                        "Base: estimación para este móvil (${est.drawMa} mA) · desenchufa unos minutos para calibrar"
+                    }
+                    setTextColor(activity.getColor(if (est.isCalibrated) R.color.status_online else R.color.accent))
+                    textSize = 12f
+                    setPadding(0, Ui.dp(activity, 8), 0, 0)
+                })
+            })
+            list.addView(Ui.divider(activity))
+
+            val isDefault2026 = kotlin.math.abs(price - 0.204) < 0.002
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_sliders,
+                "Precio de la luz",
+                if (isDefault2026) "Media España 2026 PVPC (0,16 € + IEE + IVA)" else "Tarifa personalizada (toca para editar)",
+                trailingText = String.format(Locale.getDefault(), "%.3f €/kWh", price)
+            ) {
+                editTextDialog(
+                    "Precio de la luz (€/kWh con impuestos)",
+                    String.format(Locale.US, "%.3f", price),
+                    decimal = true
+                ) { v ->
+                    val parsed = v.replace(',', '.').toDoubleOrNull()
+                    if (parsed != null && parsed in 0.01..5.0) {
+                        app.prefs.electricityPriceEurKwh = parsed.toFloat()
+                        rebuild()
+                    } else {
+                        Toast.makeText(activity, "Introduce un valor válido (ej. 0.204)", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_clock,
+                "Horas al día encendido",
+                if (hours == 24) "Servidor permanente 24/7" else "Uso parcial diario",
+                trailingText = "$hours h/día"
+            ) {
+                editTextDialog("Horas al día (1 a 24)", hours.toString(), numeric = true) { v ->
+                    v.toIntOrNull()?.coerceIn(1, 24)?.let {
+                        app.prefs.electricityHoursPerDay = it
+                        rebuild()
+                    }
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            if (!est.isCalibrated) {
+                list.addView(Ui.switchRow(
+                    activity,
+                    R.drawable.ic_monitor,
+                    "Usar modo «Pantalla» (brillo mín.)",
+                    "~320 mA · Ahorra calor y consumo",
+                    "~500 mA · Pantalla LCD encendida normal",
+                    dimmed
+                ) {
+                    app.prefs.electricityAssumeDimmed = it
+                    rebuild()
+                })
+                list.addView(Ui.divider(activity))
+            } else {
+                list.addView(Ui.navRow(
+                    activity,
+                    R.drawable.ic_battery,
+                    "Consumo calibrado de este móvil",
+                    "Medido sin enchufar con el servidor activo",
+                    trailingText = "${est.drawMa} mA"
+                ) {
+                    AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                        .setTitle("Restablecer calibración")
+                        .setMessage("¿Borrar el consumo medido (${est.drawMa} mA) para volver a la estimación o recalibrar?")
+                        .setNegativeButton("Cancelar", null)
+                        .setPositiveButton("Restablecer") { _, _ ->
+                            app.prefs.measuredDischargeMaActive = 0
+                            rebuild()
+                        }.show()
+                })
+                list.addView(Ui.divider(activity))
+            }
+
+            // Detailed breakdown
+            metricRow(
+                R.drawable.ic_cpu,
+                "Consumo del teléfono",
+                String.format(Locale.getDefault(), "%.2f W", est.phoneWatts),
+                "${est.drawMa} mA a 4,0 V nominales"
+            )
+            metricRow(
+                R.drawable.ic_battery,
+                "Consumo real en enchufe",
+                String.format(Locale.getDefault(), "%.2f W", est.wallWatts),
+                "Incluye eficiencia del cargador (~80 %) + 0,2 W"
+            )
+            metricRow(
+                R.drawable.ic_database,
+                "Energía mensual",
+                String.format(Locale.getDefault(), "%.2f kWh", est.kwhPerMonth),
+                String.format(Locale.getDefault(), "%.3f kWh/día · %.1f kWh/año", est.kwhPerDay, est.kwhPerDay * 365.0)
+            )
+            metricRow(
+                R.drawable.ic_clock,
+                "Coste diario / mensual / anual",
+                String.format(Locale.getDefault(), "%.2f €/mes", est.eurPerMonth),
+                String.format(Locale.getDefault(), "%.3f €/día · %.2f €/año", est.eurPerDay, est.eurPerYear)
+            )
+            metricRow(
+                R.drawable.ic_monitor,
+                "Comparativa de pantalla",
+                String.format(Locale.getDefault(), "%.2f – %.2f €", estDimmed.eurPerMonth, estBright.eurPerMonth),
+                String.format(Locale.getDefault(), "Modo Pantalla: %.2f €/mes · Brillo normal: %.2f €/mes", estDimmed.eurPerMonth, estBright.eurPerMonth)
+            )
+
+            // Low-battery protection toggle
+            list.addView(Ui.switchRow(
+                activity,
+                R.drawable.ic_warning,
+                "Protección batería baja (< 10 %)",
+                "Auto-guarda y avisa por el chat cada 10 min",
+                "Desactivada",
+                app.prefs.lowBatteryAutoSaveAlert
+            ) {
+                app.prefs.lowBatteryAutoSaveAlert = it
+            })
+            list.addView(Ui.divider(activity))
+
+            // Charger + battery health note
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 20))
+                addView(ImageView(activity).apply {
+                    setImageResource(R.drawable.ic_warning)
+                    layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 18), Ui.dp(activity, 18)).apply {
+                        marginEnd = Ui.dp(activity, 12)
+                    }
+                })
+                addView(TextView(activity).apply {
+                    text = "Un cargador de 67 W nunca gasta 67 W fijos: al llegar al 100 % solo entrega lo que consume el móvil (~2 W). Usa el botón «Pantalla» y buena ventilación para cuidar la batería."
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    textSize = 12.5f
+                })
+            })
+        }
+
+        rebuild()
         return wrapScroll(list)
     }
 
@@ -738,13 +982,18 @@ class ServerSettingsPanels(
         }
 
         val rulesMeta = listOf(
-            "keepInventory" to "Mantener inventario al morir",
-            "doDaylightCycle" to "Ciclo día/noche",
-            "doWeatherCycle" to "Ciclo de clima",
-            "doMobSpawning" to "Aparición de mobs",
-            "mobGriefing" to "Destrucción por mobs (creepers, endermen)",
-            "doFireTick" to "Propagación del fuego",
-            "pvp" to "Combate entre jugadores (PvP)"
+            Triple("keep_inventory", "Mantener inventario al morir", false),
+            Triple("advance_time", "Ciclo día/noche", true),
+            Triple("advance_weather", "Ciclo de clima", true),
+            Triple("spawn_mobs", "Aparición de mobs", true),
+            Triple("mob_griefing", "Destrucción por mobs (creepers, endermen)", true),
+            Triple("pvp", "Combate entre jugadores (PvP)", true),
+            Triple("command_blocks_work", "Bloques de comandos activos", true),
+            Triple("send_command_feedback", "Mostrar respuesta de comandos en el chat", true),
+            Triple("immediate_respawn", "Reaparición inmediata", false),
+            Triple("natural_health_regeneration", "Regeneración natural de vida", true),
+            Triple("tnt_explodes", "Explosión de TNT", true),
+            Triple("show_death_messages", "Mensajes de muerte en el chat", true)
         )
 
         list.addView(TextView(activity).apply {
@@ -755,11 +1004,13 @@ class ServerSettingsPanels(
 
         app.serverManager.queryGamerules(cfg.id) { map ->
             list.removeAllViews()
-            for ((key, title) in rulesMeta) {
-                val cur = map[key]?.equals("true", true) ?: map[key.lowercase(Locale.ROOT)]?.equals("true", true) ?: (key != "keepInventory")
+            for ((key, title, defVal) in rulesMeta) {
+                val cur = map[key]?.equals("true", true) ?: defVal
                 list.addView(Ui.switchRow(activity, R.drawable.ic_sliders, title, "Activado ($key)", "Desactivado ($key)", cur) { on ->
-                    app.serverManager.runCommand(cfg.id, "gamerule $key $on") {
-                        Toast.makeText(activity, "$key = $on", Toast.LENGTH_SHORT).show()
+                    val cmd = "gamerule $key $on"
+                    app.serverManager.runCommand(cfg.id, cmd) { fb ->
+                        val (_, msg) = dev.jowy05.jscraft.core.ServerManager.translateCommandFeedback(cmd, fb)
+                        Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
                     }
                 })
                 list.addView(Ui.divider(activity))
@@ -911,6 +1162,11 @@ class ServerSettingsPanels(
 
         list.addView(Ui.switchRow(activity, R.drawable.ic_cpu, "Suspender otras apps de usuario", "Libera CPU y RAM durante la sesión", "Desactivado", app.prefs.kioskSuspendApps) {
             app.prefs.kioskSuspendApps = it
+        })
+        list.addView(Ui.divider(activity))
+
+        list.addView(Ui.switchRow(activity, R.drawable.ic_warning, "Protección batería baja (< 10 %)", "Auto-guarda y avisa por el chat cada 10 min", "Desactivada", app.prefs.lowBatteryAutoSaveAlert) {
+            app.prefs.lowBatteryAutoSaveAlert = it
         })
         list.addView(Ui.divider(activity))
 

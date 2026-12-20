@@ -48,6 +48,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         CONNECTION("Conexión"),
         TUNNEL_QR("Verificar túnel"),
         PERFORMANCE("Rendimiento"),
+        POWER_COST("Gasto eléctrico"),
         RESOURCES("Recursos"),
         MEMORY("Memoria y reposo"),
         RULES("Reglas"),
@@ -65,6 +66,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     private var showLiveConsole = false // false=Resumen timeline, true=En directo console
     private var currentSubPage = SubPage.NONE
     private var playerListTab = 1 // 0=Operadores, 1=Lista blanca, 2=Baneados
+    private var playerDetailParent = SubPage.NONE
     private var selectedPlayer: PlayerRecord? = null
     private var cachedPlayers: List<PlayerRecord> = emptyList()
     private var lastRenderedOnlinePlayers: List<String> = emptyList()
@@ -298,7 +300,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             lastRenderedOnlinePlayers = state.onlinePlayers
             refreshPlayersList()
             renderContent(animate = false)
-        } else if (currentSubPage == SubPage.PERFORMANCE || currentSubPage == SubPage.TUNNEL_QR) {
+        } else if (currentSubPage == SubPage.PERFORMANCE || currentSubPage == SubPage.POWER_COST || currentSubPage == SubPage.TUNNEL_QR) {
             renderContent(animate = false)
         }
     }
@@ -306,7 +308,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     override fun onTelemetryUpdated(telemetry: DeviceTelemetry) {
         lastTelemetry = telemetry
         updateSaverTelemetry(app.serverManager.getState(serverId))
-        if (currentSubPage == SubPage.PERFORMANCE || (currentSubPage == SubPage.NONE && currentTab == 0 && !showLiveConsole)) {
+        if (currentSubPage == SubPage.PERFORMANCE || currentSubPage == SubPage.POWER_COST || (currentSubPage == SubPage.NONE && currentTab == 0 && !showLiveConsole)) {
             renderContent(animate = false)
         }
     }
@@ -412,7 +414,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             SubPage.MEMORY -> SubPage.RESOURCES
             SubPage.RESOURCES -> SubPage.PERFORMANCE
             SubPage.TUNNEL_QR -> SubPage.CONNECTION
-            SubPage.PLAYER_DETAIL -> SubPage.PLAYER_LIST
+            SubPage.PLAYER_DETAIL -> playerDetailParent
             else -> SubPage.NONE
         }
         renderHeaderAndBars(app.serverManager.getState(serverId))
@@ -448,6 +450,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             SubPage.CONNECTION -> panels.buildConnection(config, state, lastTelemetry)
             SubPage.TUNNEL_QR -> panels.buildTunnelQr(state)
             SubPage.PERFORMANCE -> panels.buildPerformance(config, state, lastTelemetry)
+            SubPage.POWER_COST -> panels.buildPowerCost(config, state, lastTelemetry)
             SubPage.RESOURCES -> panels.buildResources(config)
             SubPage.MEMORY -> panels.buildMemory(config)
             SubPage.RULES -> panels.buildRules(config, state)
@@ -665,7 +668,12 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         lastRenderedOnlinePlayers = state.onlinePlayers
         val onlineList = state.onlinePlayers.map { name ->
-            cachedPlayers.firstOrNull { it.name.equals(name, true) }?.copy(
+            val matched = if (config.onlineMode) {
+                cachedPlayers.firstOrNull { it.name.equals(name, true) }
+            } else {
+                cachedPlayers.firstOrNull { it.name == name }
+            }
+            matched?.copy(
                 isOnline = true,
                 onlineSince = state.onlineSinceMap[name]
             ) ?: PlayerRecord(name, isOnline = true, onlineSince = state.onlineSinceMap[name])
@@ -696,14 +704,15 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                             textSize = 15.5f
                         })
                         val sub = when {
-                            p.isOp && !p.onlineSince.isNullOrEmpty() -> "Operador · desde las ${p.onlineSince}"
-                            p.isOp -> "Operador"
+                            p.opCaseMismatch -> "OP con mayúsculas distintas (${p.opStoredName}) · pulsa para corregir"
+                            p.isOp && !p.onlineSince.isNullOrEmpty() -> "Operador (Nivel ${p.opLevel}) · desde las ${p.onlineSince}"
+                            p.isOp -> "Operador (Nivel ${p.opLevel})"
                             !p.onlineSince.isNullOrEmpty() -> "En línea desde las ${p.onlineSince}"
                             else -> "En línea"
                         }
                         addView(TextView(this@ServerDetailActivity).apply {
                             text = sub
-                            setTextColor(getColor(R.color.text_secondary))
+                            setTextColor(getColor(if (p.opCaseMismatch) R.color.status_starting else R.color.text_secondary))
                             textSize = 12f
                         })
                     })
@@ -712,6 +721,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                         layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 18), Ui.dp(this@ServerDetailActivity, 18))
                     })
                     setOnClickListener {
+                        playerDetailParent = SubPage.NONE
                         selectedPlayer = p
                         openSubPage(SubPage.PLAYER_DETAIL)
                     }
@@ -821,13 +831,18 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                                 1 -> "whitelist remove ${p.name}"
                                 else -> "pardon ${p.name}"
                             }
-                            app.serverManager.runCommand(serverId, cmd) {
-                                Toast.makeText(this@ServerDetailActivity, "Actualizado", Toast.LENGTH_SHORT).show()
+                            app.serverManager.runCommand(serverId, cmd) { fb ->
+                                val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
+                                Toast.makeText(this@ServerDetailActivity, msg, Toast.LENGTH_SHORT).show()
                                 refreshPlayersList()
                             }
                         }
                     })
-                    setOnClickListener { selectedPlayer = p; openSubPage(SubPage.PLAYER_DETAIL) }
+                    setOnClickListener {
+                        playerDetailParent = SubPage.PLAYER_LIST
+                        selectedPlayer = p
+                        openSubPage(SubPage.PLAYER_DETAIL)
+                    }
                 })
             }
 
@@ -886,9 +901,10 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     }
 
     private fun buildPlayerDetailSubPage(): View {
-        val p = selectedPlayer ?: return emptyHint("Sin jugador seleccionado")
-        var opVal = p.isOp
-        var wlVal = p.isWhitelisted
+        val initialPlayer = selectedPlayer ?: return emptyHint("Sin jugador seleccionado")
+        var currentPlayer = initialPlayer
+        var opVal = currentPlayer.isOp
+        var wlVal = currentPlayer.isWhitelisted
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -901,19 +917,19 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, Ui.dp(this@ServerDetailActivity, 14))
             addView(PlayerAvatarView(this@ServerDetailActivity).apply {
-                setPlayerName(p.name)
+                setPlayerName(currentPlayer.name)
                 val sz = Ui.dp(this@ServerDetailActivity, 44)
                 layoutParams = LinearLayout.LayoutParams(sz, sz).apply { marginEnd = Ui.dp(this@ServerDetailActivity, 14) }
             })
             addView(LinearLayout(this@ServerDetailActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(TextView(this@ServerDetailActivity).apply {
-                    text = p.name
+                    text = currentPlayer.name
                     setTextColor(getColor(R.color.text_primary))
                     textSize = 18f
                 })
                 addView(TextView(this@ServerDetailActivity).apply {
-                    text = if (p.isOnline) "En línea desde las ${p.onlineSince ?: "--:--"}" else "Desconectado"
+                    text = if (currentPlayer.isOnline) "En línea desde las ${currentPlayer.onlineSince ?: "--:--"}" else "Desconectado"
                     setTextColor(getColor(R.color.text_secondary))
                     textSize = 12.5f
                     typeface = Typeface.MONOSPACE
@@ -921,8 +937,112 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             })
         })
 
-        box.addView(Ui.switchRow(this, R.drawable.ic_shield, "Operador", "Nivel 4", "Jugador normal", opVal) { opVal = it })
-        box.addView(Ui.switchRow(this, R.drawable.ic_users, "Lista blanca", "Autorizado", "No incluido", wlVal) { wlVal = it })
+        if (currentPlayer.opCaseMismatch && !currentPlayer.opStoredName.isNullOrEmpty()) {
+            box.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_btn_secondary)
+                val pad = Ui.dp(this@ServerDetailActivity, 12)
+                setPadding(pad, pad, pad, pad)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = Ui.dp(this@ServerDetailActivity, 10)
+                }
+                addView(ImageView(this@ServerDetailActivity).apply {
+                    setImageResource(R.drawable.ic_warning)
+                    layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 20), Ui.dp(this@ServerDetailActivity, 20)).apply {
+                        marginEnd = Ui.dp(this@ServerDetailActivity, 10)
+                    }
+                })
+                addView(TextView(this@ServerDetailActivity).apply {
+                    text = "En modo sin verificar, «${currentPlayer.opStoredName}» y «${currentPlayer.name}» tienen distinto UUID. Activa Operador abajo para corregir los permisos."
+                    setTextColor(getColor(R.color.status_starting))
+                    textSize = 12.5f
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+            })
+        }
+
+        fun applyOp(enable: Boolean, onDone: (Boolean) -> Unit = {}) {
+            if (app.serverManager.getState(serverId).status != ServerStatus.ONLINE) {
+                Toast.makeText(this@ServerDetailActivity, "Inicia el servidor primero para cambiar permisos", Toast.LENGTH_SHORT).show()
+                onDone(false)
+                return
+            }
+            val mismatchOld = currentPlayer.opStoredName
+            if (enable && currentPlayer.opCaseMismatch && !mismatchOld.isNullOrEmpty() && mismatchOld != currentPlayer.name) {
+                app.serverManager.runCommand(serverId, "deop $mismatchOld") {}
+            }
+            val cmd = if (enable) "op ${currentPlayer.name}" else "deop ${currentPlayer.name}"
+            app.serverManager.runCommand(serverId, cmd) { fb ->
+                val (ok, msg) = ServerManager.translateCommandFeedback(cmd, fb)
+                Toast.makeText(this@ServerDetailActivity, msg, Toast.LENGTH_SHORT).show()
+                if (ok) {
+                    currentPlayer = currentPlayer.copy(
+                        isOp = enable,
+                        opLevel = 4,
+                        opCaseMismatch = false,
+                        opStoredName = null
+                    )
+                    selectedPlayer = currentPlayer
+                }
+                refreshPlayersList()
+                onDone(ok)
+            }
+        }
+
+        fun applyWhitelist(enable: Boolean, onDone: (Boolean) -> Unit = {}) {
+            if (app.serverManager.getState(serverId).status != ServerStatus.ONLINE) {
+                Toast.makeText(this@ServerDetailActivity, "Inicia el servidor primero para editar la lista blanca", Toast.LENGTH_SHORT).show()
+                onDone(false)
+                return
+            }
+            val cmd = if (enable) "whitelist add ${currentPlayer.name}" else "whitelist remove ${currentPlayer.name}"
+            app.serverManager.runCommand(serverId, cmd) { fb ->
+                val (ok, msg) = ServerManager.translateCommandFeedback(cmd, fb)
+                Toast.makeText(this@ServerDetailActivity, msg, Toast.LENGTH_SHORT).show()
+                if (ok) {
+                    currentPlayer = currentPlayer.copy(isWhitelisted = enable)
+                    selectedPlayer = currentPlayer
+                }
+                refreshPlayersList()
+                onDone(ok)
+            }
+        }
+
+        box.addView(
+            Ui.switchRow(
+                this,
+                R.drawable.ic_shield,
+                "Operador",
+                "Nivel 4 · Permite /gamemode, /tp, /give… en el chat",
+                "Jugador normal (sin comandos)",
+                opVal
+            ) { checked ->
+                opVal = checked
+                applyOp(checked) { ok ->
+                    if (!ok && currentSubPage == SubPage.PLAYER_DETAIL) {
+                        renderContent(animate = false)
+                    }
+                }
+            }
+        )
+        box.addView(
+            Ui.switchRow(
+                this,
+                R.drawable.ic_users,
+                "Lista blanca",
+                "Autorizado",
+                "No incluido",
+                wlVal
+            ) { checked ->
+                wlVal = checked
+                applyWhitelist(checked) { ok ->
+                    if (!ok && currentSubPage == SubPage.PLAYER_DETAIL) {
+                        renderContent(animate = false)
+                    }
+                }
+            }
+        )
 
         box.addView(TextView(this).apply {
             text = "Motivo opcional"
@@ -960,9 +1080,10 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                 }
                 setOnClickListener {
                     val reason = etReason.text.toString().trim()
-                    val cmd = if (reason.isEmpty()) "kick ${p.name}" else "kick ${p.name} $reason"
-                    app.serverManager.runCommand(serverId, cmd) {
-                        Toast.makeText(this@ServerDetailActivity, "${p.name} expulsado", Toast.LENGTH_SHORT).show()
+                    val cmd = if (reason.isEmpty()) "kick ${currentPlayer.name}" else "kick ${currentPlayer.name} $reason"
+                    app.serverManager.runCommand(serverId, cmd) { fb ->
+                        val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
+                        Toast.makeText(this@ServerDetailActivity, msg, Toast.LENGTH_SHORT).show()
                         refreshPlayersList()
                     }
                 }
@@ -978,9 +1099,10 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                 }
                 setOnClickListener {
                     val reason = etReason.text.toString().trim()
-                    val cmd = if (reason.isEmpty()) "ban ${p.name}" else "ban ${p.name} $reason"
-                    app.serverManager.runCommand(serverId, cmd) {
-                        Toast.makeText(this@ServerDetailActivity, "${p.name} baneado", Toast.LENGTH_SHORT).show()
+                    val cmd = if (reason.isEmpty()) "ban ${currentPlayer.name}" else "ban ${currentPlayer.name} $reason"
+                    app.serverManager.runCommand(serverId, cmd) { fb ->
+                        val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
+                        Toast.makeText(this@ServerDetailActivity, msg, Toast.LENGTH_SHORT).show()
                         refreshPlayersList()
                         popSubPage()
                     }
@@ -1007,15 +1129,21 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                     Toast.makeText(this@ServerDetailActivity, "Inicia el servidor para guardar cambios de jugador", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                if (opVal != p.isOp) {
-                    app.serverManager.runCommand(serverId, if (opVal) "op ${p.name}" else "deop ${p.name}") {}
+                if (opVal != currentPlayer.isOp || currentPlayer.opCaseMismatch) {
+                    applyOp(opVal) {
+                        if (wlVal != currentPlayer.isWhitelisted) {
+                            applyWhitelist(wlVal) { popSubPage() }
+                        } else {
+                            popSubPage()
+                        }
+                    }
+                } else if (wlVal != currentPlayer.isWhitelisted) {
+                    applyWhitelist(wlVal) { popSubPage() }
+                } else {
+                    Toast.makeText(this@ServerDetailActivity, "Permisos de ${currentPlayer.name} actualizados", Toast.LENGTH_SHORT).show()
+                    refreshPlayersList()
+                    popSubPage()
                 }
-                if (wlVal != p.isWhitelisted) {
-                    app.serverManager.runCommand(serverId, if (wlVal) "whitelist add ${p.name}" else "whitelist remove ${p.name}") {}
-                }
-                Toast.makeText(this@ServerDetailActivity, "Cambios guardados", Toast.LENGTH_SHORT).show()
-                refreshPlayersList()
-                popSubPage()
             }
         })
 
@@ -1024,18 +1152,26 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
 
     private fun buildSettingsTab(): View {
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val power = app.serverManager.estimateServerPowerCost()
+        val powerSub = String.format(
+            Locale.getDefault(),
+            "~%.2f €/mes · %.1f W enchufado (%.3f €/kWh)",
+            power.eurPerMonth, power.wallWatts, power.priceEurKwh
+        )
         val rows = listOf(
             Triple(R.drawable.ic_world, "Mundo", SubPage.WORLD),
             Triple(R.drawable.ic_lock, "Acceso", SubPage.ACCESS),
             Triple(R.drawable.ic_wifi, "Conexión", SubPage.CONNECTION),
             Triple(R.drawable.ic_cpu, "Rendimiento", SubPage.PERFORMANCE),
+            Triple(R.drawable.ic_battery, "Gasto eléctrico", SubPage.POWER_COST),
             Triple(R.drawable.ic_sliders, "Reglas", SubPage.RULES),
             Triple(R.drawable.ic_database, "Copias de seguridad", SubPage.BACKUPS),
             Triple(R.drawable.ic_puzzle, "Datapacks", SubPage.DATAPACKS),
             Triple(R.drawable.ic_monitor, "Modo kiosco", SubPage.KIOSK)
         )
         for ((icon, title, page) in rows) {
-            list.addView(Ui.navRow(this, icon, title) { openSubPage(page) })
+            val sub = if (page == SubPage.POWER_COST) powerSub else null
+            list.addView(Ui.navRow(this, icon, title, subtitle = sub) { openSubPage(page) })
             list.addView(Ui.divider(this))
         }
         return ScrollView(this).apply {
@@ -1218,6 +1354,9 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
 
     private fun toggleScreenSaver(enable: Boolean) {
         screenSaverOn = enable
+        app.serverManager.screenSaverActive = enable
+        lastTelemetry = app.serverManager.readDeviceTelemetry()
+        updateSaverTelemetry(app.serverManager.getState(serverId))
         screenSaverOverlay.visibility = if (enable) View.VISIBLE else View.GONE
         val lp = window.attributes
         lp.screenBrightness = if (enable) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
@@ -1284,36 +1423,54 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     }
 
     private fun promptAddPlayer() {
+        val state = app.serverManager.getState(serverId)
+        if (state.status != ServerStatus.ONLINE) {
+            Toast.makeText(this, "Inicia el servidor primero para modificar esta lista", Toast.LENGTH_SHORT).show()
+            return
+        }
         val title = when (playerListTab) {
             0 -> "Añadir operador"
             1 -> "Añadir a la lista blanca"
             else -> "Banear jugador"
         }
         val input = EditText(this).apply {
-            hint = "Nombre del jugador"
+            hint = "Nombre exacto del jugador"
             setTextColor(getColor(R.color.text_primary))
             setBackgroundResource(R.drawable.bg_input)
             val p = Ui.dp(this@ServerDetailActivity, 12)
             setPadding(p, p, p, p)
         }
         val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setPadding(Ui.dp(this@ServerDetailActivity, 20), Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 20), 0)
             addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            if (!config.onlineMode) {
+                addView(TextView(this@ServerDetailActivity).apply {
+                    text = "En modo sin verificar, respeta mayúsculas y minúsculas exactas (o añádelo mientras esté conectado)."
+                    setTextColor(getColor(R.color.text_secondary))
+                    textSize = 12f
+                    setPadding(0, Ui.dp(this@ServerDetailActivity, 8), 0, 0)
+                })
+            }
         }
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle(title)
             .setView(box)
             .setNegativeButton("Cancelar", null)
             .setPositiveButton("Añadir") { _, _ ->
-                val name = input.text.toString().trim()
-                if (name.isEmpty()) return@setPositiveButton
+                val rawName = input.text.toString().trim()
+                if (rawName.isEmpty()) return@setPositiveButton
+                val exactOnline = app.serverManager.getState(serverId).onlinePlayers
+                    .firstOrNull { it.equals(rawName, true) }
+                val targetName = exactOnline ?: rawName
                 val cmd = when (playerListTab) {
-                    0 -> "op $name"
-                    1 -> "whitelist add $name"
-                    else -> "ban $name"
+                    0 -> "op $targetName"
+                    1 -> "whitelist add $targetName"
+                    else -> "ban $targetName"
                 }
-                app.serverManager.runCommand(serverId, cmd) {
-                    Toast.makeText(this, "Comando enviado: $cmd", Toast.LENGTH_SHORT).show()
+                app.serverManager.runCommand(serverId, cmd) { fb ->
+                    val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                     refreshPlayersList()
                 }
             }.show()

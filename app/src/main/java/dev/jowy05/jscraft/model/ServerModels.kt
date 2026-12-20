@@ -76,6 +76,8 @@ data class PlayerRecord(
     val uuid: String = "",
     val isOp: Boolean = false,
     val opLevel: Int = 4,
+    val opCaseMismatch: Boolean = false,
+    val opStoredName: String? = null,
     val isWhitelisted: Boolean = false,
     val isBanned: Boolean = false,
     val isOnline: Boolean = false,
@@ -96,21 +98,24 @@ data class DeviceTelemetry(
     val batteryCharging: Boolean = false,
     val batteryCurrentMa: Int = 0,
     val batteryChargeMah: Int = 0,
+    val batteryFullMah: Int = 4000,
     val batteryRemainingMin: Int = -1,
     val batteryMeasuredLive: Boolean = false,
+    val batteryMethod: String = "",
     val localIp: String = "127.0.0.1"
 ) {
-    fun formatRemainingTime(): String {
+    fun formatRemainingTime(includeTag: Boolean = false): String {
         if (batteryRemainingMin <= 0) return "Calculando…"
         val hours = batteryRemainingMin / 60
         val mins = batteryRemainingMin % 60
         val prefix = if (batteryMeasuredLive) "~" else "≈"
-        return when {
+        val core = when {
             hours >= 48 -> "${prefix}+48 h"
             hours > 0 && mins > 0 -> "${prefix}${hours} h ${mins} min"
             hours > 0 -> "${prefix}${hours} h"
             else -> "${prefix}${mins} min"
         }
+        return if (includeTag && !batteryMeasuredLive) "$core (est.)" else core
     }
 
     fun formatBatteryHeadline(): String {
@@ -121,7 +126,39 @@ data class DeviceTelemetry(
             else -> "$batteryPct % · $dur sin enchufar"
         }
     }
+
+    fun formatCurrentSummary(): String {
+        val capPart = if (batteryChargeMah > 0 && batteryFullMah > 0) {
+            "$batteryChargeMah / $batteryFullMah mAh"
+        } else if (batteryChargeMah > 0) {
+            "$batteryChargeMah mAh"
+        } else {
+            ""
+        }
+        val currPart = when {
+            batteryPlugged && batteryCurrentMa >= 35 -> "Cargando a $batteryCurrentMa mA"
+            batteryPlugged && batteryPct >= 99 -> "Carga completa"
+            batteryPlugged -> "Enchufado"
+            batteryCurrentMa >= 20 -> "Descarga: $batteryCurrentMa mA"
+            else -> ""
+        }
+        return listOf(currPart, capPart).filter { it.isNotEmpty() }.joinToString(" · ")
+    }
 }
+
+data class PowerCostEstimate(
+    val drawMa: Int,
+    val phoneWatts: Double,
+    val wallWatts: Double,
+    val kwhPerDay: Double,
+    val kwhPerMonth: Double,
+    val eurPerDay: Double,
+    val eurPerMonth: Double,
+    val eurPerYear: Double,
+    val priceEurKwh: Double,
+    val hoursPerDay: Int,
+    val isCalibrated: Boolean
+)
 
 data class ServerRuntimeState(
     val serverId: String,

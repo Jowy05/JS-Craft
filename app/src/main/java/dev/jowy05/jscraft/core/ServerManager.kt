@@ -11,6 +11,7 @@ import dev.jowy05.jscraft.model.ActivityEvent
 import dev.jowy05.jscraft.model.ConsoleLine
 import dev.jowy05.jscraft.model.DeviceTelemetry
 import dev.jowy05.jscraft.model.PlayerRecord
+import dev.jowy05.jscraft.model.PowerCostEstimate
 import dev.jowy05.jscraft.model.ServerConfig
 import dev.jowy05.jscraft.model.ServerRuntimeState
 import dev.jowy05.jscraft.model.ServerStatus
@@ -49,7 +50,8 @@ class ServerManager(
         val startedAtMs: Long,
         var pid: Int = -1,
         var controlClient: ControlSocketClient? = null,
-        var pollTask: ScheduledFuture<*>? = null
+        var pollTask: ScheduledFuture<*>? = null,
+        var lastLowBatteryAlertMs: Long = 0L
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -62,7 +64,16 @@ class ServerManager(
     private val dischargeSamplesMa = ArrayDeque<Int>()
     private var dischargeTrackStartMs = 0L
     private var dischargeTrackStartPct = -1
-    private var lastMeasuredDischargeMa = 0
+    private var lastMeasuredDischargeMa = prefs.measuredDischargeMaActive
+    private var detectedMicroAmps = false
+    private var chargeCounterIsFullCapacity = false
+    private var lastChargeCounterMah = 0
+    private var lastChargeCounterPct = -1
+    private var wasPlugged = false
+    private var unpluggedAtMs = 0L
+    @Volatile
+    var screenSaverActive = false
+    private val designCapacityMah: Int by lazy { readDesignCapacityMah() }
 
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
     private val captchaRegex = Regex("""https://[^\s"']+captcha\?[^\s"']+""")
@@ -420,6 +431,7 @@ class ServerManager(
                 inst.config.name,
                 String.format(Locale.US, "%.1f TPS · %d/%d jugadores · %d MB", tps, players, maxPlayers, rssMb)
             )
+            maybeHandleLowBattery(serverId, inst, status, players, tel)
         } else if (rssMb > 0) {
             updateState(serverId) { st ->
                 st.copy(serverRamMb = rssMb, uptimeMinutes = uptimeMin)
@@ -428,6 +440,80 @@ class ServerManager(
 
         mainHandler.post {
             for (l in listeners) l.onTelemetryUpdated(tel)
+        }
+    }
+
+    private fun maybeHandleLowBattery(
+        serverId: String,
+        inst: RunningInstance,
+        status: ServerStatus,
+        onlinePlayersCount: Int,
+        tel: DeviceTelemetry
+    ) {
+        if (!prefs.lowBatteryAutoSaveAlert) return
+        if (tel.batteryPlugged || tel.batteryPct !in 1..9) {
+            inst.lastLowBatteryAlertMs = 0L
+            return
+        }
+        val nowMs = System.currentTimeMillis()
+        if (!shouldTriggerLowBatteryGuard(
+                enabled = prefs.lowBatteryAutoSaveAlert,
+                isOnline = status == ServerStatus.ONLINE,
+                plugged = tel.batteryPlugged,
+                pct = tel.batteryPct,
+                nowMs = nowMs,
+                lastAlertMs = inst.lastLowBatteryAlertMs
+            )
+        ) {
+            return
+        }
+        inst.lastLowBatteryAlertMs = nowMs
+        ioExec.execute {
+            val savedOk = inst.controlClient?.request("save", timeoutMs = 10000)?.optBoolean("ok", false) == true
+            if (!savedOk) {
+                inst.controlClient?.request("run", mapOf("line" to "save-all", "source" to "admin"), timeoutMs = 5000)
+            }
+            val eta = if (tel.batteryRemainingMin > 0) " (${tel.formatRemainingTime()})" else ""
+            val plainMsg = "[JS-Craft] Batería baja del servidor: ${tel.batteryPct} %$eta. Mundo guardado automáticamente."
+            if (onlinePlayersCount > 0) {
+                val payload = JSONObject().apply {
+                    put("text", plainMsg)
+                    put("color", "red")
+                    put("bold", true)
+                }.toString()
+                val resp = inst.controlClient?.request(
+                    "run",
+                    mapOf("line" to "tellraw @a $payload", "source" to "admin"),
+                    timeoutMs = 5000
+                )
+                val feedbackText = resp?.optJSONArray("feedback")?.let { arr ->
+                    (0 until arr.length()).joinToString(" ") { arr.optString(it) }
+                } ?: ""
+                val tellrawFailed = resp == null || !resp.optBoolean("ok", false) ||
+                    feedbackText.contains("unknown", true) || feedbackText.contains("expected", true) ||
+                    feedbackText.contains("invalid", true)
+                if (tellrawFailed) {
+                    inst.controlClient?.request(
+                        "run",
+                        mapOf("line" to "say $plainMsg", "source" to "admin"),
+                        timeoutMs = 5000
+                    )
+                }
+            }
+            val t = nowTime()
+            updateState(serverId) { st ->
+                st.copy(
+                    activityEvents = (listOf(
+                        ActivityEvent(
+                            t,
+                            "Batería baja (${tel.batteryPct} %)",
+                            if (onlinePlayersCount > 0) "Mundo guardado · aviso enviado al chat" else "Mundo guardado automáticamente",
+                            "save"
+                        )
+                    ) + st.activityEvents).take(60),
+                    consoleLines = (st.consoleLines + ConsoleLine(t, plainMsg)).takeLast(250)
+                )
+            }
         }
     }
 
@@ -480,13 +566,30 @@ class ServerManager(
 
     fun runCommand(serverId: String, line: String, callback: (List<String>) -> Unit) {
         val clean = line.trim().removePrefix("/")
-        if (clean.isEmpty()) return
-        val inst = running[serverId] ?: return
+        if (clean.isEmpty()) {
+            mainHandler.post { callback(emptyList()) }
+            return
+        }
+        val inst = running[serverId]
+        if (inst == null) {
+            mainHandler.post { callback(listOf("Error: El servidor está detenido")) }
+            return
+        }
         val t = nowTime()
         updateState(serverId) { st ->
             st.copy(consoleLines = (st.consoleLines + ConsoleLine(t, "> $clean")).takeLast(250))
         }
         ioExec.execute {
+            if (inst.controlClient == null || inst.controlClient?.isConnected() != true) {
+                val client = ControlSocketClient(
+                    socketSpec = "@jscraft-$serverId",
+                    onEvent = { ev -> handleSocketEvent(serverId, ev) },
+                    onDisconnect = {}
+                )
+                if (client.connect()) {
+                    inst.controlClient = client
+                }
+            }
             val resp = inst.controlClient?.request(
                 "run",
                 mapOf("line" to clean, "source" to "admin"),
@@ -506,7 +609,8 @@ class ServerManager(
                 try {
                     inst.stdin.write("$clean\n")
                     inst.stdin.flush()
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    feedback.add("Error: No se pudo enviar el comando (${e.message})")
                 }
             }
             if (feedback.isNotEmpty()) {
@@ -638,17 +742,20 @@ class ServerManager(
                     st.copy(onlinePlayers = liveNames, onlineCount = liveNames.size, onlineSinceMap = since)
                 }
             }
+            val onlineMode = inst.config.onlineMode
+            fun keyFor(name: String): String = if (onlineMode) name.lowercase(Locale.ROOT) else name
+
             val latestState = getState(serverId)
             val map = LinkedHashMap<String, PlayerRecord>()
             for (p in liveNames) {
-                map[p.lowercase(Locale.ROOT)] = PlayerRecord(
+                map[keyFor(p)] = PlayerRecord(
                     name = p,
                     isOnline = true,
                     onlineSince = latestState.onlineSinceMap[p]
                 )
             }
             fun merge(name: String, transform: (PlayerRecord) -> PlayerRecord) {
-                val key = name.lowercase(Locale.ROOT)
+                val key = keyFor(name)
                 val cur = map[key] ?: PlayerRecord(name = name)
                 map[key] = transform(cur)
             }
@@ -657,7 +764,24 @@ class ServerManager(
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val n = o.optString("name")
-                    if (n.isNotEmpty()) merge(n) { it.copy(isOp = true, opLevel = o.optInt("level", 4)) }
+                    if (n.isEmpty()) continue
+                    val lvl = o.optInt("level", 4)
+                    if (!onlineMode) {
+                        // In offline mode, UUID is MD5("OfflinePlayer:" + exactCaseName),
+                        // so "jugador" in ops.json does NOT grant OP to online "JugaDor".
+                        val exactOnline = liveNames.firstOrNull { it == n }
+                        val wrongCaseOnline = if (exactOnline == null) {
+                            liveNames.firstOrNull { it.equals(n, true) }
+                        } else null
+                        if (wrongCaseOnline != null) {
+                            val onlineKey = keyFor(wrongCaseOnline)
+                            val curOnline = map[onlineKey]
+                            if (curOnline != null && !curOnline.isOp) {
+                                map[onlineKey] = curOnline.copy(opCaseMismatch = true, opStoredName = n)
+                            }
+                        }
+                    }
+                    merge(n) { it.copy(isOp = true, opLevel = lvl, opCaseMismatch = false, opStoredName = null) }
                 }
             }
             inst.controlClient?.request("query", mapOf("what" to "whitelist"))?.optJSONObject("data")?.optJSONArray("names")?.let { arr ->
@@ -760,65 +884,156 @@ class ServerManager(
 
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         val rawCharge = try { bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) ?: 0 } catch (_: Exception) { 0 }
-        val chargeMah = when {
+        val rawChargeMah = when {
             rawCharge > 50_000 -> rawCharge / 1000
             rawCharge in 100..50_000 -> rawCharge
-            else -> pct * 40 // ~4000 mAh fallback (Redmi Note 8T)
+            else -> 0
         }
 
         val rawNow = try { bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: Int.MIN_VALUE } catch (_: Exception) { Int.MIN_VALUE }
         val rawAvg = try { bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE) ?: Int.MIN_VALUE } catch (_: Exception) { Int.MIN_VALUE }
-        fun toMa(v: Int): Int {
-            if (v == Int.MIN_VALUE || v == 0) return 0
-            val a = kotlin.math.abs(v)
-            return if (a > 10_000) a / 1000 else a
-        }
-        val currentMa = toMa(rawNow).let { if (it > 0) it else toMa(rawAvg) }
 
+        var remainingMah: Int
+        var fullMah: Int
+        var currentMa: Int
         var remainingMin = -1
         var measuredLive = false
+        var methodLabel: String
+
         synchronized(dischargeSamplesMa) {
+            // Detect Xiaomi/Qualcomm fuel gauges (e.g. Redmi Note 8T pmi632) where
+            // BATTERY_PROPERTY_CHARGE_COUNTER reports learned FULL capacity (~3963 mAh)
+            // instead of remaining charge.
+            if (rawChargeMah > 0 && pct in 1..100) {
+                if (lastChargeCounterPct in 1..100 && lastChargeCounterPct != pct && rawChargeMah == lastChargeCounterMah) {
+                    chargeCounterIsFullCapacity = true
+                }
+                val maxPlausibleRemaining = (designCapacityMah * (pct + 3)) / 100
+                if (pct <= 98 && rawChargeMah > maxPlausibleRemaining &&
+                    rawChargeMah in (designCapacityMah * 60 / 100)..(designCapacityMah * 125 / 100)
+                ) {
+                    chargeCounterIsFullCapacity = true
+                }
+                lastChargeCounterMah = rawChargeMah
+                lastChargeCounterPct = pct
+            }
+
+            val capPair = resolveBatteryCapacityMah(
+                pct = pct,
+                rawChargeMah = rawChargeMah,
+                designCapacityMah = designCapacityMah,
+                chargeCounterIsFullCapacity = chargeCounterIsFullCapacity
+            )
+            remainingMah = capPair.first
+            fullMah = capPair.second
+
+            // Sticky µA vs mA normalization (prevents low trickle µA values like 5000 µA
+            // from ever being misread as 5000 mA).
+            if (isMicroAmpReading(rawNow) || isMicroAmpReading(rawAvg)) {
+                detectedMicroAmps = true
+            }
+            val nowMa = normalizeCurrentToMa(rawNow, detectedMicroAmps)
+            val avgSensorMa = normalizeCurrentToMa(rawAvg, detectedMicroAmps)
+            currentMa = when {
+                !plugged && avgSensorMa in 25..4500 -> avgSensorMa
+                nowMa > 0 -> nowMa
+                else -> avgSensorMa
+            }
+
+            val nowMs = System.currentTimeMillis()
+            if (wasPlugged && !plugged) {
+                unpluggedAtMs = nowMs
+                dischargeSamplesMa.clear()
+                dischargeTrackStartPct = pct
+                dischargeTrackStartMs = nowMs
+            }
+            wasPlugged = plugged
+
+            val serverActive = running.isNotEmpty()
             if (!plugged) {
                 if (dischargeTrackStartPct < 0 || pct > dischargeTrackStartPct) {
                     dischargeTrackStartPct = pct
-                    dischargeTrackStartMs = System.currentTimeMillis()
+                    dischargeTrackStartMs = nowMs
                 }
-                if (currentMa in 25..6000) {
-                    dischargeSamplesMa.addLast(currentMa)
-                    while (dischargeSamplesMa.size > 16) dischargeSamplesMa.removeFirst()
-                    lastMeasuredDischargeMa = dischargeSamplesMa.average().toInt().coerceAtLeast(25)
+                val settled = (nowMs - unpluggedAtMs) >= 10_000L
+                val sampleMa = when {
+                    avgSensorMa in 25..4500 -> avgSensorMa
+                    nowMa in 25..4500 -> nowMa
+                    else -> 0
                 }
-                val avgMa = if (dischargeSamplesMa.isNotEmpty()) {
-                    dischargeSamplesMa.average().toInt().coerceAtLeast(25)
-                } else 0
+                if (settled && sampleMa in 25..4500) {
+                    dischargeSamplesMa.addLast(sampleMa)
+                    while (dischargeSamplesMa.size > 60) dischargeSamplesMa.removeFirst()
+                    val smoothed = trimmedMeanMa(dischargeSamplesMa)
+                    if (smoothed >= 25) {
+                        lastMeasuredDischargeMa = smoothed
+                        if (dischargeSamplesMa.size >= 8) {
+                            if (serverActive) prefs.measuredDischargeMaActive = smoothed
+                            else prefs.measuredDischargeMaIdle = smoothed
+                        }
+                    }
+                }
 
-                if (avgMa > 0 && chargeMah > 0) {
-                    remainingMin = (chargeMah * 60) / avgMa
-                    measuredLive = true
-                } else {
-                    val elapsedMin = (System.currentTimeMillis() - dischargeTrackStartMs) / 60_000.0
-                    val dropped = dischargeTrackStartPct - pct
-                    if (dropped >= 2 && elapsedMin >= 3.0) {
-                        val ratePerMin = dropped / elapsedMin
-                        remainingMin = (pct / ratePerMin).toInt().coerceAtLeast(1)
+                val smoothedMa = if (dischargeSamplesMa.isNotEmpty()) trimmedMeanMa(dischargeSamplesMa) else 0
+                val mahBasedMin = if (smoothedMa >= 25 && remainingMah > 0) {
+                    ((remainingMah.toLong() * 60L) / smoothedMa).toInt().coerceAtLeast(1)
+                } else -1
+
+                val elapsedMin = (nowMs - dischargeTrackStartMs) / 60_000.0
+                val dropped = dischargeTrackStartPct - pct
+                val pctBasedMin = if (dropped >= 2 && elapsedMin >= 4.0) {
+                    ((pct * elapsedMin) / dropped).toInt().coerceAtLeast(1)
+                } else -1
+
+                when {
+                    mahBasedMin > 0 && pctBasedMin > 0 && dropped >= 3 && elapsedMin >= 8.0 -> {
+                        remainingMin = (mahBasedMin + pctBasedMin) / 2
                         measuredLive = true
-                    } else if (chargeMah > 0) {
-                        val estMa = if (running.isNotEmpty()) 420 else 180
-                        remainingMin = (chargeMah * 60) / estMa
+                        methodLabel = "Medido en vivo (mA + %)"
+                    }
+                    mahBasedMin > 0 -> {
+                        remainingMin = mahBasedMin
+                        measuredLive = true
+                        methodLabel = "Medido en vivo"
+                    }
+                    pctBasedMin > 0 -> {
+                        remainingMin = pctBasedMin
+                        measuredLive = true
+                        methodLabel = "Medido por caída de %"
+                    }
+                    else -> {
+                        val calibratedMa = if (serverActive) prefs.measuredDischargeMaActive else prefs.measuredDischargeMaIdle
+                        val refMa = if (calibratedMa in 30..4500) {
+                            measuredLive = true
+                            methodLabel = "Calibrado con este móvil"
+                            calibratedMa
+                        } else {
+                            methodLabel = "Estimado (midiendo consumo…)"
+                            fallbackBaselineMa(serverActive, screenSaverActive)
+                        }
+                        if (remainingMah > 0) {
+                            remainingMin = ((remainingMah.toLong() * 60L) / refMa).toInt().coerceAtLeast(1)
+                        }
                     }
                 }
             } else {
                 dischargeTrackStartPct = -1
-                val refMa = when {
-                    lastMeasuredDischargeMa >= 40 -> {
-                        measuredLive = true
-                        lastMeasuredDischargeMa
-                    }
-                    running.isNotEmpty() -> 420
-                    else -> 180
+                val calibratedMa = when {
+                    serverActive && prefs.measuredDischargeMaActive in 30..4500 -> prefs.measuredDischargeMaActive
+                    !serverActive && prefs.measuredDischargeMaIdle in 30..4500 -> prefs.measuredDischargeMaIdle
+                    lastMeasuredDischargeMa in 30..4500 -> lastMeasuredDischargeMa
+                    else -> 0
                 }
-                if (chargeMah > 0) {
-                    remainingMin = (chargeMah * 60) / refMa
+                val refMa = if (calibratedMa > 0) {
+                    measuredLive = true
+                    methodLabel = "Calibrado con este móvil"
+                    calibratedMa
+                } else {
+                    methodLabel = "Estimado (desenchufa para calibrar)"
+                    fallbackBaselineMa(serverActive, screenSaverActive)
+                }
+                if (remainingMah > 0) {
+                    remainingMin = ((remainingMah.toLong() * 60L) / refMa).toInt().coerceAtLeast(1)
                 }
             }
         }
@@ -831,11 +1046,42 @@ class ServerManager(
             batteryPlugged = plugged,
             batteryCharging = charging,
             batteryCurrentMa = currentMa,
-            batteryChargeMah = chargeMah,
+            batteryChargeMah = remainingMah,
+            batteryFullMah = fullMah,
             batteryRemainingMin = remainingMin,
             batteryMeasuredLive = measuredLive,
+            batteryMethod = methodLabel,
             localIp = findLocalIp()
         )
+    }
+
+    fun estimateServerPowerCost(
+        priceEurKwh: Double = prefs.electricityPriceEurKwh.toDouble(),
+        hoursPerDay: Int = prefs.electricityHoursPerDay,
+        assumeDimmed: Boolean = prefs.electricityAssumeDimmed
+    ): PowerCostEstimate {
+        val calibrated = prefs.measuredDischargeMaActive in 30..4500
+        val drawMa = if (calibrated) {
+            prefs.measuredDischargeMaActive
+        } else {
+            // Typical Redmi Note 8T + Soulshale 2-8 players (mixed idle/active):
+            // ~320 mA with screen dimmed ("Pantalla"), ~500 mA with LCD screen on.
+            if (assumeDimmed) 320 else 500
+        }
+        return computePowerCost(drawMa, priceEurKwh, hoursPerDay, calibrated)
+    }
+
+    private fun readDesignCapacityMah(): Int {
+        return try {
+            val cls = Class.forName("com.android.internal.os.PowerProfile")
+            val ctor = cls.getConstructor(Context::class.java)
+            val profile = ctor.newInstance(context)
+            val m = cls.getMethod("getBatteryCapacity")
+            val cap = (m.invoke(profile) as? Double)?.toInt() ?: 0
+            if (cap in 1500..15000) cap else 4000
+        } catch (_: Throwable) {
+            4000
+        }
     }
 
     private fun findLocalIp(): String {
@@ -904,4 +1150,159 @@ class ServerManager(
     }
 
     private fun nowTime(): String = timeFmt.format(Date())
+
+    companion object {
+        const val LOW_BATTERY_THRESHOLD_PCT = 10
+        const val LOW_BATTERY_ALERT_INTERVAL_MS = 10 * 60 * 1000L
+
+        fun shouldTriggerLowBatteryGuard(
+            enabled: Boolean,
+            isOnline: Boolean,
+            plugged: Boolean,
+            pct: Int,
+            nowMs: Long,
+            lastAlertMs: Long
+        ): Boolean {
+            if (!enabled || !isOnline || plugged) return false
+            if (pct !in 1 until LOW_BATTERY_THRESHOLD_PCT) return false
+            return lastAlertMs == 0L || (nowMs - lastAlertMs) >= LOW_BATTERY_ALERT_INTERVAL_MS
+        }
+
+        fun isMicroAmpReading(raw: Int): Boolean {
+            if (raw == Int.MIN_VALUE || raw == 0) return false
+            return kotlin.math.abs(raw) >= 15_000
+        }
+
+        fun normalizeCurrentToMa(raw: Int, detectedMicroAmps: Boolean): Int {
+            if (raw == Int.MIN_VALUE || raw == 0) return 0
+            val absVal = kotlin.math.abs(raw)
+            return when {
+                detectedMicroAmps || absVal >= 15_000 -> absVal / 1000
+                absVal in 1..4500 -> absVal
+                else -> absVal / 1000
+            }
+        }
+
+        fun resolveBatteryCapacityMah(
+            pct: Int,
+            rawChargeMah: Int,
+            designCapacityMah: Int,
+            chargeCounterIsFullCapacity: Boolean
+        ): Pair<Int, Int> {
+            val safePct = pct.coerceIn(0, 100)
+            val safeDesign = designCapacityMah.coerceIn(1500, 15000)
+            if (rawChargeMah <= 0) {
+                return ((safeDesign.toLong() * safePct) / 100L).toInt() to safeDesign
+            }
+            if (chargeCounterIsFullCapacity) {
+                val full = rawChargeMah.coerceIn(1500, 15000)
+                return ((full.toLong() * safePct) / 100L).toInt() to full
+            }
+            val maxPlausibleRemaining = (safeDesign * (safePct + 3)) / 100
+            return if (safePct <= 98 && rawChargeMah > maxPlausibleRemaining &&
+                rawChargeMah in (safeDesign * 60 / 100)..(safeDesign * 125 / 100)
+            ) {
+                val full = rawChargeMah
+                ((full.toLong() * safePct) / 100L).toInt() to full
+            } else if (rawChargeMah <= (safeDesign * 125 / 100)) {
+                val full = if (safePct >= 20) {
+                    ((rawChargeMah.toLong() * 100L) / safePct).toInt()
+                        .coerceIn(safeDesign * 60 / 100, safeDesign * 115 / 100)
+                } else {
+                    safeDesign
+                }
+                rawChargeMah to full
+            } else {
+                ((safeDesign.toLong() * safePct) / 100L).toInt() to safeDesign
+            }
+        }
+
+        fun trimmedMeanMa(samples: Collection<Int>): Int {
+            if (samples.isEmpty()) return 0
+            val sorted = samples.sorted()
+            if (sorted.size < 6) return sorted.average().toInt()
+            val trim = (sorted.size / 10).coerceAtLeast(1)
+            return sorted.subList(trim, sorted.size - trim).average().toInt()
+        }
+
+        fun fallbackBaselineMa(serverActive: Boolean, screenDimmed: Boolean): Int {
+            return when {
+                serverActive && screenDimmed -> 320
+                serverActive -> 500
+                else -> 140
+            }
+        }
+
+        fun computePowerCost(
+            drawMa: Int,
+            priceEurKwh: Double,
+            hoursPerDay: Int,
+            isCalibrated: Boolean
+        ): PowerCostEstimate {
+            val safeMa = drawMa.coerceIn(50, 5000)
+            val safeHours = hoursPerDay.coerceIn(1, 24)
+            val safePrice = priceEurKwh.coerceIn(0.0, 5.0)
+            // Nominal Li-Po operating voltage (~4.0 V) and realistic light-load charger efficiency
+            // (~80 % at 1.5–3 W on a 67 W GaN/SMPS adapter + ~0.20 W quiescent overhead).
+            val phoneWatts = (safeMa / 1000.0) * 4.0
+            val wallWatts = (phoneWatts / 0.80) + 0.20
+            val kwhDay = (wallWatts * safeHours) / 1000.0
+            val kwhMonth = kwhDay * 30.0
+            val eurDay = kwhDay * safePrice
+            val eurMonth = kwhMonth * safePrice
+            val eurYear = kwhDay * 365.0 * safePrice
+            return PowerCostEstimate(
+                drawMa = safeMa,
+                phoneWatts = phoneWatts,
+                wallWatts = wallWatts,
+                kwhPerDay = kwhDay,
+                kwhPerMonth = kwhMonth,
+                eurPerDay = eurDay,
+                eurPerMonth = eurMonth,
+                eurPerYear = eurYear,
+                priceEurKwh = safePrice,
+                hoursPerDay = safeHours,
+                isCalibrated = isCalibrated
+            )
+        }
+
+        fun translateCommandFeedback(cmd: String, feedback: List<String>): Pair<Boolean, String> {
+            val raw = feedback.joinToString(" · ").trim()
+            if (raw.isEmpty()) return true to "Comando aplicado: $cmd"
+            val lower = raw.lowercase(Locale.ROOT)
+            return when {
+                lower.startsWith("error:") -> false to raw
+                lower.contains("made ") && lower.contains("a server operator") -> {
+                    val who = raw.substringAfter("Made ", "").substringBefore(" a server operator").trim()
+                    true to if (who.isNotEmpty()) "$who ahora es operador (nivel 4)" else "Operador activado (nivel 4)"
+                }
+                lower.contains("no longer a server operator") -> {
+                    val who = raw.substringAfter("Made ", "").substringBefore(" no longer").trim()
+                    true to if (who.isNotEmpty()) "$who ya no es operador" else "Operador retirado"
+                }
+                lower.contains("already is an operator") || lower.contains("nothing changed") && cmd.startsWith("op ") -> {
+                    true to "Ese jugador ya es operador"
+                }
+                lower.contains("not an operator") -> {
+                    true to "Ese jugador no era operador"
+                }
+                lower.contains("added ") && lower.contains("to the whitelist") -> {
+                    val who = raw.substringAfter("Added ", "").substringBefore(" to the whitelist").trim()
+                    true to if (who.isNotEmpty()) "$who añadido a la lista blanca" else "Añadido a la lista blanca"
+                }
+                lower.contains("removed ") && lower.contains("from the whitelist") -> {
+                    val who = raw.substringAfter("Removed ", "").substringBefore(" from the whitelist").trim()
+                    true to if (who.isNotEmpty()) "$who quitado de la lista blanca" else "Quitado de la lista blanca"
+                }
+                lower.contains("already whitelisted") -> true to "Ya estaba en la lista blanca"
+                lower.contains("that player does not exist") || lower.contains("no player was found") -> {
+                    false to "Jugador no encontrado (revisa el nombre exacto o conéctate primero)"
+                }
+                lower.contains("unknown or incomplete command") || lower.contains("incorrect argument") -> {
+                    false to "Error de comando: $raw"
+                }
+                else -> true to raw
+            }
+        }
+    }
 }

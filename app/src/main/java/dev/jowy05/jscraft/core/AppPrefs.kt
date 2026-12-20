@@ -28,4 +28,28 @@ class AppPrefs(context: Context) {
     var lastActiveServerId: String?
         get() = sp.getString("last_active_server_id", null)
         set(value) = sp.edit().putString("last_active_server_id", value).apply()
+
+    var measuredDischargeMaActive: Int
+        get() = sp.getInt("measured_discharge_ma_active", 0)
+        set(value) = sp.edit().putInt("measured_discharge_ma_active", value).apply()
+
+    var measuredDischargeMaIdle: Int
+        get() = sp.getInt("measured_discharge_ma_idle", 0)
+        set(value) = sp.edit().putInt("measured_discharge_ma_idle", value).apply()
+
+    var electricityPriceEurKwh: Float
+        get() = sp.getFloat("electricity_price_eur_kwh", 0.204f)
+        set(value) = sp.edit().putFloat("electricity_price_eur_kwh", value).apply()
+
+    var electricityHoursPerDay: Int
+        get() = sp.getInt("electricity_hours_per_day", 24)
+        set(value) = sp.edit().putInt("electricity_hours_per_day", value).apply()
+
+    var electricityAssumeDimmed: Boolean
+        get() = sp.getBoolean("electricity_assume_dimmed", true)
+        set(value) = sp.edit().putBoolean("electricity_assume_dimmed", value).apply()
+
+    var lowBatteryAutoSaveAlert: Boolean
+        get() = sp.getBoolean("low_battery_autosave_alert", true)
+        set(value) = sp.edit().putBoolean("low_battery_autosave_alert", value).apply()
 }

@@ -11,8 +11,8 @@ android {
         applicationId = "dev.jowy05.jscraft"
         minSdk = 29
         targetSdk = 34
-        versionCode = 2
-        versionName = "0.1.1"
+        versionCode = 3
+        versionName = "0.1.2"
 
         if (!project.hasProperty("uiTestAllAbis")) {
             ndk {
@@ -63,4 +63,5 @@ android {
 dependencies {
     // Intencionalmente sin Jetpack Compose, sin Material3 ni AndroidX pesados:
     // usa unicamente el framework nativo de Android para consumo minimo de RAM (~15-25 MB PSS).
+    testImplementation("junit:junit:4.13.2")
 }
