@@ -148,7 +148,7 @@ class AppSettingsActivity : Activity() {
         body.addView(Ui.navRow(
             this, R.drawable.ic_database,
             "Estado del dispositivo",
-            "RAM libre: ${tel.availRamMb} MB / ${tel.totalRamMb} MB · IP: ${tel.localIp} · ${tel.batteryPct}% (${tel.batteryTempC} °C)",
+            "RAM libre: ${tel.availRamMb} MB / ${tel.totalRamMb} MB · IP: ${tel.localIp}\nBatería: ${tel.formatBatteryHeadline()} · ${String.format(java.util.Locale.US, "%.1f", tel.batteryTempC)} °C",
             showChevron = false
         ) {})
         body.addView(Ui.divider(this))

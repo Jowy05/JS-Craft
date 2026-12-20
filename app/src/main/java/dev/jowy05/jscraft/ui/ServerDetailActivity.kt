@@ -67,6 +67,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     private var playerListTab = 1 // 0=Operadores, 1=Lista blanca, 2=Baneados
     private var selectedPlayer: PlayerRecord? = null
     private var cachedPlayers: List<PlayerRecord> = emptyList()
+    private var lastRenderedOnlinePlayers: List<String> = emptyList()
     private var lastTelemetry = DeviceTelemetry()
     private var kioskEngaged = false
     private var screenSaverOn = false
@@ -226,8 +227,10 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     override fun onResume() {
         super.onResume()
         app.serverManager.addListener(this)
+        lastTelemetry = app.serverManager.readDeviceTelemetry()
         val st = app.serverManager.getState(serverId)
         renderHeaderAndBars(st)
+        renderContent(animate = false)
         maybeEngageKiosk(st)
         if (currentTab == 1 || currentSubPage == SubPage.PLAYER_LIST) {
             refreshPlayersList()
@@ -291,6 +294,10 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
 
         if (currentSubPage == SubPage.NONE && currentTab == 0) {
             renderContent(animate = false)
+        } else if (currentSubPage == SubPage.NONE && currentTab == 1 && state.onlinePlayers != lastRenderedOnlinePlayers) {
+            lastRenderedOnlinePlayers = state.onlinePlayers
+            refreshPlayersList()
+            renderContent(animate = false)
         } else if (currentSubPage == SubPage.PERFORMANCE || currentSubPage == SubPage.TUNNEL_QR) {
             renderContent(animate = false)
         }
@@ -298,7 +305,8 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
 
     override fun onTelemetryUpdated(telemetry: DeviceTelemetry) {
         lastTelemetry = telemetry
-        if (currentSubPage == SubPage.PERFORMANCE) {
+        updateSaverTelemetry(app.serverManager.getState(serverId))
+        if (currentSubPage == SubPage.PERFORMANCE || (currentSubPage == SubPage.NONE && currentTab == 0 && !showLiveConsole)) {
             renderContent(animate = false)
         }
     }
@@ -354,27 +362,16 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         for (p in state.onlinePlayers.take(4)) {
             avatarRow.addView(PlayerAvatarView(this).apply {
                 setPlayerName(p)
-                val sz = Ui.dp(this@ServerDetailActivity, 21)
+                val sz = Ui.dp(this@ServerDetailActivity, 24)
                 layoutParams = LinearLayout.LayoutParams(sz, sz).apply {
-                    marginStart = Ui.dp(this@ServerDetailActivity, 4)
+                    marginStart = Ui.dp(this@ServerDetailActivity, 5)
                 }
             })
         }
 
         tpsSparkline.setSamples(state.tpsHistory)
 
-        // Update screen saver overlay info
-        tvSaverTitle.text = config.name
-        tvSaverMetrics.text = if (state.status == ServerStatus.ONLINE) {
-            String.format(
-                Locale.US,
-                "%.1f TPS · %d/%d jugadores · %d MB · %d%% (%.0f°C)",
-                state.tps, state.onlineCount, state.maxPlayers, state.serverRamMb,
-                lastTelemetry.batteryPct, lastTelemetry.batteryTempC
-            )
-        } else {
-            tvHeaderStatus.text
-        }
+        updateSaverTelemetry(state)
 
         // Bottom console & action bar visibility
         val running = state.status == ServerStatus.ONLINE || state.status == ServerStatus.STARTING || state.status == ServerStatus.SLEEPING
@@ -540,6 +537,36 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                 }
             }
         } else {
+            // Battery + estimated unplugged runtime card
+            feed.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_btn_secondary)
+                setPadding(Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 9), Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 9))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = Ui.dp(this@ServerDetailActivity, 10)
+                }
+                addView(ImageView(this@ServerDetailActivity).apply {
+                    setImageResource(R.drawable.ic_battery)
+                    layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 18), Ui.dp(this@ServerDetailActivity, 18)).apply {
+                        marginEnd = Ui.dp(this@ServerDetailActivity, 10)
+                    }
+                })
+                addView(TextView(this@ServerDetailActivity).apply {
+                    text = lastTelemetry.formatBatteryHeadline()
+                    setTextColor(getColor(if (!lastTelemetry.batteryPlugged && lastTelemetry.batteryPct <= 20) R.color.status_danger else R.color.text_primary))
+                    textSize = 13f
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                addView(TextView(this@ServerDetailActivity).apply {
+                    text = String.format(Locale.US, "%.1f °C", lastTelemetry.batteryTempC)
+                    setTextColor(getColor(R.color.text_secondary))
+                    textSize = 12f
+                    typeface = Typeface.MONOSPACE
+                })
+                setOnClickListener { openSubPage(SubPage.PERFORMANCE) }
+            })
+
             // Connection summary pill when online
             if (state.status == ServerStatus.ONLINE) {
                 val addr = state.tunnelAddress.ifEmpty { "${lastTelemetry.localIp}:${config.javaPort}" }
@@ -636,8 +663,12 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
 
     private fun buildPlayersTab(state: ServerRuntimeState): View {
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val onlineList = cachedPlayers.filter { it.isOnline }.ifEmpty {
-            state.onlinePlayers.map { PlayerRecord(it, isOnline = true, onlineSince = state.onlineSinceMap[it]) }
+        lastRenderedOnlinePlayers = state.onlinePlayers
+        val onlineList = state.onlinePlayers.map { name ->
+            cachedPlayers.firstOrNull { it.name.equals(name, true) }?.copy(
+                isOnline = true,
+                onlineSince = state.onlineSinceMap[name]
+            ) ?: PlayerRecord(name, isOnline = true, onlineSince = state.onlineSinceMap[name])
         }
 
         if (onlineList.isEmpty()) {
@@ -653,7 +684,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                     setPadding(Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 12))
                     addView(PlayerAvatarView(this@ServerDetailActivity).apply {
                         setPlayerName(p.name)
-                        val sz = Ui.dp(this@ServerDetailActivity, 32)
+                        val sz = Ui.dp(this@ServerDetailActivity, 36)
                         layoutParams = LinearLayout.LayoutParams(sz, sz).apply { marginEnd = Ui.dp(this@ServerDetailActivity, 14) }
                     })
                     addView(LinearLayout(this@ServerDetailActivity).apply {
@@ -664,13 +695,17 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                             setTextColor(getColor(R.color.text_primary))
                             textSize = 15.5f
                         })
-                        if (p.isOp) {
-                            addView(TextView(this@ServerDetailActivity).apply {
-                                text = "Operador"
-                                setTextColor(getColor(R.color.text_secondary))
-                                textSize = 12f
-                            })
+                        val sub = when {
+                            p.isOp && !p.onlineSince.isNullOrEmpty() -> "Operador · desde las ${p.onlineSince}"
+                            p.isOp -> "Operador"
+                            !p.onlineSince.isNullOrEmpty() -> "En línea desde las ${p.onlineSince}"
+                            else -> "En línea"
                         }
+                        addView(TextView(this@ServerDetailActivity).apply {
+                            text = sub
+                            setTextColor(getColor(R.color.text_secondary))
+                            textSize = 12f
+                        })
                     })
                     addView(ImageView(this@ServerDetailActivity).apply {
                         setImageResource(R.drawable.ic_chevron_right)
@@ -1160,6 +1195,25 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
 
     private fun hideBottomSheet() {
         sheetScrim.visibility = View.GONE
+    }
+
+    private fun updateSaverTelemetry(state: ServerRuntimeState) {
+        tvSaverTitle.text = config.name
+        val battPart = if (lastTelemetry.batteryPlugged) {
+            "${lastTelemetry.batteryPct}% enchufado"
+        } else {
+            "${lastTelemetry.batteryPct}% (${lastTelemetry.formatRemainingTime()})"
+        }
+        tvSaverMetrics.text = if (state.status == ServerStatus.ONLINE) {
+            String.format(
+                Locale.US,
+                "%.1f TPS · %d/%d jugadores · %d MB\n%s · %.1f °C",
+                state.tps, state.onlineCount, state.maxPlayers, state.serverRamMb,
+                battPart, lastTelemetry.batteryTempC
+            )
+        } else {
+            "${tvHeaderStatus.text}\n$battPart"
+        }
     }
 
     private fun toggleScreenSaver(enable: Boolean) {

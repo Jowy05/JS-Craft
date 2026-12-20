@@ -92,8 +92,36 @@ data class DeviceTelemetry(
     val totalRamMb: Int = 0,
     val batteryPct: Int = 0,
     val batteryTempC: Float = 0f,
+    val batteryPlugged: Boolean = false,
+    val batteryCharging: Boolean = false,
+    val batteryCurrentMa: Int = 0,
+    val batteryChargeMah: Int = 0,
+    val batteryRemainingMin: Int = -1,
+    val batteryMeasuredLive: Boolean = false,
     val localIp: String = "127.0.0.1"
-)
+) {
+    fun formatRemainingTime(): String {
+        if (batteryRemainingMin <= 0) return "Calculando…"
+        val hours = batteryRemainingMin / 60
+        val mins = batteryRemainingMin % 60
+        val prefix = if (batteryMeasuredLive) "~" else "≈"
+        return when {
+            hours >= 48 -> "${prefix}+48 h"
+            hours > 0 && mins > 0 -> "${prefix}${hours} h ${mins} min"
+            hours > 0 -> "${prefix}${hours} h"
+            else -> "${prefix}${mins} min"
+        }
+    }
+
+    fun formatBatteryHeadline(): String {
+        val dur = formatRemainingTime()
+        return when {
+            batteryPlugged && batteryPct >= 100 -> "100 % · Enchufado ($dur sin cable)"
+            batteryPlugged -> "$batteryPct % · Cargando ($dur sin cable)"
+            else -> "$batteryPct % · $dur sin enchufar"
+        }
+    }
+}
 
 data class ServerRuntimeState(
     val serverId: String,

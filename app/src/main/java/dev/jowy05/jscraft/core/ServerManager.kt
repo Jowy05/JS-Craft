@@ -59,12 +59,17 @@ class ServerManager(
     private val listeners = CopyOnWriteArrayList<Listener>()
     private val states = ConcurrentHashMap<String, ServerRuntimeState>()
     private val running = ConcurrentHashMap<String, RunningInstance>()
+    private val dischargeSamplesMa = ArrayDeque<Int>()
+    private var dischargeTrackStartMs = 0L
+    private var dischargeTrackStartPct = -1
+    private var lastMeasuredDischargeMa = 0
 
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
     private val captchaRegex = Regex("""https://[^\s"']+captcha\?[^\s"']+""")
     private val tunnelHostRegex = Regex("""([a-z0-9][a-z0-9-]*\.tunnel\.[a-z0-9.-]+)""")
-    private val joinedRegex = Regex("""([A-Za-z0-9_.]{1,32}) joined the game""")
-    private val leftRegex = Regex("""([A-Za-z0-9_.]{1,32}) left the game""")
+    private val joinedRegex = Regex("""(?:^([A-Za-z0-9_.]{1,32})\[[^\]]+\]\s+logged in|([A-Za-z0-9_.]{1,32})\s+joined the game)""")
+    private val leftRegex = Regex("""(?:^([A-Za-z0-9_.]{1,32})\s+lost connection:|([A-Za-z0-9_.]{1,32})\s+left the game)""")
+    private val listUuidPairRegex = Regex("""([A-Za-z0-9_.]{1,32})\s*\([0-9a-fA-F-]{32,36}\)""")
     private val relayMsRegex = Regex("""(\d+)\s*ms""")
     private val logPrefixRegex = Regex("""^\[\d{2}:\d{2}:\d{2}\]\s*\[[^\]]+\]:\s*""")
 
@@ -237,8 +242,12 @@ class ServerManager(
 
         val captcha = captchaRegex.find(clean)?.value
         val tunnelMatch = tunnelHostRegex.find(clean)?.groupValues?.getOrNull(1)
-        val joined = joinedRegex.find(clean)?.groupValues?.getOrNull(1)
-        val left = leftRegex.find(clean)?.groupValues?.getOrNull(1)
+        val joinedMatch = joinedRegex.find(clean)
+        val joined = joinedMatch?.groupValues?.getOrNull(1)?.ifEmpty { null }
+            ?: joinedMatch?.groupValues?.getOrNull(2)?.ifEmpty { null }
+        val leftMatch = leftRegex.find(clean)
+        val left = leftMatch?.groupValues?.getOrNull(1)?.ifEmpty { null }
+            ?: leftMatch?.groupValues?.getOrNull(2)?.ifEmpty { null }
         val relayMs = if (clean.contains("relay", true) || clean.contains("tunnel", true)) {
             relayMsRegex.find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull()
         } else null
@@ -262,7 +271,7 @@ class ServerManager(
             if (relayMs != null) {
                 next = next.copy(tunnelRelayMs = relayMs)
             }
-            if (joined != null) {
+            if (joined != null && next.onlinePlayers.none { it.equals(joined, true) }) {
                 val players = (next.onlinePlayers + joined).distinct()
                 val since = next.onlineSinceMap + (joined to t)
                 next = next.copy(
@@ -274,7 +283,7 @@ class ServerManager(
                     ) + next.activityEvents).take(60)
                 )
             }
-            if (left != null) {
+            if (left != null && next.onlinePlayers.any { it.equals(left, true) }) {
                 val players = next.onlinePlayers.filterNot { it.equals(left, true) }
                 val since = next.onlineSinceMap - left
                 next = next.copy(
@@ -374,8 +383,22 @@ class ServerManager(
             val players = resp.optInt("players", getState(serverId).onlineCount)
             val maxPlayers = resp.optInt("max_players", inst.config.maxPlayers)
 
+            val prevPlayers = getState(serverId).onlinePlayers
+            val syncedPlayers: List<String> = if (players == 0) {
+                emptyList()
+            } else if (players != prevPlayers.size) {
+                fetchOnlinePlayerNames(inst) ?: prevPlayers
+            } else {
+                prevPlayers
+            }
+
             updateState(serverId) { st ->
                 val hist = (st.tpsHistory + tps.toFloat()).takeLast(40)
+                val nowStr = nowTime()
+                val updatedSince = LinkedHashMap<String, String>()
+                for (p in syncedPlayers) {
+                    updatedSince[p] = st.onlineSinceMap[p] ?: nowStr
+                }
                 st.copy(
                     status = status,
                     tps = tps,
@@ -384,6 +407,8 @@ class ServerManager(
                     chunks = chunks,
                     entities = entities,
                     onlineCount = players,
+                    onlinePlayers = syncedPlayers,
+                    onlineSinceMap = updatedSince,
                     maxPlayers = maxPlayers,
                     serverRamMb = if (rssMb > 0) rssMb else st.serverRamMb,
                     tpsHistory = hist,
@@ -604,12 +629,22 @@ class ServerManager(
             return
         }
         ioExec.execute {
+            val liveNames = fetchOnlinePlayerNames(inst) ?: state.onlinePlayers
+            if (liveNames != state.onlinePlayers) {
+                val nowStr = nowTime()
+                updateState(serverId) { st ->
+                    val since = LinkedHashMap<String, String>()
+                    for (p in liveNames) since[p] = st.onlineSinceMap[p] ?: nowStr
+                    st.copy(onlinePlayers = liveNames, onlineCount = liveNames.size, onlineSinceMap = since)
+                }
+            }
+            val latestState = getState(serverId)
             val map = LinkedHashMap<String, PlayerRecord>()
-            for (p in state.onlinePlayers) {
+            for (p in liveNames) {
                 map[p.lowercase(Locale.ROOT)] = PlayerRecord(
                     name = p,
                     isOnline = true,
-                    onlineSince = state.onlineSinceMap[p]
+                    onlineSince = latestState.onlineSinceMap[p]
                 )
             }
             fun merge(name: String, transform: (PlayerRecord) -> PlayerRecord) {
@@ -661,6 +696,30 @@ class ServerManager(
         }
     }
 
+    private fun fetchOnlinePlayerNames(inst: RunningInstance): List<String>? {
+        val resp = inst.controlClient?.request(
+            "run",
+            mapOf("line" to "list uuids", "source" to "admin"),
+            timeoutMs = 2000
+        ) ?: return null
+        if (!resp.optBoolean("ok", false)) return null
+        val arr = resp.optJSONArray("feedback") ?: return null
+        val joined = StringBuilder()
+        for (i in 0 until arr.length()) {
+            if (i > 0) joined.append(" ")
+            joined.append(arr.optString(i))
+        }
+        val text = joined.toString()
+        val afterColon = text.substringAfter(":", "").trim()
+        if (afterColon.isEmpty()) return emptyList()
+        val withUuids = listUuidPairRegex.findAll(afterColon).map { it.groupValues[1] }.toList()
+        if (withUuids.isNotEmpty()) return withUuids.distinct()
+        return afterColon.split(",")
+            .map { it.trim().substringBefore(" ") }
+            .filter { it.matches(Regex("^[A-Za-z0-9_.]{1,32}$")) }
+            .distinct()
+    }
+
     private fun runCliOneShot(dir: File, subArgs: List<String>): Boolean {
         val bin = binaryFile()
         if (!bin.exists()) return false
@@ -695,12 +754,86 @@ class ServerManager(
         val pct = if (level >= 0 && scale > 0) (level * 100 / scale) else 0
         val tempTenths = battIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
         val tempC = tempTenths / 10f
+        val plugged = (battIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+        val bStatus = battIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = plugged || bStatus == BatteryManager.BATTERY_STATUS_CHARGING || bStatus == BatteryManager.BATTERY_STATUS_FULL
+
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val rawCharge = try { bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER) ?: 0 } catch (_: Exception) { 0 }
+        val chargeMah = when {
+            rawCharge > 50_000 -> rawCharge / 1000
+            rawCharge in 100..50_000 -> rawCharge
+            else -> pct * 40 // ~4000 mAh fallback (Redmi Note 8T)
+        }
+
+        val rawNow = try { bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: Int.MIN_VALUE } catch (_: Exception) { Int.MIN_VALUE }
+        val rawAvg = try { bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE) ?: Int.MIN_VALUE } catch (_: Exception) { Int.MIN_VALUE }
+        fun toMa(v: Int): Int {
+            if (v == Int.MIN_VALUE || v == 0) return 0
+            val a = kotlin.math.abs(v)
+            return if (a > 10_000) a / 1000 else a
+        }
+        val currentMa = toMa(rawNow).let { if (it > 0) it else toMa(rawAvg) }
+
+        var remainingMin = -1
+        var measuredLive = false
+        synchronized(dischargeSamplesMa) {
+            if (!plugged) {
+                if (dischargeTrackStartPct < 0 || pct > dischargeTrackStartPct) {
+                    dischargeTrackStartPct = pct
+                    dischargeTrackStartMs = System.currentTimeMillis()
+                }
+                if (currentMa in 25..6000) {
+                    dischargeSamplesMa.addLast(currentMa)
+                    while (dischargeSamplesMa.size > 16) dischargeSamplesMa.removeFirst()
+                    lastMeasuredDischargeMa = dischargeSamplesMa.average().toInt().coerceAtLeast(25)
+                }
+                val avgMa = if (dischargeSamplesMa.isNotEmpty()) {
+                    dischargeSamplesMa.average().toInt().coerceAtLeast(25)
+                } else 0
+
+                if (avgMa > 0 && chargeMah > 0) {
+                    remainingMin = (chargeMah * 60) / avgMa
+                    measuredLive = true
+                } else {
+                    val elapsedMin = (System.currentTimeMillis() - dischargeTrackStartMs) / 60_000.0
+                    val dropped = dischargeTrackStartPct - pct
+                    if (dropped >= 2 && elapsedMin >= 3.0) {
+                        val ratePerMin = dropped / elapsedMin
+                        remainingMin = (pct / ratePerMin).toInt().coerceAtLeast(1)
+                        measuredLive = true
+                    } else if (chargeMah > 0) {
+                        val estMa = if (running.isNotEmpty()) 420 else 180
+                        remainingMin = (chargeMah * 60) / estMa
+                    }
+                }
+            } else {
+                dischargeTrackStartPct = -1
+                val refMa = when {
+                    lastMeasuredDischargeMa >= 40 -> {
+                        measuredLive = true
+                        lastMeasuredDischargeMa
+                    }
+                    running.isNotEmpty() -> 420
+                    else -> 180
+                }
+                if (chargeMah > 0) {
+                    remainingMin = (chargeMah * 60) / refMa
+                }
+            }
+        }
 
         return DeviceTelemetry(
             availRamMb = (availKb / 1024L).toInt(),
             totalRamMb = (totalKb / 1024L).toInt(),
             batteryPct = pct,
             batteryTempC = tempC,
+            batteryPlugged = plugged,
+            batteryCharging = charging,
+            batteryCurrentMa = currentMa,
+            batteryChargeMah = chargeMah,
+            batteryRemainingMin = remainingMin,
+            batteryMeasuredLive = measuredLive,
             localIp = findLocalIp()
         )
     }

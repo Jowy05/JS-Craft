@@ -1,9 +1,17 @@
-# Estado de JS-Craft (`v0.1.0`)
+# Estado de JS-Craft (`v0.1.1`)
 
 - **Última actualización**: 20-12-2026
 - **Proyecto**: `js-craft`
-- **APK Release**: `apk/JS-Craft-0.1.0.apk` (copiado también en `/sdcard/Download/JS-Craft-0.1.0.apk` del Redmi Note 8T `<serie>`)
+- **APK Release**: `apk/JS-Craft-0.1.1.apk` (`versionCode = 2`, actualiza en caliente sobre `0.1.0` conservando mundos y caché Vanilla)
 - **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, licencia Apache-2.0) compilado nativamente en Rust para `aarch64-linux-android` con asignador `mimalloc` (`release-allocator`) y alineación de páginas 16 KB.
+
+## Novedades de `v0.1.1`
+- **Jugadores conectados en vivo + caras reales de skin**:
+  - Corregida la detección de entrada/salida con el formato real de Soulshale (`<nombre>[<ip>] logged in` y `<nombre> lost connection:`), más sincronización silenciosa vía `/list uuids` por socket de control `@jscraft-<id>` para que la pestaña **Jugadores** y la cabecera muestren siempre los conectados en vivo.
+  - Nuevo `SkinAvatarCache` ligero (sin dependencias externas, caché en disco en `cache/avatars/` ~300 B por skin + `LruCache` en RAM) que descarga la cabeza real de Minecraft con capa de sombrero (`mc-heads.net` + fallback directo a API oficial de Mojang) y la dibuja con píxeles 100 % nítidos (`isFilterBitmap = false`).
+- **Batería y autonomía estimada sin enchufar**:
+  - Lectura real de `BatteryManager` (`CHARGE_COUNTER` en mAh, `CURRENT_NOW`/`CURRENT_AVERAGE` en mA con media móvil de 16 muestras y fallback por caída real de `%` / perfil de carga).
+  - Visible en tarjeta rápida de **Actividad**, en **Rendimiento** (*Batería*, *Autonomía sin enchufar*, *Consumo / carga*, *Temperatura*), en la pantalla negra **Pantalla** y en **Ajustes de JS-Craft**.
 
 ## Arquitectura y decisiones clave
 

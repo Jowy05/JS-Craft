@@ -362,7 +362,26 @@ class ServerSettingsPanels(
         metricRow(R.drawable.ic_users, "Entidades", if (online) state.entities.toString() else "0")
         metricRow(R.drawable.ic_cpu, "RAM usada", "${state.serverRamMb} MB")
         metricRow(R.drawable.ic_cpu, "RAM libre", "${tel.availRamMb} MB")
-        metricRow(R.drawable.ic_battery, "Batería", "${tel.batteryPct} %")
+        metricRow(
+            R.drawable.ic_battery,
+            "Batería",
+            if (tel.batteryPlugged) "${tel.batteryPct} % (Cargando)" else "${tel.batteryPct} % (Sin enchufar)"
+        )
+        metricRow(
+            R.drawable.ic_clock,
+            "Autonomía sin enchufar",
+            tel.formatRemainingTime()
+        )
+        if (tel.batteryCurrentMa > 0 || tel.batteryChargeMah > 0) {
+            val drawText = buildString {
+                if (tel.batteryCurrentMa > 0) append("${tel.batteryCurrentMa} mA")
+                if (tel.batteryChargeMah > 0) {
+                    if (isNotEmpty()) append(" · ")
+                    append("${tel.batteryChargeMah} mAh")
+                }
+            }
+            metricRow(R.drawable.ic_battery, "Consumo / carga", drawText)
+        }
         metricRow(R.drawable.ic_thermometer, "Temperatura", String.format(Locale.US, "%.1f °C", tel.batteryTempC))
         metricRow(
             R.drawable.ic_link,

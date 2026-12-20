@@ -1,10 +1,13 @@
 package dev.jowy05.jscraft.ui.views
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.util.AttributeSet
 import android.view.View
+import dev.jowy05.jscraft.core.SkinAvatarCache
 import kotlin.math.abs
 
 class PlayerAvatarView @JvmOverloads constructor(
@@ -13,7 +16,12 @@ class PlayerAvatarView @JvmOverloads constructor(
 ) : View(context, attrs) {
 
     private var playerName: String = ""
-    private val paint = Paint().apply { isAntiAlias = false }
+    private var skinBitmap: Bitmap? = null
+    private val paint = Paint().apply {
+        isAntiAlias = false
+        isFilterBitmap = false
+    }
+    private val dstRect = Rect()
 
     private val skinTones = intArrayOf(
         0xFFE4B48C.toInt(),
@@ -41,14 +49,35 @@ class PlayerAvatarView @JvmOverloads constructor(
     )
 
     fun setPlayerName(name: String) {
+        if (playerName == name && skinBitmap != null) return
         playerName = name
+        skinBitmap = SkinAvatarCache.getCached(name)
         invalidate()
+        if (skinBitmap == null && name.isNotBlank()) {
+            val requested = name
+            SkinAvatarCache.load(context, requested) { bmp ->
+                if (bmp != null && playerName == requested) {
+                    skinBitmap = bmp
+                    invalidate()
+                }
+            }
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
-        val size = minOf(width, height).toFloat()
-        if (size <= 0f) return
-        val cell = size / 8f
+        val size = minOf(width, height)
+        if (size <= 0) return
+
+        val bmp = skinBitmap
+        if (bmp != null && !bmp.isRecycled) {
+            dstRect.set(0, 0, size, size)
+            canvas.drawBitmap(bmp, null, dstRect, paint)
+            return
+        }
+
+        // Procedural fallback while skin loads or if offline/unknown account
+        val sz = size.toFloat()
+        val cell = sz / 8f
         val hash = abs(playerName.lowercase().hashCode())
 
         val skin = skinTones[hash % skinTones.size]
@@ -57,21 +86,18 @@ class PlayerAvatarView @JvmOverloads constructor(
         val mouth = 0xFF8C5A3C.toInt()
         val white = 0xFFF4F4F4.toInt()
 
-        // Base skin 8x8
         paint.color = skin
-        canvas.drawRect(0f, 0f, size, size, paint)
+        canvas.drawRect(0f, 0f, sz, sz, paint)
 
-        // Hair top (rows 0..1) + side bangs
         paint.color = hair
-        canvas.drawRect(0f, 0f, size, cell * 2f, paint)
+        canvas.drawRect(0f, 0f, sz, cell * 2f, paint)
         canvas.drawRect(0f, cell * 2f, cell, cell * 4f, paint)
-        canvas.drawRect(cell * 7f, cell * 2f, size, cell * 4f, paint)
+        canvas.drawRect(cell * 7f, cell * 2f, sz, cell * 4f, paint)
         if ((hash / 19) % 2 == 0) {
             canvas.drawRect(cell, cell * 2f, cell * 2f, cell * 3f, paint)
             canvas.drawRect(cell * 6f, cell * 2f, cell * 7f, cell * 3f, paint)
         }
 
-        // Eyes (row 4)
         paint.color = white
         canvas.drawRect(cell * 1f, cell * 4f, cell * 2f, cell * 5f, paint)
         canvas.drawRect(cell * 6f, cell * 4f, cell * 7f, cell * 5f, paint)
@@ -79,7 +105,6 @@ class PlayerAvatarView @JvmOverloads constructor(
         canvas.drawRect(cell * 2f, cell * 4f, cell * 3f, cell * 5f, paint)
         canvas.drawRect(cell * 5f, cell * 4f, cell * 6f, cell * 5f, paint)
 
-        // Mouth / beard hint (rows 6..7)
         paint.color = mouth
         canvas.drawRect(cell * 3f, cell * 6f, cell * 5f, cell * 7f, paint)
     }
