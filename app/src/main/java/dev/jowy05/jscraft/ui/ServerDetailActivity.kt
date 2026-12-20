@@ -55,6 +55,8 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         SCHEDULES("Tareas programadas"),
         WEB_PANEL("Panel web local"),
         STORAGE("Almacenamiento"),
+        MAINTENANCE("Mantenimiento y Pánico"),
+        HEALTH_CHECK("Test de salud"),
         RESOURCES("Recursos"),
         MEMORY("Memoria y reposo"),
         RULES("Reglas"),
@@ -464,6 +466,8 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             SubPage.SCHEDULES -> adminPanels.buildSchedules(config, state)
             SubPage.WEB_PANEL -> adminPanels.buildWebPanel(lastTelemetry)
             SubPage.STORAGE -> adminPanels.buildStorage(config, state)
+            SubPage.MAINTENANCE -> adminPanels.buildMaintenance(config, state)
+            SubPage.HEALTH_CHECK -> adminPanels.buildHealthCheck(config, state, lastTelemetry)
             SubPage.RESOURCES -> panels.buildResources(config)
             SubPage.MEMORY -> panels.buildMemory(config)
             SubPage.RULES -> panels.buildRules(config, state)
@@ -583,6 +587,32 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                 setOnClickListener { openSubPage(SubPage.PERFORMANCE) }
             })
 
+            // Panic mode active alert banner
+            if (state.panicModeActive) {
+                feed.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(R.drawable.bg_btn_secondary)
+                    setPadding(Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 10), Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 10))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = Ui.dp(this@ServerDetailActivity, 10)
+                    }
+                    addView(ImageView(this@ServerDetailActivity).apply {
+                        setImageResource(R.drawable.ic_shield)
+                        layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 18), Ui.dp(this@ServerDetailActivity, 18)).apply {
+                            marginEnd = Ui.dp(this@ServerDetailActivity, 10)
+                        }
+                    })
+                    addView(TextView(this@ServerDetailActivity).apply {
+                        text = "MODO PÁNICO ACTIVO · Toca para desactivar"
+                        setTextColor(getColor(R.color.status_danger))
+                        textSize = 13f
+                        setTypeface(null, Typeface.BOLD)
+                    })
+                    setOnClickListener { openSubPage(SubPage.MAINTENANCE) }
+                })
+            }
+
             // Thermal throttling alert pill when active
             if (state.thermalThrottled) {
                 feed.addView(LinearLayout(this).apply {
@@ -669,10 +699,20 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                         Toast.makeText(this, "Clima despejado", Toast.LENGTH_SHORT).show()
                     }
                 }
+                quickChip(if (state.panicModeActive) "Pánico ON" else "Pánico") { openSubPage(SubPage.MAINTENANCE) }
+                quickChip("Limpiar") {
+                    app.serverManager.cleanGroundItemsWithCountdown(serverId) { _, msg ->
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    }
+                }
                 quickChip("Anuncio") { promptBroadcastTitle() }
+                quickChip("Salud") { openSubPage(SubPage.HEALTH_CHECK) }
                 quickChip("Lag") { openSubPage(SubPage.LAG_DETECTOR) }
                 quickChip("Pregen") { openSubPage(SubPage.PREGEN) }
                 quickChip(if (app.webPanel.isRunning()) "Web ON" else "Panel Web") { openSubPage(SubPage.WEB_PANEL) }
+                if (app.repository.listServers().size > 1) {
+                    quickChip("Rotar") { promptSwitchServer() }
+                }
                 quickBar.addView(quickRow)
                 feed.addView(quickBar)
             }
@@ -1314,6 +1354,8 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             Triple(R.drawable.ic_world, "Mundo", SubPage.WORLD),
             Triple(R.drawable.ic_lock, "Acceso", SubPage.ACCESS),
             Triple(R.drawable.ic_wifi, "Conexión", SubPage.CONNECTION),
+            Triple(R.drawable.ic_shield, "Mantenimiento y Pánico", SubPage.MAINTENANCE),
+            Triple(R.drawable.ic_cpu, "Test de salud", SubPage.HEALTH_CHECK),
             Triple(R.drawable.ic_monitor, "Panel web local", SubPage.WEB_PANEL),
             Triple(R.drawable.ic_cpu, "Rendimiento", SubPage.PERFORMANCE),
             Triple(R.drawable.ic_sliders, "Detector de lag", SubPage.LAG_DETECTOR),
@@ -1330,9 +1372,20 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             val sub = when (page) {
                 SubPage.POWER_COST -> powerSub
                 SubPage.WEB_PANEL -> webSub
+                SubPage.MAINTENANCE -> "Escudo anti-grief, limpiar ítems/mobs y WorldBorder"
+                SubPage.HEALTH_CHECK -> "Semáforo de Wi-Fi, ping, túnel, RAM y batería"
                 else -> null
             }
             list.addView(Ui.navRow(this, icon, title, subtitle = sub) { openSubPage(page) })
+            list.addView(Ui.divider(this))
+        }
+        if (app.repository.listServers().size > 1) {
+            list.addView(Ui.navRow(
+                this,
+                R.drawable.ic_server_stack,
+                "Cambiar de servidor (Rotar)",
+                "Detiene este mundo guardando y arranca otro en 1 toque"
+            ) { promptSwitchServer() })
             list.addView(Ui.divider(this))
         }
         return ScrollView(this).apply {
@@ -1765,6 +1818,31 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                         }.show()
                 }
             }.show()
+    }
+
+    fun promptSwitchServer() {
+        val others = app.repository.listServers().filter { it.id != serverId }
+        if (others.isEmpty()) {
+            Toast.makeText(this, "Crea otro servidor primero para poder rotar entre mundos", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val names = others.map { "${it.name} (puerto ${it.javaPort})" }.toTypedArray()
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Rotar a otro servidor")
+            .setItems(names) { _, idx ->
+                val target = others[idx]
+                Toast.makeText(this, "Guardando «${config.name}» y cambiando a «${target.name}»…", Toast.LENGTH_LONG).show()
+                app.serverManager.switchToServer(target.id) {
+                    val i = Intent(this, ServerDetailActivity::class.java).apply {
+                        putExtra(EXTRA_SERVER_ID, target.id)
+                        putExtra(EXTRA_AUTO_START, false)
+                    }
+                    startActivity(i)
+                    finish()
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     fun launchDatapackPicker() {

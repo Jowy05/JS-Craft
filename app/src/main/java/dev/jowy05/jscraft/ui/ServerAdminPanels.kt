@@ -16,6 +16,8 @@ import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.model.DeviceTelemetry
+import dev.jowy05.jscraft.model.HealthCheckItem
+import dev.jowy05.jscraft.model.HealthStatus
 import dev.jowy05.jscraft.model.ServerConfig
 import dev.jowy05.jscraft.model.ServerRuntimeState
 import dev.jowy05.jscraft.model.ServerStatus
@@ -38,6 +40,8 @@ class ServerAdminPanels(
     private var lagOutput = ""
 
     private var scheduleOutput = ""
+    private var worldBorderOutput = ""
+    private var lastHealthChecks: List<HealthCheckItem> = emptyList()
 
     private fun wrapScroll(content: LinearLayout): View {
         return ScrollView(activity).apply {
@@ -792,6 +796,355 @@ class ServerAdminPanels(
         }
 
         rebuild()
+        return wrapScroll(list)
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. MANTENIMIENTO, ESCUDO PÁNICO, LIMPIEZA SEGURA Y WORLDBORDER
+    // -------------------------------------------------------------------------
+    fun buildMaintenance(cfg: ServerConfig, state: ServerRuntimeState): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val online = state.status == ServerStatus.ONLINE
+
+        fun rebuild() {
+            list.removeAllViews()
+            val curState = app.serverManager.getState(cfg.id)
+            val panicOn = curState.panicModeActive
+
+            // 1. Panic / Anti-Grief Shield Card
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bg_btn_secondary)
+                val pad = Ui.dp(activity, 16)
+                setPadding(pad, pad, pad, pad)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    val m = Ui.dp(activity, 16)
+                    setMargins(m, m, m, Ui.dp(activity, 12))
+                }
+                addView(TextView(activity).apply {
+                    text = if (panicOn) "MODO PÁNICO ACTIVO" else "Escudo Anti-Grief (Modo Pánico)"
+                    setTextColor(activity.getColor(if (panicOn) R.color.status_danger else R.color.text_primary))
+                    textSize = 16.5f
+                    setTypeface(null, Typeface.BOLD)
+                })
+                addView(TextView(activity).apply {
+                    text = if (panicOn) {
+                        "Whitelist activada, jugadores no-OP en modo Aventura y copia de seguridad creada."
+                    } else {
+                        "En 1 toque: activa whitelist, pone a los no-OP en modo Aventura, avisa en el chat y crea una copia de seguridad inmediata."
+                    }
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    textSize = 12.5f
+                    setPadding(0, Ui.dp(activity, 4), 0, Ui.dp(activity, 12))
+                })
+                addView(actionBtn(
+                    if (panicOn) "Desactivar modo pánico" else "Activar Modo Pánico ahora",
+                    primary = !panicOn
+                ) {
+                    if (!online) {
+                        Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+                        return@actionBtn
+                    }
+                    if (!panicOn) {
+                        Toast.makeText(activity, "Activando escudo anti-grief y copia…", Toast.LENGTH_SHORT).show()
+                        app.serverManager.activatePanicMode(cfg.id) { _, msg ->
+                            Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                            rebuild()
+                        }
+                    } else {
+                        AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                            .setTitle("Desactivar modo pánico")
+                            .setMessage("Se restaurará el modo ${cfg.gamemode} a los jugadores. ¿Qué quieres hacer con la lista blanca?")
+                            .setNegativeButton("Cancelar", null)
+                            .setNeutralButton("Mantener whitelist ON") { _, _ ->
+                                app.serverManager.deactivatePanicMode(cfg.id, disableWhitelist = false) { _, msg ->
+                                    Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                                    rebuild()
+                                }
+                            }
+                            .setPositiveButton("Abrir (whitelist OFF)") { _, _ ->
+                                app.serverManager.deactivatePanicMode(cfg.id, disableWhitelist = true) { _, msg ->
+                                    Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                                    rebuild()
+                                }
+                            }.show()
+                    }
+                }.apply {
+                    if (panicOn) setTextColor(activity.getColor(R.color.status_danger))
+                })
+            })
+            list.addView(Ui.divider(activity))
+
+            // 2. Safe lag cleanup actions
+            list.addView(TextView(activity).apply {
+                text = "Limpieza rápida de lag"
+                setTextColor(activity.getColor(R.color.text_secondary))
+                textSize = 13f
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 4))
+            })
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_sliders,
+                "Limpiar ítems del suelo (aviso 10 s)",
+                "Avisa a todos en el chat y borra los objetos tirados tras 10 s",
+                trailingText = "10 s"
+            ) {
+                if (!online) {
+                    Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+                    return@navRow
+                }
+                app.serverManager.cleanGroundItemsWithCountdown(cfg.id) { _, msg ->
+                    Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_shield,
+                "Limpiar mobs hostiles",
+                "Elimina zombies, creepers, esqueletos… (respeta aldeanos y mascotas)"
+            ) {
+                if (!online) {
+                    Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+                    return@navRow
+                }
+                app.serverManager.cleanHostileMobs(cfg.id) { _, msg ->
+                    Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_users,
+                "Curar y alimentar a todos",
+                "Restaura vida y barra de hambre a todos los jugadores conectados"
+            ) {
+                if (!online) {
+                    Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+                    return@navRow
+                }
+                app.serverManager.healAllPlayers(cfg.id) { _, msg ->
+                    Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            // 3. WorldBorder manager
+            list.addView(TextView(activity).apply {
+                text = "Borde del mundo (/worldborder)"
+                setTextColor(activity.getColor(R.color.text_secondary))
+                textSize = 13f
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 6))
+            })
+            val presetsRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                val m = Ui.dp(activity, 16)
+                setPadding(m, 0, m, Ui.dp(activity, 6))
+                val sizes = listOf("1000" to "1000", "2000" to "2000", "4000" to "4000", "10k" to "10000", "Libre" to "59999968")
+                for ((idx, pair) in sizes.withIndex()) {
+                    addView(actionBtn(pair.first) {
+                        if (!online) {
+                            Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+                            return@actionBtn
+                        }
+                        app.serverManager.runCommand(cfg.id, "worldborder set ${pair.second}") { fb ->
+                            worldBorderOutput = fb.joinToString("\n").ifBlank { "Borde ajustado a ${pair.second} bloques." }
+                            Toast.makeText(activity, worldBorderOutput, Toast.LENGTH_SHORT).show()
+                            rebuild()
+                        }
+                    }.apply {
+                        textSize = 12f
+                        val pv = Ui.dp(activity, 9)
+                        setPadding(Ui.dp(activity, 4), pv, Ui.dp(activity, 4), pv)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (idx > 0) marginStart = Ui.dp(activity, 5)
+                        }
+                    })
+                }
+            }
+            list.addView(presetsRow)
+
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                val m = Ui.dp(activity, 16)
+                setPadding(m, Ui.dp(activity, 4), m, Ui.dp(activity, 4))
+                addView(actionBtn("Consultar actual") {
+                    if (!online) {
+                        Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+                        return@actionBtn
+                    }
+                    app.serverManager.runCommand(cfg.id, "worldborder get") { fb ->
+                        worldBorderOutput = fb.joinToString("\n").ifBlank { "Consulta enviada." }
+                        rebuild()
+                    }
+                }.apply {
+                    textSize = 12.5f
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                addView(actionBtn("Centrar en 0, 0") {
+                    if (!online) {
+                        Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+                        return@actionBtn
+                    }
+                    app.serverManager.runCommand(cfg.id, "worldborder center 0 0") { fb ->
+                        worldBorderOutput = fb.joinToString("\n").ifBlank { "Borde centrado en (0, 0)." }
+                        Toast.makeText(activity, worldBorderOutput, Toast.LENGTH_SHORT).show()
+                        rebuild()
+                    }
+                }.apply {
+                    textSize = 12.5f
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = Ui.dp(activity, 8)
+                    }
+                })
+            })
+            list.addView(consoleBox(worldBorderOutput, "Limitar el borde del mundo (ej. 2000 o 4000 bloques) evita que el mapa crezca demasiado y mantiene fluida la RAM del móvil."))
+            list.addView(Ui.divider(activity))
+
+            // 4. Quick server rotation
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_server_stack,
+                "Rotar a otro servidor",
+                "Guarda y detiene este mundo para iniciar otro en 1 toque"
+            ) {
+                activity.promptSwitchServer()
+            })
+            list.addView(Ui.divider(activity))
+        }
+
+        rebuild()
+        return wrapScroll(list)
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. TEST DE SALUD / DIAGNÓSTICO RÁPIDO EN 1 TOQUE
+    // -------------------------------------------------------------------------
+    fun buildHealthCheck(cfg: ServerConfig, state: ServerRuntimeState, tel: DeviceTelemetry): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        fun renderChecks(items: List<HealthCheckItem>, loading: Boolean) {
+            list.removeAllViews()
+            val errCount = items.count { it.status == HealthStatus.ERROR }
+            val warnCount = items.count { it.status == HealthStatus.WARN }
+            val headline = when {
+                loading -> "Analizando teléfono y red…"
+                errCount > 0 -> "$errCount problema(s) detectado(s)"
+                warnCount > 0 -> "Todo operativo · $warnCount aviso(s)"
+                else -> "Todo listo para jugar"
+            }
+            val headColor = when {
+                loading -> R.color.accent
+                errCount > 0 -> R.color.status_danger
+                warnCount > 0 -> R.color.status_starting
+                else -> R.color.status_online
+            }
+
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bg_btn_secondary)
+                val pad = Ui.dp(activity, 16)
+                setPadding(pad, pad, pad, pad)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    val m = Ui.dp(activity, 16)
+                    setMargins(m, m, m, Ui.dp(activity, 12))
+                }
+                addView(TextView(activity).apply {
+                    text = "Diagnóstico de «${cfg.name}»"
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    textSize = 13f
+                })
+                addView(TextView(activity).apply {
+                    text = headline
+                    setTextColor(activity.getColor(headColor))
+                    textSize = 21f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(0, Ui.dp(activity, 4), 0, Ui.dp(activity, 10))
+                })
+                addView(actionBtn(if (loading) "Comprobando…" else "Repetir diagnóstico", primary = !loading) {
+                    if (!loading) {
+                        renderChecks(emptyList(), loading = true)
+                        app.serverManager.runHealthDiagnostics(cfg.id) { fresh ->
+                            lastHealthChecks = fresh
+                            renderChecks(fresh, loading = false)
+                        }
+                    }
+                })
+            })
+            list.addView(Ui.divider(activity))
+
+            for (item in items) {
+                val badgeText = when (item.status) {
+                    HealthStatus.OK -> "OK"
+                    HealthStatus.WARN -> "Aviso"
+                    HealthStatus.ERROR -> "Error"
+                }
+                val badgeColor = when (item.status) {
+                    HealthStatus.OK -> R.color.status_online
+                    HealthStatus.WARN -> R.color.status_starting
+                    HealthStatus.ERROR -> R.color.status_danger
+                }
+                val row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(R.drawable.bg_row_ripple)
+                    setPadding(Ui.dp(activity, 16), Ui.dp(activity, 13), Ui.dp(activity, 16), Ui.dp(activity, 13))
+                    if (item.title.contains("Estabilidad") && item.status != HealthStatus.OK) {
+                        setOnClickListener { activity.openSubPage(ServerDetailActivity.SubPage.KIOSK) }
+                    } else if (item.title.contains("Túnel") && item.status != HealthStatus.OK) {
+                        setOnClickListener { activity.openSubPage(ServerDetailActivity.SubPage.CONNECTION) }
+                    }
+                    addView(View(activity).apply {
+                        layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 9), Ui.dp(activity, 9)).apply {
+                            marginEnd = Ui.dp(activity, 12)
+                        }
+                        setBackgroundResource(
+                            when (item.status) {
+                                HealthStatus.OK -> R.drawable.dot_online
+                                HealthStatus.WARN -> R.drawable.dot_starting
+                                HealthStatus.ERROR -> R.drawable.dot_error
+                            }
+                        )
+                    })
+                    addView(LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        addView(TextView(activity).apply {
+                            text = item.title
+                            setTextColor(activity.getColor(R.color.text_primary))
+                            textSize = 14.5f
+                        })
+                        addView(TextView(activity).apply {
+                            text = item.detail
+                            setTextColor(activity.getColor(R.color.text_secondary))
+                            textSize = 12f
+                            setPadding(0, Ui.dp(activity, 2), 0, 0)
+                        })
+                    })
+                    addView(TextView(activity).apply {
+                        text = badgeText
+                        setTextColor(activity.getColor(badgeColor))
+                        textSize = 12.5f
+                        setTypeface(null, Typeface.BOLD)
+                        setPadding(Ui.dp(activity, 10), 0, 0, 0)
+                    })
+                }
+                list.addView(row)
+                list.addView(Ui.divider(activity))
+            }
+        }
+
+        if (lastHealthChecks.isNotEmpty()) {
+            renderChecks(lastHealthChecks, loading = false)
+        } else {
+            renderChecks(emptyList(), loading = true)
+            app.serverManager.runHealthDiagnostics(cfg.id) { fresh ->
+                lastHealthChecks = fresh
+                renderChecks(fresh, loading = false)
+            }
+        }
         return wrapScroll(list)
     }
 }

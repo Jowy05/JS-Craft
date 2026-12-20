@@ -1,8 +1,13 @@
 package dev.jowy05.jscraft
 
+import dev.jowy05.jscraft.core.ModrinthCatalog
 import dev.jowy05.jscraft.core.ServerManager
+import dev.jowy05.jscraft.model.HealthStatus
+import dev.jowy05.jscraft.model.ServerConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -174,5 +179,65 @@ class CoreLogicTest {
         val a = parsed["alex_01"]!!
         assertEquals(58, a.first)
         assertEquals("the_nether", a.third)
+    }
+
+    @Test
+    fun parsesVanillaEntityPosForLive2DRadar() {
+        val pos = ServerManager.parseEntityPosOutput(
+            listOf("JugaDor05 has the following entity data: [-142.5d, 71.0d, 388.25d]")
+        )
+        assertNotNull(pos)
+        assertEquals(-142.5, pos!!.first, 0.001)
+        assertEquals(71.0, pos.second, 0.001)
+        assertEquals(388.25, pos.third, 0.001)
+
+        val sci = ServerManager.parseEntityPosOutput(
+            listOf("Alex has the following entity data: [1.5E-2d, 64.0d, -0.0d]")
+        )
+        assertNotNull(sci)
+        assertEquals(0.015, sci!!.first, 0.0001)
+
+        assertNull(ServerManager.parseEntityPosOutput(listOf("No entity was found")))
+    }
+
+    @Test
+    fun autoResumeTriggersOnlyWhenServerWasAlreadyRunningBeforeOutage() {
+        // Must NOT auto-resume if user stopped server manually (wasRunningServerId == null)
+        assertFalse(ServerManager.shouldAutoResumeAfterOutage(true, null, false, true))
+        assertFalse(ServerManager.shouldAutoResumeAfterOutage(true, "", false, true))
+        // Must NOT auto-resume if feature is disabled or already running or server deleted
+        assertFalse(ServerManager.shouldAutoResumeAfterOutage(false, "ejemplo", false, true))
+        assertFalse(ServerManager.shouldAutoResumeAfterOutage(true, "ejemplo", true, true))
+        assertFalse(ServerManager.shouldAutoResumeAfterOutage(true, "ejemplo", false, false))
+        // Must auto-resume when enabled, previously running, currently stopped, and server exists
+        assertTrue(ServerManager.shouldAutoResumeAfterOutage(true, "ejemplo", false, true))
+    }
+
+    @Test
+    fun modrinthTop10CatalogAndCuratedSeedsAreValid() {
+        val packs = ModrinthCatalog.TOP_10_PACKS
+        assertEquals(10, packs.size)
+        assertEquals(10, packs.map { it.slug }.distinct().size)
+        assertEquals(10, packs.map { it.fileName }.distinct().size)
+        for ((idx, p) in packs.withIndex()) {
+            assertEquals(idx + 1, p.rank)
+            assertTrue("Fallback URL must be Modrinth CDN HTTPS: ${p.slug}", p.fallbackUrl.startsWith("https://cdn.modrinth.com/"))
+            assertTrue("File must end with .zip: ${p.fileName}", p.fileName.endsWith(".zip"))
+        }
+        assertTrue(ModrinthCatalog.CURATED_SEEDS.size >= 5)
+        assertTrue(ModrinthCatalog.CURATED_SEEDS.all { it.seed.isNotBlank() && it.name.isNotBlank() })
+    }
+
+    @Test
+    fun newServerConfigEnablesExternalNetworkByDefault() {
+        val cfg = ServerConfig(id = "prueba", name = "Prueba")
+        assertTrue("External tunnel should be enabled by default", cfg.tunnelEnabled)
+    }
+
+    @Test
+    fun healthSeverityEvaluationMapsTrafficLightStates() {
+        assertEquals(HealthStatus.OK, ServerManager.evaluateHealthSeverity(35.0, { it in 1.0..90.0 }, { it in 90.0..220.0 }))
+        assertEquals(HealthStatus.WARN, ServerManager.evaluateHealthSeverity(140.0, { it in 1.0..90.0 }, { it in 90.0..220.0 }))
+        assertEquals(HealthStatus.ERROR, ServerManager.evaluateHealthSeverity(-1.0, { it in 1.0..90.0 }, { it in 90.0..220.0 }))
     }
 }

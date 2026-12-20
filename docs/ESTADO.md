@@ -1,9 +1,29 @@
-# Estado de JS-Craft (`v0.2.0`)
+# Estado de JS-Craft (`v0.3.0`)
 
 - **Última actualización**: 20-12-2026
 - **Proyecto**: `js-craft`
-- **APK Release**: `apk/JS-Craft-0.2.0.apk` (`versionCode = 4`, `26,77 MB`, SHA-256 `4d21e0c035f3e95f098a3238174b5423c9adbe1ce962674072583661910f5b3a`; copiada y verificada en `/sdcard/Download/JS-Craft-0.2.0.apk` del Redmi Note 8T `<serie>`; actualiza en caliente sin perder mundos ni caché Vanilla)
-- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, licencia Apache-2.0) **intacto** (100 % compatible con futuras actualizaciones del core; todas las mejoras de `v0.2.0` son externas vía socket de control, comandos oficiales `/soulshale ...` y APIs de Android).
+- **APK Release**: `apk/JS-Craft-0.3.0.apk` (`versionCode = 5`, `26,82 MB`, SHA-256 `0d56f73410b6b08e36e906da4659a36ed6333cc7f290bd6401dd45221c8e8a72`; copiada y verificada en `/sdcard/Download/JS-Craft-0.3.0.apk` del Redmi Note 8T `<serie>`; actualiza en caliente sin perder mundos ni caché Vanilla)
+- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, licencia Apache-2.0) **intacto** (100 % compatible con futuras actualizaciones del core; todas las mejoras de `v0.2.0` y `v0.3.0` son externas vía socket de control, comandos Vanilla/Soulshale, `world/datapacks/` y APIs de Android).
+
+## Novedades de `v0.3.0`
+- **Red externa activada por defecto en todos los servidores**:
+  - `ServerConfig` y `CreateServerActivity` activan ahora el túnel oficial de Soulshale (`*.tunnel.soulshale.org`) por defecto (sin abrir puertos en el router).
+  - Migración automática única al arrancar (`migrateEnableTunnelByDefault` en `ServerRepository.kt`) que activa `tunnelEnabled = true` (y `tunnelConfirmOffline = true` si `onlineMode = false`) en servidores ya existentes, respetando después si el usuario lo desactiva manualmente.
+- **Selector Vanilla / Modpack (Top 10 Modrinth) y semillas curadas al crear servidor** ([CreateServerActivity.kt](../app/src/main/java/dev/jowy05/jscraft/ui/CreateServerActivity.kt), [ModrinthCatalog.kt](../app/src/main/java/dev/jowy05/jscraft/core/ModrinthCatalog.kt)):
+  - Selector de 2 modos (**Vanilla** vs **Modpack (Top 10)**) con los **10 datapacks más descargados de Modrinth verificados para `26.4 / 26.4.1`** (`Dungeons and Taverns`, `Towns and Towers`, `Trek`, `Structory: Towers`, `Structory`, `Spawn Animations`, `From The Fog`, `Nullscape`, `Hopo Better Underwater Ruins`, `Amplified Nether`), 100 % compatibles con Soulshale Vanilla (cero mods requeridos en el cliente), con presets rápidos (*Aventura (5)* / *Los 10* / *Ninguno*), consulta en vivo a la API de Modrinth + CDN fallback verificado y validación de cabecera ZIP al descargar en `world/datapacks/`.
+  - Instalador **Catálogo Top 10 Modrinth** + botón **Recargar (`/reload`)** también disponible para servidores existentes en **Ajustes → Datapacks**.
+  - Botón **Elegir semilla recomendada (26.4.1)** con 6 semillas curadas (aldea en spawn, cerezos, isla survival, picos nevados, biomas variados…).
+- **Radar 2D en vivo en el Panel Web Local** ([LocalWebPanelServer.kt](../app/src/main/java/dev/jowy05/jscraft/core/LocalWebPanelServer.kt)):
+  - Nuevo endpoint `GET /api/radar` protegido por PIN que consulta `data get entity <jugador> Pos` + `soulshale players` y dibuja un radar 2D `<canvas>` en tiempo real (coordenadas `(X, Z)`, caras de Minecraft, filtro por dimensión Overworld/Nether/End, zoom `+/-`/`Auto`, marca de spawn `(0, 0)` y píldoras con `(X, Y, Z)`), más botones rápidos de **Modo Pánico** y **Limpiar ítems** desde el navegador.
+- **Mantenimiento, Escudo Anti-Grief (Modo Pánico), Limpieza segura y WorldBorder** ([ServerAdminPanels.kt](../app/src/main/java/dev/jowy05/jscraft/ui/ServerAdminPanels.kt), [ServerManager.kt](../app/src/main/java/dev/jowy05/jscraft/core/ServerManager.kt)):
+  - **Modo Pánico** en 1 toque: activa `whitelist on`, cambia a los jugadores no-OP a `gamemode adventure`, guarda el mundo, crea una copia de seguridad `panic-*` y avisa en rojo en el chat; botón de desactivación con opción de mantener o abrir la whitelist.
+  - **Limpieza segura de lag**: limpiar ítems del suelo con aviso previo de 10 s en el chat (`kill @e[type=minecraft:item]`), limpiar solo mobs hostiles (respetando aldeanos y mascotas) y curar/alimentar a todos.
+  - **Borde del mundo (`/worldborder`)**: consultar tamaño actual, presets `1000 / 2000 / 4000 / 10k / Libre` y centrar en `(0, 0)`.
+- **Rotar servidor en 1 toque**: cambia limpiamente de un servidor encendido a otro (guarda y detiene el actual y arranca el elegido automáticamente), desde **Inicio**, la barra rápida de **Actividad**, **Mantenimiento** y **Ajustes**.
+- **Auto-reanudación inteligente al volver la luz o el Wi-Fi (solo si ya estaba encendido)**:
+  - `AppPrefs.wasServerRunningServerId` solo se borra al detener manualmente; si hubo corte de corriente, apagado de emergencia por batería crítica o caída de Wi-Fi, `PowerAndNetworkReceiver`, `BootReceiver` y el `NetworkCallback` Wi-Fi de `JsCraftApp` relanzan automáticamente ese servidor cuando vuelve la corriente o el Wi-Fi (configurable en **Modo kiosco** y **Ajustes de JS-Craft**).
+- **Test de salud en 1 toque**: semáforo verde/ámbar/rojo con señal Wi-Fi (`dBm` y `Mbps`), latencia TCP real a internet, estado del túnel, RAM libre, almacenamiento libre, batería/temperatura y estabilidad Android/MIUI (con accesos directos para corregir avisos).
+- **Pruebas**: **16/16 tests unitarios** (`CoreLogicTest`), **6/6 pruebas HTTP reales** contra el Panel Web + Radar 2D (`/`, `/api/radar` 401 sin PIN, 403 PIN erróneo, login 200, `/api/overview`, `/api/radar` 200), descarga real en vivo desde Modrinth (`amplified-nether.zip`, 87 KB), migración automática de túnel verificada en discos de servidores existentes y **2 pasadas visuales** en Android 10 (0 crashes).
 
 ## Novedades de `v0.2.0`
 - **Herramientas avanzadas de Soulshale con interfaz nativa** ([ServerAdminPanels.kt](../app/src/main/java/dev/jowy05/jscraft/ui/ServerAdminPanels.kt)):

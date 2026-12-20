@@ -138,6 +138,15 @@ class AppSettingsActivity : Activity() {
         body.addView(Ui.divider(this))
 
         body.addView(Ui.switchRow(
+            this, R.drawable.ic_wifi,
+            "Reanudar al volver la luz o el Wi-Fi",
+            "Solo si el servidor ya estaba encendido antes",
+            "Desactivado",
+            app.prefs.autoResumeOnPowerOrWifi
+        ) { app.prefs.autoResumeOnPowerOrWifi = it })
+        body.addView(Ui.divider(this))
+
+        body.addView(Ui.switchRow(
             this, R.drawable.ic_warning,
             "Protección batería baja (< 10 %)",
             "Auto-guarda el mundo y avisa por el chat cada 10 min",

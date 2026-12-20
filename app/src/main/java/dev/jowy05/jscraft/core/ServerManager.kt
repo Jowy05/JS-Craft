@@ -3,13 +3,21 @@ package dev.jowy05.jscraft.core
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.StatFs
 import dev.jowy05.jscraft.model.ActivityEvent
 import dev.jowy05.jscraft.model.ConsoleLine
 import dev.jowy05.jscraft.model.DeviceTelemetry
+import dev.jowy05.jscraft.model.HealthCheckItem
+import dev.jowy05.jscraft.model.HealthStatus
+import dev.jowy05.jscraft.model.PlayerPosition
 import dev.jowy05.jscraft.model.PlayerRecord
 import dev.jowy05.jscraft.model.PowerCostEstimate
 import dev.jowy05.jscraft.model.ServerConfig
@@ -23,12 +31,15 @@ import java.io.File
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.Inet4Address
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
+import java.net.Socket
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
@@ -75,6 +86,8 @@ class ServerManager(
     private var lastChargeCounterPct = -1
     private var wasPlugged = false
     private var unpluggedAtMs = 0L
+    @Volatile
+    private var lastAutoResumeAttemptMs = 0L
     @Volatile
     var screenSaverActive = false
     private val designCapacityMah: Int by lazy { readDesignCapacityMah() }
@@ -149,6 +162,7 @@ class ServerManager(
             )
         }
         prefs.lastActiveServerId = serverId
+        prefs.wasServerRunningServerId = serverId
 
         // Ensure foreground service is running
         val svcIntent = Intent(context, ServerService::class.java).apply {
@@ -523,7 +537,7 @@ class ServerManager(
                     )
                 }
                 inst.controlClient?.request("save", timeoutMs = 10000)
-                stopServer(serverId)
+                stopServer(serverId, clearResumeFlag = false)
             }
             return
         }
@@ -669,14 +683,17 @@ class ServerManager(
         }
     }
 
-    fun stopServer(serverId: String, onDone: (() -> Unit)? = null) {
+    fun stopServer(serverId: String, clearResumeFlag: Boolean = true, onDone: (() -> Unit)? = null) {
+        if (clearResumeFlag && prefs.wasServerRunningServerId == serverId) {
+            prefs.wasServerRunningServerId = null
+        }
         val inst = running[serverId]
         if (inst == null) {
             onDone?.let { mainHandler.post(it) }
             return
         }
         inst.manualStop = true
-        updateState(serverId) { it.copy(status = ServerStatus.STOPPING) }
+        updateState(serverId) { it.copy(status = ServerStatus.STOPPING, panicModeActive = false) }
         ioExec.execute {
             try {
                 val stoppedViaSock = inst.controlClient?.request("stop", timeoutMs = 3000)?.optBoolean("ok") == true
@@ -702,6 +719,422 @@ class ServerManager(
             } finally {
                 onDone?.let { mainHandler.post(it) }
             }
+        }
+    }
+
+    /**
+     * Auto-resumes the server that was ALREADY running before a power outage, battery emergency
+     * shutdown, reboot, or Wi-Fi drop. Never starts a server if it was manually stopped beforehand.
+     */
+    fun tryAutoResumeIfPreviouslyRunning(reason: String): Boolean {
+        val prevId = prefs.wasServerRunningServerId
+        val exists = !prevId.isNullOrBlank() && repository.loadServer(prevId) != null
+        if (!shouldAutoResumeAfterOutage(prefs.autoResumeOnPowerOrWifi, prevId, hasRunningServers(), exists)) {
+            return false
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastAutoResumeAttemptMs < 15_000L) return false
+        lastAutoResumeAttemptMs = now
+        val targetId = prevId!!
+        startServer(targetId)
+        val t = nowTime()
+        updateState(targetId) { st ->
+            st.copy(
+                activityEvents = (listOf(
+                    ActivityEvent(t, "Reanudado automáticamente", reason, "start")
+                ) + st.activityEvents).take(60)
+            )
+        }
+        return true
+    }
+
+    /**
+     * Cleanly saves & stops any currently active server(s) and starts [targetServerId] automatically.
+     */
+    fun switchToServer(targetServerId: String, onReady: () -> Unit) {
+        val others = activeServerIds().filter { it != targetServerId }
+        if (others.isEmpty()) {
+            startServer(targetServerId)
+            mainHandler.post(onReady)
+            return
+        }
+        ioExec.execute {
+            val latch = CountDownLatch(others.size)
+            for (otherId in others) {
+                stopServer(otherId, clearResumeFlag = true) { latch.countDown() }
+            }
+            latch.await(20, TimeUnit.SECONDS)
+            try {
+                Thread.sleep(450L)
+            } catch (_: InterruptedException) {
+            }
+            startServer(targetServerId)
+            mainHandler.post(onReady)
+        }
+    }
+
+    fun activatePanicMode(serverId: String, callback: (Boolean, String) -> Unit) {
+        val inst = running[serverId]
+        if (inst == null) {
+            mainHandler.post { callback(false, "Inicia el servidor primero") }
+            return
+        }
+        ioExec.execute {
+            // 1. Lock server with whitelist ON
+            inst.controlClient?.request("run", mapOf("line" to "whitelist on", "source" to "admin"), timeoutMs = 4000)
+
+            // 2. Put all non-OP online players into Adventure mode so they cannot break/place blocks
+            val opsLower = HashSet<String>()
+            inst.controlClient?.request("query", mapOf("what" to "ops"))?.optJSONArray("data")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.optString("name")?.takeIf { it.isNotEmpty() }?.let {
+                        opsLower.add(it.lowercase(Locale.ROOT))
+                    }
+                }
+            }
+            val online = fetchOnlinePlayerNames(inst) ?: getState(serverId).onlinePlayers
+            var frozenCount = 0
+            for (p in online) {
+                if (!opsLower.contains(p.lowercase(Locale.ROOT))) {
+                    inst.controlClient?.request(
+                        "run",
+                        mapOf("line" to "gamemode adventure $p", "source" to "admin"),
+                        timeoutMs = 3000
+                    )
+                    frozenCount++
+                }
+            }
+
+            // 3. Broadcast bold red alert + save + instant emergency backup
+            val alert = "[JS-Craft] MODO PÁNICO ACTIVADO: whitelist ON, no-OP en Aventura y copia de seguridad creada."
+            sendChatBroadcast(inst, alert, "red", bold = true)
+            inst.controlClient?.request("save", timeoutMs = 10000)
+            val bName = "panic-${System.currentTimeMillis() / 1000}"
+            val backupOk = inst.controlClient?.request("backup", mapOf("name" to bName), timeoutMs = 45000)
+                ?.optBoolean("ok", false) == true
+
+            val t = nowTime()
+            val detail = "Whitelist ON · $frozenCount jugador(es) en Aventura · ${if (backupOk) "Copia OK" else "Guardado OK"}"
+            updateState(serverId) { st ->
+                st.copy(
+                    panicModeActive = true,
+                    activityEvents = (listOf(ActivityEvent(t, "Modo pánico activado", detail, "save")) + st.activityEvents).take(60),
+                    consoleLines = (st.consoleLines + ConsoleLine(t, alert)).takeLast(250)
+                )
+            }
+            mainHandler.post { callback(true, "Modo pánico activo: $detail") }
+        }
+    }
+
+    fun deactivatePanicMode(serverId: String, disableWhitelist: Boolean, callback: (Boolean, String) -> Unit) {
+        val inst = running[serverId]
+        if (inst == null) {
+            mainHandler.post { callback(false, "El servidor está detenido") }
+            return
+        }
+        ioExec.execute {
+            val opsLower = HashSet<String>()
+            inst.controlClient?.request("query", mapOf("what" to "ops"))?.optJSONArray("data")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.optString("name")?.takeIf { it.isNotEmpty() }?.let {
+                        opsLower.add(it.lowercase(Locale.ROOT))
+                    }
+                }
+            }
+            val targetMode = inst.config.gamemode.ifBlank { "survival" }
+            val online = fetchOnlinePlayerNames(inst) ?: getState(serverId).onlinePlayers
+            for (p in online) {
+                if (!opsLower.contains(p.lowercase(Locale.ROOT))) {
+                    inst.controlClient?.request(
+                        "run",
+                        mapOf("line" to "gamemode $targetMode $p", "source" to "admin"),
+                        timeoutMs = 3000
+                    )
+                }
+            }
+            if (disableWhitelist) {
+                inst.controlClient?.request("run", mapOf("line" to "whitelist off", "source" to "admin"), timeoutMs = 4000)
+            }
+            val msg = "[JS-Craft] Modo pánico desactivado: modo $targetMode restaurado."
+            sendChatBroadcast(inst, msg, "green", bold = false)
+            val t = nowTime()
+            val detail = if (disableWhitelist) "Modo $targetMode · whitelist OFF" else "Modo $targetMode · whitelist sigue ON"
+            updateState(serverId) { st ->
+                st.copy(
+                    panicModeActive = false,
+                    activityEvents = (listOf(ActivityEvent(t, "Modo pánico desactivado", detail, "start")) + st.activityEvents).take(60),
+                    consoleLines = (st.consoleLines + ConsoleLine(t, msg)).takeLast(250)
+                )
+            }
+            mainHandler.post { callback(true, "Modo pánico desactivado ($detail)") }
+        }
+    }
+
+    fun cleanGroundItemsWithCountdown(serverId: String, callback: (Boolean, String) -> Unit) {
+        val inst = running[serverId]
+        if (inst == null) {
+            mainHandler.post { callback(false, "Inicia el servidor primero") }
+            return
+        }
+        ioExec.execute {
+            sendChatBroadcast(inst, "[JS-Craft] Limpieza de ítems del suelo en 10 segundos. ¡Recoge tus objetos!", "gold", bold = true)
+            mainHandler.post { callback(true, "Aviso enviado: limpiando ítems en 10 s…") }
+            scheduler.schedule({
+                val current = running[serverId] ?: return@schedule
+                val resp = current.controlClient?.request(
+                    "run",
+                    mapOf("line" to "kill @e[type=minecraft:item]", "source" to "admin"),
+                    timeoutMs = 4000
+                )
+                val fb = resp?.optJSONArray("feedback")?.let { arr ->
+                    (0 until arr.length()).joinToString(" · ") { arr.optString(it) }
+                }.orEmpty()
+                sendChatBroadcast(current, "[JS-Craft] Ítems del suelo limpiados.", "green", bold = false)
+                val t = nowTime()
+                updateState(serverId) { st ->
+                    st.copy(
+                        activityEvents = (listOf(
+                            ActivityEvent(t, "Limpieza de ítems completada", fb.take(48).ifEmpty { "Ítems del suelo eliminados" }, "info")
+                        ) + st.activityEvents).take(60)
+                    )
+                }
+            }, 10, TimeUnit.SECONDS)
+        }
+    }
+
+    fun cleanHostileMobs(serverId: String, callback: (Boolean, String) -> Unit) {
+        val inst = running[serverId]
+        if (inst == null) {
+            mainHandler.post { callback(false, "Inicia el servidor primero") }
+            return
+        }
+        ioExec.execute {
+            val hostiles = listOf(
+                "zombie", "skeleton", "creeper", "spider", "cave_spider", "enderman",
+                "witch", "drowned", "husk", "stray", "phantom", "pillager", "slime",
+                "zombified_piglin", "hoglin", "blaze", "ghast", "magma_cube", "wither_skeleton"
+            )
+            for (mob in hostiles) {
+                inst.controlClient?.request(
+                    "run",
+                    mapOf("line" to "kill @e[type=minecraft:$mob]", "source" to "admin"),
+                    timeoutMs = 2500
+                )
+            }
+            sendChatBroadcast(inst, "[JS-Craft] Mobs hostiles despejados (aldeanos y mascotas intactos).", "gold", bold = false)
+            val t = nowTime()
+            updateState(serverId) { st ->
+                st.copy(
+                    activityEvents = (listOf(
+                        ActivityEvent(t, "Mobs hostiles limpiados", "Aldeanos y mascotas intactos", "info")
+                    ) + st.activityEvents).take(60)
+                )
+            }
+            mainHandler.post { callback(true, "Mobs hostiles limpiados (aldeanos y mascotas intactos)") }
+        }
+    }
+
+    fun healAllPlayers(serverId: String, callback: (Boolean, String) -> Unit) {
+        val inst = running[serverId]
+        if (inst == null) {
+            mainHandler.post { callback(false, "Inicia el servidor primero") }
+            return
+        }
+        ioExec.execute {
+            inst.controlClient?.request("run", mapOf("line" to "effect give @a minecraft:instant_health 1 10", "source" to "admin"), timeoutMs = 3000)
+            inst.controlClient?.request("run", mapOf("line" to "effect give @a minecraft:saturation 5 10", "source" to "admin"), timeoutMs = 3000)
+            sendChatBroadcast(inst, "[JS-Craft] Vida y hambre restauradas para todos.", "green", bold = false)
+            mainHandler.post { callback(true, "Todos los jugadores curados y alimentados") }
+        }
+    }
+
+    /**
+     * Queries live 3D coordinates (X, Y, Z), dimension, ping and OP status for every online player.
+     * Uses standard Vanilla `data get entity <player> Pos` + `soulshale players`.
+     */
+    fun queryPlayerPositionsSync(serverId: String): List<PlayerPosition> {
+        val inst = running[serverId] ?: return emptyList()
+        if (getState(serverId).status != ServerStatus.ONLINE) return emptyList()
+        val names = fetchOnlinePlayerNames(inst) ?: getState(serverId).onlinePlayers
+        if (names.isEmpty()) return emptyList()
+
+        val meta = fetchPlayerMeta(inst)
+        val opsLower = HashSet<String>()
+        inst.controlClient?.request("query", mapOf("what" to "ops"))?.optJSONArray("data")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.optString("name")?.takeIf { it.isNotEmpty() }?.let {
+                    opsLower.add(it.lowercase(Locale.ROOT))
+                }
+            }
+        }
+
+        val out = ArrayList<PlayerPosition>(names.size)
+        for (name in names) {
+            val resp = inst.controlClient?.request(
+                "run",
+                mapOf("line" to "data get entity $name Pos", "source" to "admin"),
+                timeoutMs = 2000
+            )
+            val lines = resp?.optJSONArray("feedback")?.let { arr ->
+                (0 until arr.length()).map { arr.optString(it) }
+            } ?: emptyList()
+            val pos = parseEntityPosOutput(lines)
+            val m = meta[name.lowercase(Locale.ROOT)]
+            if (pos != null) {
+                out.add(
+                    PlayerPosition(
+                        name = name,
+                        x = pos.first,
+                        y = pos.second,
+                        z = pos.third,
+                        dimension = m?.third?.ifBlank { "overworld" } ?: "overworld",
+                        pingMs = m?.first ?: -1,
+                        isOp = opsLower.contains(name.lowercase(Locale.ROOT))
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    /**
+     * Runs a comprehensive 1-tap health diagnostic for hosting Minecraft smoothly on this phone.
+     */
+    fun runHealthDiagnostics(serverId: String, callback: (List<HealthCheckItem>) -> Unit) {
+        ioExec.execute {
+            val items = mutableListOf<HealthCheckItem>()
+            val cfg = repository.loadServer(serverId)
+            val st = getState(serverId)
+            val tel = readDeviceTelemetry()
+
+            // 1. Wi-Fi signal & speed
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val activeNet = cm?.activeNetwork
+            val caps = if (activeNet != null) cm.getNetworkCapabilities(activeNet) else null
+            val hasWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            val hasInternetCap = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            @Suppress("DEPRECATION")
+            val wifiInfo = try { wm?.connectionInfo } catch (_: Exception) { null }
+            val rssi = wifiInfo?.rssi ?: -127
+            val linkMbps = wifiInfo?.linkSpeed ?: -1
+            val wifiStatus = when {
+                !hasWifi && !hasInternetCap -> HealthStatus.ERROR
+                !hasWifi -> HealthStatus.WARN
+                rssi <= -120 -> HealthStatus.OK // emulator or unavailable RSSI but Wi-Fi connected
+                rssi >= -67 -> HealthStatus.OK
+                rssi >= -78 -> HealthStatus.WARN
+                else -> HealthStatus.ERROR
+            }
+            val wifiDetail = when {
+                hasWifi && rssi > -120 -> "Conectado (${tel.localIp}) · señal $rssi dBm · $linkMbps Mbps"
+                hasWifi -> "Conectado (${tel.localIp})"
+                hasInternetCap -> "Conectado sin Wi-Fi (datos móviles / Ethernet · ${tel.localIp})"
+                else -> "Sin conexión Wi-Fi ni red activa"
+            }
+            items.add(HealthCheckItem("Conexión Wi-Fi", wifiDetail, wifiStatus))
+
+            // 2. Internet TCP latency
+            val pingMs = measureTcpLatencyMs("tunnel.soulshale.org", 443)
+                .let { if (it < 0) measureTcpLatencyMs("1.1.1.1", 443) else it }
+            val pingStatus = evaluateHealthSeverity(
+                value = pingMs.toDouble(),
+                okCheck = { it in 1.0..90.0 },
+                warnCheck = { it in 90.0..220.0 }
+            )
+            val pingDetail = if (pingMs >= 0) {
+                "Latencia a servidores externos: $pingMs ms"
+            } else {
+                "Sin respuesta de internet (revisa el Wi-Fi o el router)"
+            }
+            items.add(HealthCheckItem("Internet y latencia", pingDetail, pingStatus))
+
+            // 3. External network (Tunnel / Port)
+            val tunnelStatus = when {
+                cfg == null -> HealthStatus.WARN
+                st.tunnelAddress.isNotEmpty() -> HealthStatus.OK
+                cfg.tunnelEnabled -> HealthStatus.OK
+                else -> HealthStatus.WARN
+            }
+            val tunnelDetail = when {
+                st.tunnelAddress.isNotEmpty() -> "Túnel activo: ${st.tunnelAddress}"
+                cfg?.tunnelEnabled == true -> "Túnel activado (se conectará al iniciar · puerto local ${cfg.javaPort})"
+                else -> "Túnel desactivado: solo accesible en Wi-Fi local (actívalo en Conexión)"
+            }
+            items.add(HealthCheckItem("Acceso externo (Túnel)", tunnelDetail, tunnelStatus))
+
+            // 4. Free RAM
+            val ramStatus = evaluateHealthSeverity(
+                value = tel.availRamMb.toDouble(),
+                okCheck = { it >= 850.0 },
+                warnCheck = { it >= 450.0 }
+            )
+            items.add(
+                HealthCheckItem(
+                    "Memoria RAM disponible",
+                    "${tel.availRamMb} MB libres de ${tel.totalRamMb} MB (server usa ${st.serverRamMb} MB)",
+                    ramStatus
+                )
+            )
+
+            // 5. Free storage
+            val freeMb = try {
+                StatFs(repository.serversRoot.absolutePath).availableBytes / (1024L * 1024L)
+            } catch (_: Exception) {
+                0L
+            }
+            val diskStatus = evaluateHealthSeverity(
+                value = freeMb.toDouble(),
+                okCheck = { it >= 4096.0 },
+                warnCheck = { it >= 1024.0 }
+            )
+            val diskDetail = if (freeMb >= 1024) {
+                String.format(Locale.US, "%.1f GB libres para mundos y copias", freeMb / 1024.0)
+            } else {
+                "$freeMb MB libres (poco espacio disponible)"
+            }
+            items.add(HealthCheckItem("Almacenamiento libre", diskDetail, diskStatus))
+
+            // 6. Battery & thermal
+            val battStatus = when {
+                tel.batteryTempC >= prefs.thermalThresholdC -> HealthStatus.ERROR
+                !tel.batteryPlugged && tel.batteryPct <= 10 -> HealthStatus.ERROR
+                tel.batteryTempC >= 40.0f || (!tel.batteryPlugged && tel.batteryPct <= 20) -> HealthStatus.WARN
+                else -> HealthStatus.OK
+            }
+            val battDetail = String.format(
+                Locale.US,
+                "%s · %.1f °C",
+                tel.formatBatteryHeadline(),
+                tel.batteryTempC
+            )
+            items.add(HealthCheckItem("Batería y temperatura", battDetail, battStatus))
+
+            // 7. Battery optimization exemption (Android/MIUI stability)
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val battExcluded = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            items.add(
+                HealthCheckItem(
+                    "Estabilidad en segundo plano",
+                    if (battExcluded) "Excluida del ahorro de batería (Android/MIUI no la cerrará)"
+                    else "Ahorro de batería activo · excluye JS-Craft en Ajustes → Modo kiosco",
+                    if (battExcluded) HealthStatus.OK else HealthStatus.WARN
+                )
+            )
+
+            mainHandler.post { callback(items) }
+        }
+    }
+
+    private fun measureTcpLatencyMs(host: String, port: Int): Int {
+        return try {
+            val start = System.nanoTime()
+            Socket().use { s ->
+                s.connect(InetSocketAddress(host, port), 3000)
+            }
+            ((System.nanoTime() - start) / 1_000_000L).toInt().coerceAtLeast(1)
+        } catch (_: Exception) {
+            -1
         }
     }
 
@@ -1368,6 +1801,42 @@ class ServerManager(
                 }
             }
             return out
+        }
+
+        private val entityPosRegex = Regex(
+            """\[\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)[dDfF]?\s*,\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)[dDfF]?\s*,\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)[dDfF]?\s*]"""
+        )
+
+        fun parseEntityPosOutput(lines: List<String>): Triple<Double, Double, Double>? {
+            for (line in lines) {
+                val m = entityPosRegex.find(line) ?: continue
+                val x = m.groupValues[1].toDoubleOrNull() ?: continue
+                val y = m.groupValues[2].toDoubleOrNull() ?: continue
+                val z = m.groupValues[3].toDoubleOrNull() ?: continue
+                return Triple(x, y, z)
+            }
+            return null
+        }
+
+        fun shouldAutoResumeAfterOutage(
+            enabled: Boolean,
+            wasRunningServerId: String?,
+            hasRunningServers: Boolean,
+            serverExists: Boolean
+        ): Boolean {
+            return enabled && !wasRunningServerId.isNullOrBlank() && !hasRunningServers && serverExists
+        }
+
+        fun evaluateHealthSeverity(
+            value: Double,
+            okCheck: (Double) -> Boolean,
+            warnCheck: (Double) -> Boolean
+        ): HealthStatus {
+            return when {
+                okCheck(value) -> HealthStatus.OK
+                warnCheck(value) -> HealthStatus.WARN
+                else -> HealthStatus.ERROR
+            }
         }
 
         fun shouldTriggerLowBatteryGuard(

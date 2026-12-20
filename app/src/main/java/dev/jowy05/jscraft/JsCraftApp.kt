@@ -1,11 +1,19 @@
 package dev.jowy05.jscraft
 
 import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import dev.jowy05.jscraft.core.AppPrefs
 import dev.jowy05.jscraft.core.LocalWebPanelServer
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.core.ServerRepository
 import dev.jowy05.jscraft.kiosk.KioskManager
+import dev.jowy05.jscraft.kiosk.PowerAndNetworkReceiver
 
 class JsCraftApp : Application() {
     lateinit var prefs: AppPrefs
@@ -24,11 +32,32 @@ class JsCraftApp : Application() {
         instance = this
         prefs = AppPrefs(this)
         repository = ServerRepository(this)
+        repository.migrateEnableTunnelByDefault(prefs)
         kioskManager = KioskManager(this, prefs)
         serverManager = ServerManager(this, repository, prefs)
         webPanel = LocalWebPanelServer(repository, serverManager, prefs)
         if (prefs.webPanelEnabled) {
             webPanel.start(prefs.webPanelPort)
+        }
+        registerAutoResumeHooks()
+    }
+
+    private fun registerAutoResumeHooks() {
+        try {
+            registerReceiver(PowerAndNetworkReceiver(), IntentFilter(Intent.ACTION_POWER_CONNECTED))
+        } catch (_: Throwable) {
+        }
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+            val req = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .build()
+            cm.registerNetworkCallback(req, object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    serverManager.tryAutoResumeIfPreviouslyRunning("Wi-Fi reconectado")
+                }
+            })
+        } catch (_: Throwable) {
         }
     }
 

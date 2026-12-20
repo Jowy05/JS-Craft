@@ -1,6 +1,7 @@
 package dev.jowy05.jscraft.ui
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
@@ -12,27 +13,36 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
+import dev.jowy05.jscraft.core.ModrinthCatalog
 import dev.jowy05.jscraft.model.ServerConfig
 import dev.jowy05.jscraft.model.ServerProfile
 import dev.jowy05.jscraft.model.WorldFormat
+import java.io.File
 
 class CreateServerActivity : Activity() {
     private val app get() = JsCraftApp.instance
+
+    private var serverEdition = "vanilla" // "vanilla" or "modpack"
+    private val selectedPackSlugs = LinkedHashSet<String>().apply {
+        ModrinthCatalog.TOP_10_PACKS.filter { it.defaultSelected }.forEach { add(it.slug) }
+    }
 
     private var gamemode = "survival"
     private var difficulty = "normal"
     private var hardcore = false
     private var onlineMode = true
     private var whitelist = false
-    private var tunnelEnabled = false
+    private var tunnelEnabled = true // Red externa activada por defecto
     private var bedrockEnabled = false
     private var profile = ServerProfile.BALANCED
     private var eulaChecked = false
+    private var creating = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -72,7 +82,149 @@ class CreateServerActivity : Activity() {
 
         val etName = addInput(form, "Nombre del servidor", "Ej. Survival", "Mi mundo")
         val etMotd = addInput(form, "Descripción (MOTD)", "Mensaje en la lista de Minecraft", "Servidor JS-Craft")
+
+        // Edition selector: Vanilla vs Modpack (Top 10 Modrinth Datapacks)
+        form.addView(sectionLabel("Tipo de servidor"))
+        val modpackContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+            setBackgroundResource(R.drawable.bg_btn_secondary)
+            val pad = Ui.dp(this@CreateServerActivity, 12)
+            setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = Ui.dp(this@CreateServerActivity, 10)
+            }
+        }
+        fun refreshModpackPanel() {
+            modpackContainer.removeAllViews()
+            modpackContainer.addView(TextView(this).apply {
+                text = "Top 10 Modpacks (Datapacks Modrinth · 26.4.1)"
+                setTextColor(getColor(R.color.text_primary))
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+            })
+            modpackContainer.addView(TextView(this).apply {
+                text = "Compatible con Soulshale Vanilla: tus amigos entran sin instalar mods. Seleccionados: ${selectedPackSlugs.size}/10."
+                setTextColor(getColor(R.color.text_secondary))
+                textSize = 12f
+                setPadding(0, Ui.dp(this@CreateServerActivity, 3), 0, Ui.dp(this@CreateServerActivity, 10))
+            })
+
+            // Quick preset buttons
+            val presetRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = Ui.dp(this@CreateServerActivity, 10)
+                }
+            }
+            fun smallBtn(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
+                text = label
+                setTextColor(getColor(R.color.text_primary))
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setBackgroundResource(R.drawable.bg_input)
+                val pv = Ui.dp(this@CreateServerActivity, 7)
+                setPadding(Ui.dp(this@CreateServerActivity, 8), pv, Ui.dp(this@CreateServerActivity, 8), pv)
+                setOnClickListener { onClick() }
+            }
+            presetRow.addView(smallBtn("Aventura (5)") {
+                selectedPackSlugs.clear()
+                ModrinthCatalog.TOP_10_PACKS.filter { it.defaultSelected }.forEach { selectedPackSlugs.add(it.slug) }
+                refreshModpackPanel()
+            }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) })
+            presetRow.addView(smallBtn("Los 10") {
+                selectedPackSlugs.clear()
+                ModrinthCatalog.TOP_10_PACKS.forEach { selectedPackSlugs.add(it.slug) }
+                refreshModpackPanel()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = Ui.dp(this@CreateServerActivity, 6)
+                }
+            })
+            presetRow.addView(smallBtn("Ninguno") {
+                selectedPackSlugs.clear()
+                refreshModpackPanel()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = Ui.dp(this@CreateServerActivity, 6)
+                }
+            })
+            modpackContainer.addView(presetRow)
+
+            // Render Top 10 checkboxes
+            for ((idx, pack) in ModrinthCatalog.TOP_10_PACKS.withIndex()) {
+                if (idx > 0) modpackContainer.addView(Ui.divider(this))
+                val checked = selectedPackSlugs.contains(pack.slug)
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, Ui.dp(this@CreateServerActivity, 8), 0, Ui.dp(this@CreateServerActivity, 8))
+                    val cb = CheckBox(this@CreateServerActivity).apply {
+                        isChecked = checked
+                        isClickable = false
+                        isFocusable = false
+                    }
+                    addView(cb)
+                    addView(LinearLayout(this@CreateServerActivity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            marginStart = Ui.dp(this@CreateServerActivity, 6)
+                        }
+                        addView(TextView(this@CreateServerActivity).apply {
+                            text = "#${pack.rank} ${pack.title}"
+                            setTextColor(getColor(R.color.text_primary))
+                            textSize = 13.5f
+                            setTypeface(null, if (checked) Typeface.BOLD else Typeface.NORMAL)
+                        })
+                        addView(TextView(this@CreateServerActivity).apply {
+                            text = "${pack.downloadsLabel} descargas · ${pack.sizeLabel}"
+                            setTextColor(getColor(R.color.accent))
+                            textSize = 11.5f
+                            typeface = Typeface.MONOSPACE
+                        })
+                        addView(TextView(this@CreateServerActivity).apply {
+                            text = pack.description
+                            setTextColor(getColor(R.color.text_secondary))
+                            textSize = 11.5f
+                        })
+                    })
+                    setOnClickListener {
+                        if (selectedPackSlugs.contains(pack.slug)) selectedPackSlugs.remove(pack.slug)
+                        else selectedPackSlugs.add(pack.slug)
+                        refreshModpackPanel()
+                    }
+                }
+                modpackContainer.addView(row)
+            }
+        }
+        refreshModpackPanel()
+
+        form.addView(chipSelector(
+            options = listOf("vanilla" to "Vanilla", "modpack" to "Modpack (Top 10)"),
+            initial = serverEdition
+        ) { ed ->
+            serverEdition = ed
+            modpackContainer.visibility = if (ed == "modpack") View.VISIBLE else View.GONE
+            if (ed == "modpack") Ui.fadeSwap(modpackContainer, this)
+        })
+        form.addView(modpackContainer)
+
+        // Seed input + curated seeds picker
         val etSeed = addInput(form, "Semilla (opcional)", "Vacío = aleatoria", "")
+        form.addView(TextView(this).apply {
+            text = "Elegir semilla recomendada (26.4.1)"
+            setTextColor(getColor(R.color.accent))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setBackgroundResource(R.drawable.bg_btn_secondary)
+            val pv = Ui.dp(this@CreateServerActivity, 9)
+            setPadding(Ui.dp(this@CreateServerActivity, 12), pv, Ui.dp(this@CreateServerActivity, 12), pv)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = Ui.dp(this@CreateServerActivity, 8)
+            }
+            setOnClickListener { showCuratedSeedsDialog(etSeed) }
+        })
+
         val etMaxPlayers = addInput(form, "Máximo de jugadores", "8", "8", InputType.TYPE_CLASS_NUMBER)
         val etPort = addInput(form, "Puerto Java (TCP)", "25565", app.repository.nextFreePort().toString(), InputType.TYPE_CLASS_NUMBER)
 
@@ -108,7 +260,14 @@ class CreateServerActivity : Activity() {
         form.addView(Ui.divider(this))
         form.addView(Ui.switchRow(this, R.drawable.ic_users, "Lista blanca (Whitelist)", "Solo jugadores autorizados", "Abierto a cualquiera", whitelist) { whitelist = it })
         form.addView(Ui.divider(this))
-        form.addView(Ui.switchRow(this, R.drawable.ic_link, "Túnel sin abrir puertos", "Publicar en *.tunnel.soulshale.org", "Solo red Wi-Fi local", tunnelEnabled) { tunnelEnabled = it })
+        form.addView(Ui.switchRow(
+            this,
+            R.drawable.ic_link,
+            "Red externa (Túnel sin abrir puertos)",
+            "Activado por defecto · *.tunnel.soulshale.org",
+            "Solo red Wi-Fi local",
+            tunnelEnabled
+        ) { tunnelEnabled = it })
         form.addView(Ui.divider(this))
         form.addView(Ui.switchRow(this, R.drawable.ic_gamepad, "Permitir Bedrock", "Cross-play (puerto UDP 19132)", "Solo Minecraft Java", bedrockEnabled) { bedrockEnabled = it })
         form.addView(Ui.divider(this))
@@ -156,10 +315,12 @@ class CreateServerActivity : Activity() {
                 setTypeface(null, Typeface.BOLD)
             })
             setOnClickListener {
+                if (creating) return@setOnClickListener
                 if (!eulaChecked) {
                     Toast.makeText(this@CreateServerActivity, "Debes aceptar el EULA de Minecraft", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
+                creating = true
                 val name = etName.text.toString().trim().ifEmpty { "Mi mundo" }
                 val port = etPort.text.toString().toIntOrNull()?.coerceIn(1024, 65535) ?: 25565
                 val maxP = etMaxPlayers.text.toString().toIntOrNull()?.coerceIn(1, 64) ?: 8
@@ -190,16 +351,119 @@ class CreateServerActivity : Activity() {
                 )
                 app.repository.saveServer(cfg)
 
-                val detail = Intent(this@CreateServerActivity, ServerDetailActivity::class.java).apply {
-                    putExtra(ServerDetailActivity.EXTRA_SERVER_ID, id)
-                    putExtra(ServerDetailActivity.EXTRA_AUTO_START, true)
+                val packsToInstall = if (serverEdition == "modpack") {
+                    ModrinthCatalog.TOP_10_PACKS.filter { selectedPackSlugs.contains(it.slug) }
+                } else {
+                    emptyList()
                 }
-                startActivity(detail)
-                finish()
+                if (packsToInstall.isEmpty()) {
+                    launchCreatedServer(id)
+                } else {
+                    downloadPacksAndStart(id, packsToInstall)
+                }
             }
         }
         root.addView(btnCreate)
         setContentView(root)
+    }
+
+    private fun showCuratedSeedsDialog(targetInput: EditText) {
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(this@CreateServerActivity, 12), Ui.dp(this@CreateServerActivity, 6), Ui.dp(this@CreateServerActivity, 12), Ui.dp(this@CreateServerActivity, 6))
+        }
+        var dlg: AlertDialog? = null
+        for ((idx, item) in ModrinthCatalog.CURATED_SEEDS.withIndex()) {
+            if (idx > 0) list.addView(Ui.divider(this))
+            list.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bg_row_ripple)
+                val pad = Ui.dp(this@CreateServerActivity, 12)
+                setPadding(pad, pad, pad, pad)
+                addView(TextView(this@CreateServerActivity).apply {
+                    text = item.name
+                    setTextColor(getColor(R.color.text_primary))
+                    textSize = 14.5f
+                    setTypeface(null, Typeface.BOLD)
+                })
+                addView(TextView(this@CreateServerActivity).apply {
+                    text = item.seed
+                    setTextColor(getColor(R.color.accent))
+                    textSize = 12.5f
+                    typeface = Typeface.MONOSPACE
+                    setPadding(0, Ui.dp(this@CreateServerActivity, 2), 0, Ui.dp(this@CreateServerActivity, 3))
+                })
+                addView(TextView(this@CreateServerActivity).apply {
+                    text = item.description
+                    setTextColor(getColor(R.color.text_secondary))
+                    textSize = 12f
+                })
+                setOnClickListener {
+                    targetInput.setText(item.seed)
+                    Toast.makeText(this@CreateServerActivity, "Semilla aplicada: ${item.name}", Toast.LENGTH_SHORT).show()
+                    dlg?.dismiss()
+                }
+            })
+        }
+        val scroll = ScrollView(this).apply { addView(list) }
+        dlg = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Semillas recomendadas (26.4.1)")
+            .setView(scroll)
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun downloadPacksAndStart(serverId: String, packs: List<dev.jowy05.jscraft.model.CuratedPack>) {
+        val tvStatus = TextView(this).apply {
+            text = "Preparando descarga de ${packs.size} packs desde Modrinth…"
+            setTextColor(getColor(R.color.text_primary))
+            textSize = 13.5f
+            setPadding(Ui.dp(this@CreateServerActivity, 14), 0, 0, 0)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val p = Ui.dp(this@CreateServerActivity, 20)
+            setPadding(p, p, p, p)
+            addView(ProgressBar(this@CreateServerActivity))
+            addView(tvStatus)
+        }
+        val dlg = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Instalando Modpack")
+            .setView(box)
+            .setCancelable(false)
+            .show()
+
+        val dpDir = File(app.repository.serverDir(serverId), "world/datapacks").apply { mkdirs() }
+        Thread {
+            var okCount = 0
+            for ((idx, pack) in packs.withIndex()) {
+                runOnUiThread {
+                    tvStatus.text = "Descargando ${idx + 1}/${packs.size}: ${pack.title} (${pack.sizeLabel})…"
+                }
+                val (ok, _) = ModrinthCatalog.downloadPack(pack, dpDir)
+                if (ok) okCount++
+            }
+            runOnUiThread {
+                dlg.dismiss()
+                val msg = if (okCount == packs.size) {
+                    "$okCount/${packs.size} packs instalados correctamente"
+                } else {
+                    "Instalados $okCount/${packs.size} packs (puedes reintentar desde Ajustes → Datapacks)"
+                }
+                Toast.makeText(this@CreateServerActivity, msg, Toast.LENGTH_LONG).show()
+                launchCreatedServer(serverId)
+            }
+        }.start()
+    }
+
+    private fun launchCreatedServer(serverId: String) {
+        val detail = Intent(this, ServerDetailActivity::class.java).apply {
+            putExtra(ServerDetailActivity.EXTRA_SERVER_ID, serverId)
+            putExtra(ServerDetailActivity.EXTRA_AUTO_START, true)
+        }
+        startActivity(detail)
+        finish()
     }
 
     private fun sectionLabel(title: String): TextView = TextView(this).apply {

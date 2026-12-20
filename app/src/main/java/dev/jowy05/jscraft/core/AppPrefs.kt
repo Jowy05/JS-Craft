@@ -25,6 +25,22 @@ class AppPrefs(context: Context) {
         get() = sp.getBoolean("kiosk_auto_start_boot", false)
         set(value) = sp.edit().putBoolean("kiosk_auto_start_boot", value).apply()
 
+    var autoResumeOnPowerOrWifi: Boolean
+        get() = sp.getBoolean("auto_resume_power_wifi", true)
+        set(value) = sp.edit().putBoolean("auto_resume_power_wifi", value).apply()
+
+    var wasServerRunningServerId: String?
+        get() = sp.getString("was_server_running_id", null)
+        set(value) {
+            val ed = sp.edit()
+            if (value == null) ed.remove("was_server_running_id") else ed.putString("was_server_running_id", value)
+            ed.apply()
+        }
+
+    var migratedDefaultTunnelV030: Boolean
+        get() = sp.getBoolean("migrated_default_tunnel_v030", false)
+        set(value) = sp.edit().putBoolean("migrated_default_tunnel_v030", value).apply()
+
     var lastActiveServerId: String?
         get() = sp.getString("last_active_server_id", null)
         set(value) = sp.edit().putString("last_active_server_id", value).apply()

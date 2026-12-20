@@ -192,6 +192,10 @@ class LocalWebPanelServer(
                 val selectedId = query["serverId"] ?: ""
                 writeJson(out, 200, buildOverviewJson(selectedId))
             }
+            method == "GET" && path == "/api/radar" -> {
+                val selectedId = query["serverId"] ?: ""
+                writeJson(out, 200, buildRadarJson(selectedId))
+            }
             method == "POST" && path == "/api/server/start" -> {
                 val id = parseJsonField(bodyText, "serverId")
                 if (id.isEmpty() || repository.loadServer(id) == null) {
@@ -255,6 +259,52 @@ class LocalWebPanelServer(
                 val id = json.optString("serverId", "")
                 val action = json.optString("action", "")
                 val target = json.optString("target", "").trim()
+                if (id.isEmpty()) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "Falta serverId"))
+                    return
+                }
+                when (action) {
+                    "panic_on" -> {
+                        val latch = CountDownLatch(1)
+                        var ok = false; var msg = "Timeout"
+                        serverManager.activatePanicMode(id) { o, m -> ok = o; msg = m; latch.countDown() }
+                        latch.await(30, TimeUnit.SECONDS)
+                        writeJson(out, 200, JSONObject().put("ok", ok).put("message", msg))
+                        return
+                    }
+                    "panic_off" -> {
+                        val latch = CountDownLatch(1)
+                        var ok = false; var msg = "Timeout"
+                        serverManager.deactivatePanicMode(id, disableWhitelist = false) { o, m -> ok = o; msg = m; latch.countDown() }
+                        latch.await(10, TimeUnit.SECONDS)
+                        writeJson(out, 200, JSONObject().put("ok", ok).put("message", msg))
+                        return
+                    }
+                    "clean_items" -> {
+                        val latch = CountDownLatch(1)
+                        var ok = false; var msg = "Timeout"
+                        serverManager.cleanGroundItemsWithCountdown(id) { o, m -> ok = o; msg = m; latch.countDown() }
+                        latch.await(5, TimeUnit.SECONDS)
+                        writeJson(out, 200, JSONObject().put("ok", ok).put("message", msg))
+                        return
+                    }
+                    "clean_mobs" -> {
+                        val latch = CountDownLatch(1)
+                        var ok = false; var msg = "Timeout"
+                        serverManager.cleanHostileMobs(id) { o, m -> ok = o; msg = m; latch.countDown() }
+                        latch.await(10, TimeUnit.SECONDS)
+                        writeJson(out, 200, JSONObject().put("ok", ok).put("message", msg))
+                        return
+                    }
+                    "heal_all" -> {
+                        val latch = CountDownLatch(1)
+                        var ok = false; var msg = "Timeout"
+                        serverManager.healAllPlayers(id) { o, m -> ok = o; msg = m; latch.countDown() }
+                        latch.await(5, TimeUnit.SECONDS)
+                        writeJson(out, 200, JSONObject().put("ok", ok).put("message", msg))
+                        return
+                    }
+                }
                 val cmd = when (action) {
                     "day" -> "time set day"
                     "clear" -> "weather clear"
@@ -267,7 +317,7 @@ class LocalWebPanelServer(
                     "kick" -> if (target.isNotEmpty()) "kick $target Expulsado desde panel web" else ""
                     else -> ""
                 }
-                if (id.isEmpty() || cmd.isEmpty()) {
+                if (cmd.isEmpty()) {
                     writeJson(out, 400, JSONObject().put("ok", false).put("error", "Acción no válida"))
                     return
                 }
@@ -391,6 +441,7 @@ class LocalWebPanelServer(
                     .put("ramMb", st.serverRamMb)
                     .put("uptimeMinutes", st.uptimeMinutes)
                     .put("thermalThrottled", st.thermalThrottled)
+                    .put("panicModeActive", st.panicModeActive)
                     .put("address", st.tunnelAddress.ifEmpty { "${tel.localIp}:${cfg?.javaPort ?: 25565}" })
                     .put("players", playersArr)
                     .put("console", consoleArr)
@@ -398,6 +449,41 @@ class LocalWebPanelServer(
             )
         }
         return root
+    }
+
+    private fun buildRadarJson(requestedServerId: String): JSONObject {
+        val servers = repository.listServers()
+        val activeId = when {
+            requestedServerId.isNotEmpty() && servers.any { it.id == requestedServerId } -> requestedServerId
+            serverManager.activeServerIds().isNotEmpty() -> serverManager.activeServerIds().first()
+            servers.isNotEmpty() -> servers.first().id
+            else -> ""
+        }
+        val st = if (activeId.isNotEmpty()) serverManager.getState(activeId) else null
+        val positions = if (activeId.isNotEmpty() && st?.status == ServerStatus.ONLINE) {
+            serverManager.queryPlayerPositionsSync(activeId)
+        } else {
+            emptyList()
+        }
+        val arr = JSONArray()
+        for (p in positions) {
+            arr.put(
+                JSONObject()
+                    .put("name", p.name)
+                    .put("x", p.x)
+                    .put("y", p.y)
+                    .put("z", p.z)
+                    .put("dimension", p.dimension)
+                    .put("pingMs", p.pingMs)
+                    .put("isOp", p.isOp)
+            )
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("serverId", activeId)
+            .put("status", st?.status?.name ?: ServerStatus.STOPPED.name)
+            .put("spawn", JSONObject().put("x", 0).put("z", 0))
+            .put("players", arr)
     }
 
     private fun isAuthenticated(headers: Map<String, String>): Boolean {
@@ -546,6 +632,12 @@ button.danger{color:var(--err)}
 .sub{color:var(--sub);font-size:12.5px}
 .login{max-width:360px;margin:90px auto}
 .toast{position:fixed;bottom:18px;right:18px;background:#262133;border:1px solid var(--acc);padding:10px 14px;border-radius:10px;font-size:13px;display:none}
+.radar-wrap{display:flex;flex-direction:column;gap:10px}
+.radar-canvas{width:100%;height:300px;background:#0e0c14;border:1px solid var(--border);border-radius:12px;display:block}
+.coord-list{display:flex;flex-wrap:wrap;gap:8px}
+.coord-pill{background:var(--card2);border:1px solid var(--border);border-radius:9px;padding:6px 10px;font-size:12px;font-family:ui-monospace,Consolas,monospace;display:flex;align-items:center;gap:7px}
+.dim-dot{width:8px;height:8px;border-radius:50%;display:inline-block}
+button.panic-on{background:#4a1c26;border-color:var(--err);color:#ffd5db;font-weight:700}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -587,9 +679,32 @@ button.danger{color:var(--err)}
         <div class="row">
           <button onclick="quick('day')">Hacer de día</button>
           <button onclick="quick('clear')">Quitar lluvia</button>
+          <button onclick="quick('clean_items')">Limpiar ítems</button>
           <button onclick="quick('lag15')">Analizar lag 15 s</button>
+          <button id="btnPanic" class="danger" onclick="togglePanic()">Modo Pánico</button>
           <button onclick="quick('restart60')">Reinicio 60 s</button>
         </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px">
+        <div style="font-weight:600">Radar 2D en vivo (X / Z)</div>
+        <div class="row">
+          <select id="radarDim" style="padding:5px 10px;font-size:12.5px">
+            <option value="all">Todas las dimensiones</option>
+            <option value="overworld">Overworld</option>
+            <option value="nether">Nether</option>
+            <option value="end">The End</option>
+          </select>
+          <button style="padding:5px 10px" onclick="radarZoom(0.65)">+</button>
+          <button style="padding:5px 10px" onclick="radarZoom(1.5)">-</button>
+          <button style="padding:5px 10px" onclick="radarReset()">Auto</button>
+        </div>
+      </div>
+      <div class="radar-wrap">
+        <canvas id="radarCanvas" class="radar-canvas"></canvas>
+        <div id="radarCoords" class="coord-list"><span class="sub">Sin jugadores conectados para mostrar en el radar.</span></div>
       </div>
     </div>
 
@@ -612,6 +727,144 @@ button.danger{color:var(--err)}
 <script>
 let selectedId = '';
 let timer = null;
+let panicActive = false;
+let radarRange = 0; // 0 = auto-fit
+let lastRadar = {players:[], spawn:{x:0,z:0}};
+const avatarCache = {};
+function getAvatar(name){
+  if (!avatarCache[name]) {
+    const img = new Image();
+    img.src = 'https://mc-heads.net/avatar/'+encodeURIComponent(name)+'/32';
+    img.onload = () => drawRadar();
+    avatarCache[name] = img;
+  }
+  return avatarCache[name];
+}
+function dimColor(dim){
+  const d = (dim||'overworld').toLowerCase();
+  if (d.includes('nether')) return '#ff8b6b';
+  if (d.includes('end')) return '#c7b7ff';
+  return '#62d98e';
+}
+function radarZoom(factor){
+  if (radarRange <= 0) radarRange = computeAutoRange();
+  radarRange = Math.max(40, Math.min(20000, Math.round(radarRange * factor)));
+  drawRadar();
+}
+function radarReset(){ radarRange = 0; drawRadar(); }
+function computeAutoRange(){
+  const pts = filteredRadarPlayers();
+  let maxDist = 120;
+  for (const p of pts) maxDist = Math.max(maxDist, Math.abs(p.x), Math.abs(p.z));
+  return Math.max(120, Math.ceil(maxDist * 1.35));
+}
+function filteredRadarPlayers(){
+  const f = document.getElementById('radarDim').value;
+  return (lastRadar.players||[]).filter(p => {
+    const d = (p.dimension||'overworld').toLowerCase();
+    if (f==='all') return true;
+    if (f==='nether') return d.includes('nether');
+    if (f==='end') return d.includes('end');
+    return !d.includes('nether') && !d.includes('end');
+  });
+}
+function drawRadar(){
+  const canvas = document.getElementById('radarCanvas');
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 600;
+  const h = canvas.clientHeight || 300;
+  if (canvas.width !== Math.round(w*dpr) || canvas.height !== Math.round(h*dpr)) {
+    canvas.width = Math.round(w*dpr);
+    canvas.height = Math.round(h*dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#0e0c14';
+  ctx.fillRect(0, 0, w, h);
+
+  const range = radarRange > 0 ? radarRange : computeAutoRange();
+  const cx = w / 2, cy = h / 2;
+  const scale = (Math.min(w, h) * 0.43) / range;
+
+  // Concentric rings & grid lines
+  ctx.strokeStyle = '#241f31';
+  ctx.lineWidth = 1;
+  for (const frac of [0.25, 0.5, 0.75, 1.0]) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, range * frac * scale, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.beginPath();
+  ctx.moveTo(0, cy); ctx.lineTo(w, cy);
+  ctx.moveTo(cx, 0); ctx.lineTo(cx, h);
+  ctx.stroke();
+
+  // Cardinal labels + scale badge
+  ctx.fillStyle = '#6f6782';
+  ctx.font = '11px ui-monospace, Consolas, monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('N (-Z)', cx, 15);
+  ctx.fillText('S (+Z)', cx, h - 7);
+  ctx.textAlign = 'left';
+  ctx.fillText('O (-X)', 8, cy - 6);
+  ctx.textAlign = 'right';
+  ctx.fillText('E (+X)', w - 8, cy - 6);
+  ctx.fillStyle = '#8b829e';
+  ctx.fillText('Radio: ±' + range + ' bloques', w - 10, 16);
+
+  // Spawn (0,0) cross
+  ctx.strokeStyle = '#c7b7ff';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(cx - 5, cy); ctx.lineTo(cx + 5, cy);
+  ctx.moveTo(cx, cy - 5); ctx.lineTo(cx, cy + 5);
+  ctx.stroke();
+  ctx.fillStyle = '#a79eb8';
+  ctx.textAlign = 'left';
+  ctx.fillText('Spawn (0, 0)', cx + 8, cy + 12);
+
+  // Players
+  const players = filteredRadarPlayers();
+  for (const p of players) {
+    const px = cx + p.x * scale;
+    const py = cy + p.z * scale;
+    const col = dimColor(p.dimension);
+    const img = getAvatar(p.name);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(px, py, 12, 0, Math.PI * 2);
+    ctx.strokeStyle = col;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.clip();
+    if (img.complete && img.naturalWidth > 0) {
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(img, px - 11, py - 11, 22, 22);
+    } else {
+      ctx.fillStyle = '#252130';
+      ctx.fillRect(px - 11, py - 11, 22, 22);
+      ctx.fillStyle = col;
+      ctx.textAlign = 'center';
+      ctx.font = 'bold 11px sans-serif';
+      ctx.fillText(p.name.charAt(0).toUpperCase(), px, py + 4);
+    }
+    ctx.restore();
+    ctx.fillStyle = '#f3effa';
+    ctx.font = 'bold 11.5px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(p.name, px, py - 16);
+  }
+
+  const rc = document.getElementById('radarCoords');
+  if (!players.length) {
+    rc.innerHTML = '<span class="sub">Sin jugadores conectados en esta dimensión.</span>';
+  } else {
+    rc.innerHTML = players.map(p =>
+      '<span class="coord-pill"><span class="dim-dot" style="background:'+dimColor(p.dimension)+'"></span><b>'+esc(p.name)+'</b> X:'+Math.round(p.x)+' Y:'+Math.round(p.y)+' Z:'+Math.round(p.z)+'</span>'
+    ).join('');
+  }
+}
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',3200);}
 async function api(path, body){
   const opts = body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {};
@@ -633,6 +886,11 @@ function showApp(){
   timer = setInterval(refresh, 2500);
 }
 function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+async function togglePanic(){
+  const act = panicActive ? 'panic_off' : 'panic_on';
+  toast(panicActive ? 'Desactivando modo pánico…' : 'Activando modo pánico y copia…');
+  await quick(act);
+}
 async function refresh(){
   const q = selectedId ? ('?serverId='+encodeURIComponent(selectedId)) : '';
   const data = await api('/api/overview'+q);
@@ -643,8 +901,14 @@ async function refresh(){
   const d = data.detail;
   const dev = data.device;
   if (!d) return;
+  panicActive = !!d.panicModeActive;
+  const pbBtn = document.getElementById('btnPanic');
+  if (pbBtn) {
+    pbBtn.textContent = panicActive ? 'Quitar Pánico (ON)' : 'Modo Pánico';
+    pbBtn.className = panicActive ? 'panic-on' : 'danger';
+  }
   const labels = {ONLINE:'En línea',STARTING:'Iniciando',STOPPING:'Deteniendo',STOPPED:'Detenido',SLEEPING:'En reposo',ERROR:'Error'};
-  document.getElementById('statusBadge').innerHTML = '<span class="dot '+esc(d.status)+'"></span>'+(labels[d.status]||d.status)+(d.thermalThrottled?' · Térmico':'');
+  document.getElementById('statusBadge').innerHTML = '<span class="dot '+esc(d.status)+'"></span>'+(labels[d.status]||d.status)+(d.thermalThrottled?' · Térmico':'')+(panicActive?' · PÁNICO':'');
   document.getElementById('addrBadge').textContent = d.address;
   document.getElementById('btnStart').style.display = (d.status==='STOPPED'||d.status==='ERROR')?'inline-block':'none';
   document.getElementById('btnStop').style.display = (d.status==='ONLINE'||d.status==='STARTING'||d.status==='SLEEPING')?'inline-block':'none';
@@ -665,7 +929,11 @@ async function refresh(){
   const nearBottom = (cb.scrollHeight - cb.scrollTop - cb.clientHeight) < 40;
   cb.innerHTML = (d.console||[]).map(c=>'<div class="cline"><span class="ctime">'+esc(c.time)+'</span><span>'+esc(c.text)+'</span></div>').join('');
   if (nearBottom) cb.scrollTop = cb.scrollHeight;
+  const rData = await api('/api/radar?serverId='+encodeURIComponent(selectedId));
+  if (rData && rData.ok) { lastRadar = rData; drawRadar(); }
 }
+document.getElementById('radarDim').onchange = () => drawRadar();
+window.addEventListener('resize', drawRadar);
 async function quick(action, target){
   const r = await api('/api/server/quick', {serverId:selectedId, action, target:target||''});
   if (r) { toast(r.message || (r.ok?'Hecho':r.error)); refresh(); }

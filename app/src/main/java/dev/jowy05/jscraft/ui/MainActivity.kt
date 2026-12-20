@@ -1,6 +1,7 @@
 package dev.jowy05.jscraft.ui
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
 import android.view.Gravity
@@ -9,6 +10,7 @@ import android.view.View
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
 import dev.jowy05.jscraft.core.ServerManager
@@ -41,9 +43,9 @@ class MainActivity : Activity(), ServerManager.Listener {
         }
 
         if (intent.getBooleanExtra("auto_start_last", false)) {
-            val lastId = app.prefs.lastActiveServerId
-            if (!lastId.isNullOrEmpty() && app.repository.loadServer(lastId) != null) {
-                openServer(lastId, autoStart = true)
+            val targetId = intent.getStringExtra("auto_start_server_id") ?: app.prefs.lastActiveServerId
+            if (!targetId.isNullOrEmpty() && app.repository.loadServer(targetId) != null) {
+                openServer(targetId, autoStart = true)
             }
         }
     }
@@ -135,19 +137,39 @@ class MainActivity : Activity(), ServerManager.Listener {
                 dot.setBackgroundResource(R.drawable.dot_starting)
                 tvStatus.text = "Error · toca para ver consola"
                 btnAction.setImageResource(R.drawable.ic_play)
-                btnAction.setOnClickListener { openServer(srv.id, autoStart = true) }
+                btnAction.setOnClickListener { startOrRotateServer(srv) }
             }
             ServerStatus.STOPPED -> {
                 dot.setBackgroundResource(R.drawable.dot_stopped)
                 tvStatus.text = "Detenido"
                 btnAction.setImageResource(R.drawable.ic_play)
-                btnAction.setOnClickListener { openServer(srv.id, autoStart = true) }
+                btnAction.setOnClickListener { startOrRotateServer(srv) }
             }
         }
 
         row.findViewById<View>(R.id.rowRoot).setOnClickListener {
             openServer(srv.id, autoStart = false)
         }
+    }
+
+    private fun startOrRotateServer(target: ServerConfig) {
+        val activeOthers = app.serverManager.activeServerIds().filter { it != target.id }
+        if (activeOthers.isEmpty()) {
+            openServer(target.id, autoStart = true)
+            return
+        }
+        val activeName = app.repository.loadServer(activeOthers.first())?.name ?: activeOthers.first()
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Rotar servidor")
+            .setMessage("«$activeName» está encendido ahora mismo. ¿Guardarlo, detenerlo e iniciar «${target.name}» automáticamente?")
+            .setNegativeButton("Cancelar", null)
+            .setNeutralButton("Abrir ambos") { _, _ -> openServer(target.id, autoStart = true) }
+            .setPositiveButton("Rotar ahora") { _, _ ->
+                Toast.makeText(this, "Guardando «$activeName» y cambiando a «${target.name}»…", Toast.LENGTH_LONG).show()
+                app.serverManager.switchToServer(target.id) {
+                    openServer(target.id, autoStart = false)
+                }
+            }.show()
     }
 
     private fun openServer(serverId: String, autoStart: Boolean) {

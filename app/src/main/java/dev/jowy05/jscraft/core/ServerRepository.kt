@@ -34,6 +34,28 @@ class ServerRepository(private val context: Context) {
         return dirs.mapNotNull { loadServer(it.name) }.sortedBy { it.name.lowercase(Locale.ROOT) }
     }
 
+    /**
+     * One-time migration for v0.3.0: enables external network access (Soulshale tunnel)
+     * by default on every existing server so friends outside LAN can join right away.
+     */
+    fun migrateEnableTunnelByDefault(prefs: AppPrefs): Int {
+        if (prefs.migratedDefaultTunnelV030) return 0
+        var updated = 0
+        for (cfg in listServers()) {
+            if (!cfg.tunnelEnabled) {
+                saveServer(
+                    cfg.copy(
+                        tunnelEnabled = true,
+                        tunnelConfirmOffline = !cfg.onlineMode
+                    )
+                )
+                updated++
+            }
+        }
+        prefs.migratedDefaultTunnelV030 = true
+        return updated
+    }
+
     fun loadServer(id: String): ServerConfig? {
         val dir = serverDir(id)
         val metaFile = File(dir, "jscraft.json")
@@ -57,7 +79,7 @@ class ServerRepository(private val context: Context) {
                 spawnProtection = j.optInt("spawnProtection", 0),
                 multiversion = j.optString("multiversion", "all"),
                 javaPort = j.optInt("javaPort", 25565),
-                tunnelEnabled = j.optBoolean("tunnelEnabled", false),
+                tunnelEnabled = j.optBoolean("tunnelEnabled", true),
                 tunnelName = j.optString("tunnelName", ""),
                 tunnelConfirmOffline = j.optBoolean("tunnelConfirmOffline", false),
                 bedrockEnabled = j.optBoolean("bedrockEnabled", false),

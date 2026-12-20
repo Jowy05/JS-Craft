@@ -37,7 +37,7 @@ data class ServerConfig(
     val spawnProtection: Int = 0,
     val multiversion: String = "all",
     val javaPort: Int = 25565,
-    val tunnelEnabled: Boolean = false,
+    val tunnelEnabled: Boolean = true,
     val tunnelName: String = "",
     val tunnelConfirmOffline: Boolean = false,
     val bedrockEnabled: Boolean = false,
@@ -173,6 +173,46 @@ data class StorageBreakdown(
     val logCount: Int = 0
 )
 
+enum class HealthStatus {
+    OK,
+    WARN,
+    ERROR
+}
+
+data class HealthCheckItem(
+    val title: String,
+    val detail: String,
+    val status: HealthStatus
+)
+
+data class PlayerPosition(
+    val name: String,
+    val x: Double,
+    val y: Double,
+    val z: Double,
+    val dimension: String = "overworld",
+    val pingMs: Int = -1,
+    val isOp: Boolean = false
+)
+
+data class CuratedPack(
+    val rank: Int,
+    val slug: String,
+    val title: String,
+    val downloadsLabel: String,
+    val sizeLabel: String,
+    val description: String,
+    val fallbackUrl: String,
+    val fileName: String,
+    val defaultSelected: Boolean = false
+)
+
+data class CuratedSeed(
+    val name: String,
+    val seed: String,
+    val description: String
+)
+
 data class ServerRuntimeState(
     val serverId: String,
     val status: ServerStatus = ServerStatus.STOPPED,
@@ -197,5 +237,6 @@ data class ServerRuntimeState(
     val lastError: String? = null,
     val uptimeMinutes: Int = 0,
     val thermalThrottled: Boolean = false,
-    val crashRestartCount: Int = 0
+    val crashRestartCount: Int = 0,
+    val panicModeActive: Boolean = false
 )

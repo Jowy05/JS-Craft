@@ -1237,10 +1237,34 @@ class ServerSettingsPanels(
 
     fun buildDatapacks(cfg: ServerConfig, state: ServerRuntimeState): View {
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        list.addView(Ui.navRow(
+            activity,
+            R.drawable.ic_globe,
+            "Catálogo Top 10 Modrinth (26.4.1)",
+            "Descarga e instala datapacks populares sin mods en cliente"
+        ) {
+            showModrinthCatalogDialog(cfg, state)
+        })
+        list.addView(Ui.divider(activity))
+
         list.addView(Ui.navRow(activity, R.drawable.ic_puzzle, "Importar datapack (.zip)", "Se copiará en world/datapacks/") {
             activity.launchDatapackPicker()
         })
         list.addView(Ui.divider(activity))
+
+        if (state.status == ServerStatus.ONLINE) {
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_terminal,
+                "Recargar datapacks en vivo (/reload)",
+                "Aplica cambios sin reiniciar el servidor"
+            ) {
+                app.serverManager.runCommand(cfg.id, "reload") { fb ->
+                    Toast.makeText(activity, fb.joinToString(" · ").ifBlank { "Datapacks recargados" }, Toast.LENGTH_LONG).show()
+                }
+            })
+            list.addView(Ui.divider(activity))
+        }
 
         if (state.status == ServerStatus.STOPPED || state.status == ServerStatus.ERROR) {
             list.addView(Ui.navRow(activity, R.drawable.ic_warning, "Iniciar en modo seguro (--safeMode)", "Arranca solo con el datapack Vanilla si alguno da error") {
@@ -1275,6 +1299,64 @@ class ServerSettingsPanels(
             }
         }
         return wrapScroll(list)
+    }
+
+    private fun showModrinthCatalogDialog(cfg: ServerConfig, state: ServerRuntimeState) {
+        val packs = dev.jowy05.jscraft.core.ModrinthCatalog.TOP_10_PACKS
+        val installed = app.repository.listDatapacks(cfg.id).map { it.name.lowercase(Locale.ROOT) }.toSet()
+        val labels = packs.map { p ->
+            val tag = if (installed.contains(p.fileName.lowercase(Locale.ROOT))) " [Instalado]" else ""
+            "#${p.rank} ${p.title}$tag (${p.downloadsLabel} · ${p.sizeLabel})"
+        }.toTypedArray()
+        val checked = BooleanArray(packs.size) { false }
+
+        AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Top 10 Modrinth (Datapacks 26.4.1)")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Instalar") { _, _ ->
+                val chosen = packs.filterIndexed { i, _ -> checked[i] }
+                if (chosen.isEmpty()) return@setPositiveButton
+                val tvStatus = TextView(activity).apply {
+                    text = "Descargando ${chosen.size} pack(s)…"
+                    setTextColor(activity.getColor(R.color.text_primary))
+                    setPadding(Ui.dp(activity, 14), 0, 0, 0)
+                }
+                val box = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    val p = Ui.dp(activity, 20); setPadding(p, p, p, p)
+                    addView(ProgressBar(activity))
+                    addView(tvStatus)
+                }
+                val dlg = AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Descargando desde Modrinth")
+                    .setView(box)
+                    .setCancelable(false)
+                    .show()
+
+                val dpDir = File(app.repository.serverDir(cfg.id), "world/datapacks").apply { mkdirs() }
+                Thread {
+                    var okCount = 0
+                    for ((idx, pack) in chosen.withIndex()) {
+                        activity.runOnUiThread {
+                            tvStatus.text = "${idx + 1}/${chosen.size}: ${pack.title} (${pack.sizeLabel})…"
+                        }
+                        val (ok, _) = dev.jowy05.jscraft.core.ModrinthCatalog.downloadPack(pack, dpDir)
+                        if (ok) okCount++
+                    }
+                    activity.runOnUiThread {
+                        dlg.dismiss()
+                        if (okCount > 0 && state.status == ServerStatus.ONLINE) {
+                            app.serverManager.runCommand(cfg.id, "reload") {}
+                            Toast.makeText(activity, "$okCount/${chosen.size} instalados y /reload enviado", Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(activity, "$okCount/${chosen.size} instalados en world/datapacks/", Toast.LENGTH_LONG).show()
+                        }
+                        activity.refreshCurrentView()
+                    }
+                }.start()
+            }.show()
     }
 
     fun buildKiosk(): View {
@@ -1349,6 +1431,18 @@ class ServerSettingsPanels(
             app.prefs.watchdogAutoRestart
         ) {
             app.prefs.watchdogAutoRestart = it
+        })
+        list.addView(Ui.divider(activity))
+
+        list.addView(Ui.switchRow(
+            activity,
+            R.drawable.ic_wifi,
+            "Reanudar al volver la luz o el Wi-Fi",
+            "Solo si el servidor ya estaba encendido antes",
+            "Desactivado",
+            app.prefs.autoResumeOnPowerOrWifi
+        ) {
+            app.prefs.autoResumeOnPowerOrWifi = it
         })
         list.addView(Ui.divider(activity))
 

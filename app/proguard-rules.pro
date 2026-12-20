@@ -1,4 +1,5 @@
 -keep class dev.jowy05.jscraft.kiosk.JsCraftDeviceAdminReceiver { *; }
 -keep class dev.jowy05.jscraft.kiosk.BootReceiver { *; }
+-keep class dev.jowy05.jscraft.kiosk.PowerAndNetworkReceiver { *; }
 -keep class dev.jowy05.jscraft.core.ServerService { *; }
 -keep class dev.jowy05.jscraft.ui.views.** { *; }
