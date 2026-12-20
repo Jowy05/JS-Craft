@@ -1,9 +1,31 @@
-# Estado de JS-Craft (`v0.1.2`)
+# Estado de JS-Craft (`v0.2.0`)
 
 - **Última actualización**: 20-12-2026
 - **Proyecto**: `js-craft`
-- **APK Release**: `apk/JS-Craft-0.1.2.apk` (`versionCode = 3`, `26,69 MB`, SHA-256 `619e71944f1530b20085c842070d746c012ae49f905b7ff4b52fc602d3015819`; copiada y verificada en `/sdcard/Download/JS-Craft-0.1.2.apk` del Redmi Note 8T `<serie>`; actualiza en caliente sin perder mundos ni caché Vanilla)
-- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, licencia Apache-2.0) compilado nativamente en Rust para `aarch64-linux-android` con asignador `mimalloc` (`release-allocator`) y alineación de páginas 16 KB.
+- **APK Release**: `apk/JS-Craft-0.2.0.apk` (`versionCode = 4`, `26,77 MB`, SHA-256 `4d21e0c035f3e95f098a3238174b5423c9adbe1ce962674072583661910f5b3a`; copiada y verificada en `/sdcard/Download/JS-Craft-0.2.0.apk` del Redmi Note 8T `<serie>`; actualiza en caliente sin perder mundos ni caché Vanilla)
+- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, licencia Apache-2.0) **intacto** (100 % compatible con futuras actualizaciones del core; todas las mejoras de `v0.2.0` son externas vía socket de control, comandos oficiales `/soulshale ...` y APIs de Android).
+
+## Novedades de `v0.2.0`
+- **Herramientas avanzadas de Soulshale con interfaz nativa** ([ServerAdminPanels.kt](../app/src/main/java/dev/jowy05/jscraft/ui/ServerAdminPanels.kt)):
+  - **Pregenerador de mundo (`soulshale pregen`)**: dimensión, radio en bloques (`500`–`10000`), forma (`circle`/`square`), cálculo de coste, confirmación 1-toque, estado, pausar/reanudar/cancelar e interruptor `pregen.idle` en reposo.
+  - **Detector de lag (`soulshale lag`)**: análisis de `15 s` / `30 s` y rankings en vivo por `Chunks`, `Entidades`, `Bloques` y `Mundos`, más `soulshale status`.
+  - **Tareas programadas (`soulshale schedule`) y reinicios con cuenta atrás**: crear/ejecutar/pausar/eliminar tareas (reinicio diario, copia periódica, anuncio o comando), preservando `[schedule]` y `[pregen]` en `soulshale.toml` al editar otros ajustes; soporte nativo al código de salida `75` (`soulshale restart`) para rearranque automático.
+- **Ping de jugadores y acciones rápidas de admin**:
+  - Lectura de ping en `ms`, versión de cliente y dimensión vía `soulshale players`, visible en **Jugadores** y en la ficha de cada jugador.
+  - Ficha de jugador ampliada con **Creativo / Survival / Espectador**, **TP a jugador o coordenadas** y **Dar objeto** (presets + personalizado).
+  - Barra horizontal de **Acciones rápidas** en **Actividad** (`Día`, `Despejar`, `Anuncio /title`, `Lag`, `Pregen`, `Panel Web`).
+- **Supervivencia 24/7 del móvil**:
+  - **Apagado limpio de emergencia por batería crítica** (`4 %` por defecto, configurable `3/4/5 %` u `Off`): avisa en rojo por el chat, guarda el mundo y detiene Soulshale limpiamente antes de que Android corte corriente.
+  - **Protección térmica automática** (`44 °C` por defecto, histéresis de `4 °C`): reduce en caliente `performance.distances.view-distance` a `4` y `simulation-distance` a `3`, pausa pregen y restaura automáticamente al enfriarse a `<= 40 °C`.
+  - **Watchdog ante crash**: relanza automáticamente tras `5 s` si Soulshale muere con error inesperado (máx. 3 reintentos en 10 min; respeta detención manual y apagado de emergencia).
+- **Panel web local en el Wi-Fi con PIN** ([LocalWebPanelServer.kt](../app/src/main/java/dev/jowy05/jscraft/core/LocalWebPanelServer.kt)):
+  - Servidor HTTP puro `java.net.ServerSocket` (~0,5 MB RAM, cero librerías externas), login por PIN en tiempo constante con anti fuerza bruta, cookie `HttpOnly; SameSite=Strict`, código QR en la app, dashboard en vivo (TPS, RAM, batería, gasto eléctrico, jugadores con cara y ping + OP/Creativo/Survival/Expulsar, acciones rápidas y consola interactiva).
+- **Gestión de mundos, icono y espacio**:
+  - **Importar mundo `.zip` de PC / Vanilla** (anti Zip-Slip, detección automática de `level.dat`, respaldo previo `world_prev_*` y detección automática Anvil vs `.vwr`).
+  - **Clonar servidor** (solo configuración o con mundo completo, asignando puerto libre).
+  - **Editor de `server-icon.png`** desde la galería (recorte cuadrado centrado + escalado limpio `64×64 PNG`).
+  - **Almacenamiento**: desglose real en MB/GB (Mundo, Copias, Logs, Caché Vanilla, Libre del móvil) + botones para limpiar logs antiguos y podar copias antiguas.
+- **Pruebas**: **11/11 tests unitarios** en `CoreLogicTest`, **5/5 pruebas HTTP reales** contra el Panel Web Local (`200`, `401`, `403`, login `200`, `overview` JSON en vivo) y **2 pasadas visuales** en Android 10 (API 29) con 0 crashes.
 
 ## Novedades de `v0.1.2`
 - **Permisos de Operador (OP / comandos) y gamerules `26.4.1` corregidos**:

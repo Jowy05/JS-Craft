@@ -2,6 +2,7 @@ package dev.jowy05.jscraft.ui
 
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.net.Uri
 import android.provider.Settings
@@ -412,12 +413,27 @@ class ServerSettingsPanels(
             ) {})
             list.addView(Ui.divider(activity))
         }
-        metricRow(R.drawable.ic_thermometer, "Temperatura", String.format(Locale.US, "%.1f °C", tel.batteryTempC))
+        metricRow(
+            R.drawable.ic_thermometer,
+            "Temperatura",
+            if (state.thermalThrottled) String.format(Locale.US, "%.1f °C (Térmico)", tel.batteryTempC)
+            else String.format(Locale.US, "%.1f °C", tel.batteryTempC)
+        )
         metricRow(
             R.drawable.ic_link,
             "Relay",
             if (state.tunnelRelayMs >= 0) "${state.tunnelRelayMs} ms" else if (state.tunnelAddress.isNotEmpty()) "Conectado" else "Inactivo"
         )
+
+        list.addView(Ui.navRow(
+            activity,
+            R.drawable.ic_cpu,
+            "Detector de lag",
+            "Analiza qué chunks o entidades consumen más MSPT"
+        ) {
+            activity.openSubPage(ServerDetailActivity.SubPage.LAG_DETECTOR)
+        })
+        list.addView(Ui.divider(activity))
 
         val power = app.serverManager.estimateServerPowerCost()
         list.addView(Ui.navRow(
@@ -898,7 +914,108 @@ class ServerSettingsPanels(
             list.addView(Ui.divider(activity))
 
             val sizeMb = app.repository.worldSizeBytes(draft.id) / (1024 * 1024)
-            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Tamaño del mundo", "$sizeMb MB en almacenamiento interno", showChevron = false) {})
+            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Almacenamiento del servidor", "$sizeMb MB en el mundo · toca para limpiar logs o copias") {
+                activity.openSubPage(ServerDetailActivity.SubPage.STORAGE)
+            })
+            list.addView(Ui.divider(activity))
+
+            // Server icon 64x64 editor (server-icon.png)
+            val iconFile = app.repository.serverIconFile(draft.id)
+            val hasIcon = iconFile.exists()
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_row_ripple)
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 12), Ui.dp(activity, 16), Ui.dp(activity, 12))
+                val thumb = ImageView(activity).apply {
+                    val bmp = if (hasIcon) BitmapFactory.decodeFile(iconFile.absolutePath) else null
+                    val sz = Ui.dp(activity, if (bmp != null) 34 else 21)
+                    layoutParams = LinearLayout.LayoutParams(sz, sz).apply { marginEnd = Ui.dp(activity, 14) }
+                    if (bmp != null) setImageBitmap(bmp) else setImageResource(R.drawable.ic_world)
+                }
+                addView(thumb)
+                addView(LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    addView(TextView(activity).apply {
+                        text = "Icono del servidor (server-icon.png)"
+                        setTextColor(activity.getColor(R.color.text_primary))
+                        textSize = 15f
+                    })
+                    addView(TextView(activity).apply {
+                        text = if (hasIcon) "Personalizado 64×64 · toca para cambiar o quitar" else "Sin icono · elige una foto de la galería"
+                        setTextColor(activity.getColor(R.color.text_secondary))
+                        textSize = 12.5f
+                    })
+                })
+                addView(ImageView(activity).apply {
+                    setImageResource(R.drawable.ic_chevron_right)
+                    layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 18), Ui.dp(activity, 18))
+                })
+                setOnClickListener {
+                    if (hasIcon) {
+                        AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                            .setTitle("Icono del servidor")
+                            .setItems(arrayOf("Elegir nueva imagen (64×64 PNG)", "Quitar icono personalizado")) { _, i ->
+                                if (i == 0) {
+                                    activity.launchServerIconPicker()
+                                } else {
+                                    app.repository.deleteServerIcon(draft.id)
+                                    Toast.makeText(activity, "Icono eliminado", Toast.LENGTH_SHORT).show()
+                                    rebuild()
+                                }
+                            }.show()
+                    } else {
+                        activity.launchServerIconPicker()
+                    }
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            // Clone server
+            list.addView(Ui.navRow(activity, R.drawable.ic_copy, "Clonar servidor", "Duplicar configuración o el mundo entero") {
+                val input = EditText(activity).apply {
+                    setText("${draft.name} copia")
+                    setTextColor(activity.getColor(R.color.text_primary))
+                    setBackgroundResource(R.drawable.bg_input)
+                    val p = Ui.dp(activity, 12); setPadding(p, p, p, p)
+                }
+                val cbWorld = CheckBox(activity).apply {
+                    text = "Incluir el mundo completo (solo si está detenido)"
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    isEnabled = state.status == ServerStatus.STOPPED || state.status == ServerStatus.ERROR
+                    isChecked = false
+                }
+                val box = LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(Ui.dp(activity, 20), Ui.dp(activity, 12), Ui.dp(activity, 20), 0)
+                    addView(input)
+                    addView(cbWorld.apply {
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            topMargin = Ui.dp(activity, 10)
+                        }
+                    })
+                }
+                AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Clonar «${draft.name}»")
+                    .setView(box)
+                    .setNegativeButton("Cancelar", null)
+                    .setPositiveButton("Clonar") { _, _ ->
+                        val newName = input.text.toString().trim()
+                        val copyWorld = cbWorld.isChecked && cbWorld.isEnabled
+                        Toast.makeText(activity, "Clonando servidor…", Toast.LENGTH_SHORT).show()
+                        Thread {
+                            val cloned = app.repository.cloneServer(draft.id, newName, copyWorld)
+                            activity.runOnUiThread {
+                                Toast.makeText(
+                                    activity,
+                                    if (cloned != null) "Clonado como «${cloned.name}» (puerto ${cloned.javaPort})" else "No se pudo clonar",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }.start()
+                    }.show()
+            })
             list.addView(Ui.divider(activity))
 
             list.addView(bottomSaveButton("Guardar") {
@@ -1044,6 +1161,28 @@ class ServerSettingsPanels(
             })
             list.addView(Ui.divider(activity))
 
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_world,
+                "Importar mundo existente (.zip)",
+                if (state.status == ServerStatus.STOPPED || state.status == ServerStatus.ERROR)
+                    "Compatible con mundos de PC / Vanilla (respalda el mundo actual)"
+                else
+                    "Detén el servidor primero para importar un mundo"
+            ) {
+                if (state.status != ServerStatus.STOPPED && state.status != ServerStatus.ERROR) {
+                    Toast.makeText(activity, "Detén el servidor antes de importar un mundo", Toast.LENGTH_SHORT).show()
+                } else {
+                    activity.launchWorldZipImport()
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Espacio y limpieza de copias", "Ver tamaño y borrar copias o logs viejos") {
+                activity.openSubPage(ServerDetailActivity.SubPage.STORAGE)
+            })
+            list.addView(Ui.divider(activity))
+
             list.addView(Ui.navRow(activity, R.drawable.ic_clock, "Copia automática cada", if (draft.backupIntervalMin > 0) "${draft.backupIntervalMin} min" else "Desactivada") {
                 editTextDialog("Intervalo en minutos (0 = desactivada)", draft.backupIntervalMin.toString(), numeric = true) { v ->
                     v.toIntOrNull()?.coerceIn(0, 10080)?.let {
@@ -1167,6 +1306,49 @@ class ServerSettingsPanels(
 
         list.addView(Ui.switchRow(activity, R.drawable.ic_warning, "Protección batería baja (< 10 %)", "Auto-guarda y avisa por el chat cada 10 min", "Desactivada", app.prefs.lowBatteryAutoSaveAlert) {
             app.prefs.lowBatteryAutoSaveAlert = it
+        })
+        list.addView(Ui.divider(activity))
+
+        val critPct = app.prefs.criticalBatteryShutdownPct
+        list.addView(Ui.navRow(
+            activity,
+            R.drawable.ic_battery,
+            "Apagado limpio batería crítica",
+            if (critPct > 0) "Guarda y detiene el server al llegar al $critPct % sin enchufar" else "Desactivado",
+            trailingText = if (critPct > 0) "$critPct %" else "Off"
+        ) {
+            val labels = arrayOf("Al 3 %", "Al 4 % (recomendado)", "Al 5 %", "Desactivado")
+            val vals = intArrayOf(3, 4, 5, 0)
+            AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Apagado de emergencia")
+                .setItems(labels) { _, i ->
+                    app.prefs.criticalBatteryShutdownPct = vals[i]
+                    activity.refreshCurrentView()
+                }.show()
+        })
+        list.addView(Ui.divider(activity))
+
+        list.addView(Ui.switchRow(
+            activity,
+            R.drawable.ic_thermometer,
+            "Protección térmica automática",
+            String.format(Locale.US, "Reduce visión a 4 chunks si pasa de %.0f °C", app.prefs.thermalThresholdC),
+            "Desactivada",
+            app.prefs.thermalProtectionEnabled
+        ) {
+            app.prefs.thermalProtectionEnabled = it
+        })
+        list.addView(Ui.divider(activity))
+
+        list.addView(Ui.switchRow(
+            activity,
+            R.drawable.ic_server_stack,
+            "Reinicio automático ante crash",
+            "Watchdog: relanza el server tras 5 s (máx. 3 en 10 min)",
+            "Desactivado",
+            app.prefs.watchdogAutoRestart
+        ) {
+            app.prefs.watchdogAutoRestart = it
         })
         list.addView(Ui.divider(activity))
 

@@ -52,4 +52,38 @@ class AppPrefs(context: Context) {
     var lowBatteryAutoSaveAlert: Boolean
         get() = sp.getBoolean("low_battery_autosave_alert", true)
         set(value) = sp.edit().putBoolean("low_battery_autosave_alert", value).apply()
+
+    var criticalBatteryShutdownPct: Int
+        get() = sp.getInt("critical_battery_shutdown_pct", 4)
+        set(value) = sp.edit().putInt("critical_battery_shutdown_pct", value).apply()
+
+    var thermalProtectionEnabled: Boolean
+        get() = sp.getBoolean("thermal_protection_enabled", true)
+        set(value) = sp.edit().putBoolean("thermal_protection_enabled", value).apply()
+
+    var thermalThresholdC: Float
+        get() = sp.getFloat("thermal_threshold_c", 44.0f)
+        set(value) = sp.edit().putFloat("thermal_threshold_c", value).apply()
+
+    var watchdogAutoRestart: Boolean
+        get() = sp.getBoolean("watchdog_auto_restart", true)
+        set(value) = sp.edit().putBoolean("watchdog_auto_restart", value).apply()
+
+    var webPanelEnabled: Boolean
+        get() = sp.getBoolean("web_panel_enabled", false)
+        set(value) = sp.edit().putBoolean("web_panel_enabled", value).apply()
+
+    var webPanelPort: Int
+        get() = sp.getInt("web_panel_port", 8080)
+        set(value) = sp.edit().putInt("web_panel_port", value).apply()
+
+    var webPanelPin: String
+        get() {
+            val saved = sp.getString("web_panel_pin", null)
+            if (!saved.isNullOrBlank()) return saved
+            val generated = String.format(java.util.Locale.US, "%06d", java.security.SecureRandom().nextInt(1_000_000))
+            sp.edit().putString("web_panel_pin", generated).apply()
+            return generated
+        }
+        set(value) = sp.edit().putString("web_panel_pin", value).apply()
 }

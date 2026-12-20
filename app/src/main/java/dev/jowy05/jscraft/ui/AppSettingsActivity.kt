@@ -146,6 +146,55 @@ class AppSettingsActivity : Activity() {
         ) { app.prefs.lowBatteryAutoSaveAlert = it })
         body.addView(Ui.divider(this))
 
+        val critPct = app.prefs.criticalBatteryShutdownPct
+        body.addView(Ui.navRow(
+            this, R.drawable.ic_battery,
+            "Apagado limpio por batería crítica",
+            if (critPct > 0) "Guarda y apaga Soulshale al llegar al $critPct % sin cable" else "Desactivado",
+            trailingText = if (critPct > 0) "$critPct %" else "Off"
+        ) {
+            val labels = arrayOf("Al 3 %", "Al 4 % (recomendado)", "Al 5 %", "Desactivado")
+            val vals = intArrayOf(3, 4, 5, 0)
+            AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Apagado de emergencia")
+                .setItems(labels) { _, i ->
+                    app.prefs.criticalBatteryShutdownPct = vals[i]
+                    render()
+                }.show()
+        })
+        body.addView(Ui.divider(this))
+
+        body.addView(Ui.switchRow(
+            this, R.drawable.ic_thermometer,
+            "Protección térmica automática",
+            "Reduce visión temporalmente si supera 44 °C",
+            "Desactivada",
+            app.prefs.thermalProtectionEnabled
+        ) { app.prefs.thermalProtectionEnabled = it })
+        body.addView(Ui.divider(this))
+
+        body.addView(Ui.switchRow(
+            this, R.drawable.ic_server_stack,
+            "Reinicio automático ante crash (Watchdog)",
+            "Relanza el servidor automáticamente si se cierra con error",
+            "Desactivado",
+            app.prefs.watchdogAutoRestart
+        ) { app.prefs.watchdogAutoRestart = it })
+        body.addView(Ui.divider(this))
+
+        body.addView(Ui.switchRow(
+            this, R.drawable.ic_wifi,
+            "Panel web local en el Wi-Fi",
+            "Activo en http://${tel.localIp}:${app.webPanel.currentPort()} · PIN ${app.prefs.webPanelPin}",
+            "Desactivado (controla el server desde el navegador del PC)",
+            app.webPanel.isRunning()
+        ) { on ->
+            app.prefs.webPanelEnabled = on
+            if (on) app.webPanel.start(app.prefs.webPanelPort) else app.webPanel.stop()
+            render()
+        })
+        body.addView(Ui.divider(this))
+
         body.addView(Ui.navRow(
             this, R.drawable.ic_server_stack,
             "Motor Soulshale (ARM64 Android)",

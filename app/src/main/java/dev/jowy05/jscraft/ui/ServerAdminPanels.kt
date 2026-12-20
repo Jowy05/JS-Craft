@@ -1,0 +1,797 @@
+package dev.jowy05.jscraft.ui
+
+import android.app.AlertDialog
+import android.graphics.Typeface
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import dev.jowy05.jscraft.JsCraftApp
+import dev.jowy05.jscraft.R
+import dev.jowy05.jscraft.core.ServerManager
+import dev.jowy05.jscraft.model.DeviceTelemetry
+import dev.jowy05.jscraft.model.ServerConfig
+import dev.jowy05.jscraft.model.ServerRuntimeState
+import dev.jowy05.jscraft.model.ServerStatus
+import dev.jowy05.jscraft.ui.views.QrCodeView
+import java.security.SecureRandom
+import java.util.Locale
+
+class ServerAdminPanels(
+    private val activity: ServerDetailActivity
+) {
+    private val app get() = JsCraftApp.instance
+
+    private var pregenWorld = "minecraft:overworld"
+    private var pregenRadiusBlocks = 1000
+    private var pregenShape = "circle"
+    private var pregenOutput = ""
+    private var pregenAwaitingConfirm = false
+
+    private var lagRankingTab = "chunks"
+    private var lagOutput = ""
+
+    private var scheduleOutput = ""
+
+    private fun wrapScroll(content: LinearLayout): View {
+        return ScrollView(activity).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            overScrollMode = View.OVER_SCROLL_NEVER
+            addView(content)
+        }
+    }
+
+    private fun actionBtn(label: String, primary: Boolean = false, onClick: () -> Unit): TextView {
+        return TextView(activity).apply {
+            text = label
+            setTextColor(activity.getColor(if (primary) R.color.text_on_accent else R.color.text_primary))
+            textSize = 14f
+            if (primary) setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setBackgroundResource(if (primary) R.drawable.bg_btn_primary else R.drawable.bg_btn_secondary)
+            val pv = Ui.dp(activity, 11)
+            setPadding(Ui.dp(activity, 12), pv, Ui.dp(activity, 12), pv)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun consoleBox(text: String, placeholder: String): TextView {
+        return TextView(activity).apply {
+            this.text = text.ifBlank { placeholder }
+            setTextColor(activity.getColor(if (text.isBlank()) R.color.text_tertiary else R.color.text_primary))
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setBackgroundResource(R.drawable.bg_input)
+            val pad = Ui.dp(activity, 12)
+            setPadding(pad, pad, pad, pad)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                val m = Ui.dp(activity, 16)
+                setMargins(m, Ui.dp(activity, 10), m, Ui.dp(activity, 10))
+            }
+        }
+    }
+
+    private fun editDialog(title: String, initial: String, numeric: Boolean = false, onOk: (String) -> Unit) {
+        val input = EditText(activity).apply {
+            setText(initial)
+            setSelection(initial.length)
+            if (numeric) inputType = InputType.TYPE_CLASS_NUMBER
+            setTextColor(activity.getColor(R.color.text_primary))
+            setBackgroundResource(R.drawable.bg_input)
+            val p = Ui.dp(activity, 12)
+            setPadding(p, p, p, p)
+        }
+        val box = LinearLayout(activity).apply {
+            setPadding(Ui.dp(activity, 20), Ui.dp(activity, 12), Ui.dp(activity, 20), 0)
+            addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle(title)
+            .setView(box)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Aceptar") { _, _ -> onOk(input.text.toString().trim()) }
+            .show()
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. PREGENERADOR DE MUNDO (soulshale pregen)
+    // -------------------------------------------------------------------------
+    fun buildPregen(cfg: ServerConfig, state: ServerRuntimeState): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val online = state.status == ServerStatus.ONLINE
+
+        fun rebuild() {
+            list.removeAllViews()
+            if (!online) {
+                list.addView(TextView(activity).apply {
+                    text = "Inicia el servidor para pregenerar chunks y eliminar tirones al explorar."
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    textSize = 14f
+                    setPadding(Ui.dp(activity, 16), Ui.dp(activity, 18), Ui.dp(activity, 16), Ui.dp(activity, 10))
+                })
+            }
+
+            val dimLabels = mapOf(
+                "minecraft:overworld" to "Overworld",
+                "minecraft:the_nether" to "Nether",
+                "minecraft:the_end" to "The End"
+            )
+            list.addView(Ui.navRow(activity, R.drawable.ic_world, "Dimensión", dimLabels[pregenWorld] ?: pregenWorld) {
+                val keys = arrayOf("minecraft:overworld", "minecraft:the_nether", "minecraft:the_end")
+                val labels = arrayOf("Overworld", "Nether", "The End")
+                AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Dimensión a pregenerar")
+                    .setItems(labels) { _, i -> pregenWorld = keys[i]; pregenAwaitingConfirm = false; rebuild() }
+                    .show()
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(activity, R.drawable.ic_globe, "Radio desde el spawn", "$pregenRadiusBlocks bloques") {
+                val opts = arrayOf("500 bloques (rápido)", "1000 bloques (recomendado)", "1500 bloques", "2000 bloques", "Personalizado…")
+                val vals = intArrayOf(500, 1000, 1500, 2000, -1)
+                AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Radio de pregeneración")
+                    .setItems(opts) { _, i ->
+                        if (vals[i] > 0) {
+                            pregenRadiusBlocks = vals[i]; pregenAwaitingConfirm = false; rebuild()
+                        } else {
+                            editDialog("Radio en bloques (100 a 10000)", pregenRadiusBlocks.toString(), numeric = true) { v ->
+                                v.toIntOrNull()?.coerceIn(100, 10000)?.let { pregenRadiusBlocks = it; pregenAwaitingConfirm = false; rebuild() }
+                            }
+                        }
+                    }.show()
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(activity, R.drawable.ic_sliders, "Forma", if (pregenShape == "circle") "Círculo (menos espacio)" else "Cuadrado") {
+                pregenShape = if (pregenShape == "circle") "square" else "circle"
+                pregenAwaitingConfirm = false
+                rebuild()
+            })
+            list.addView(Ui.divider(activity))
+
+            // Primary start / confirm buttons
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                val m = Ui.dp(activity, 16)
+                setPadding(m, Ui.dp(activity, 14), m, Ui.dp(activity, 6))
+                addView(actionBtn(if (pregenAwaitingConfirm) "Recalcular" else "Calcular pregeneración", primary = !pregenAwaitingConfirm) {
+                    if (!online) {
+                        Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+                        return@actionBtn
+                    }
+                    val cmd = "soulshale pregen start $pregenWorld spawn radius $pregenRadiusBlocks blocks shape $pregenShape"
+                    app.serverManager.runCommand(cfg.id, cmd) { fb ->
+                        pregenOutput = fb.joinToString("\n").ifBlank { "Solicitud enviada." }
+                        pregenAwaitingConfirm = true
+                        rebuild()
+                    }
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                if (pregenAwaitingConfirm) {
+                    addView(actionBtn("Confirmar e iniciar", primary = true) {
+                        app.serverManager.runCommand(cfg.id, "soulshale pregen confirm") { fb ->
+                            pregenOutput = fb.joinToString("\n").ifBlank { "Pregeneración iniciada." }
+                            pregenAwaitingConfirm = false
+                            rebuild()
+                        }
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            marginStart = Ui.dp(activity, 10)
+                        }
+                    })
+                }
+            })
+
+            // Control row: Estado | Pausar | Reanudar | Cancelar
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                val m = Ui.dp(activity, 16)
+                setPadding(m, Ui.dp(activity, 6), m, Ui.dp(activity, 6))
+                val actions = listOf(
+                    "Estado" to "soulshale pregen status",
+                    "Pausar" to "soulshale pregen pause",
+                    "Seguir" to "soulshale pregen continue",
+                    "Cancelar" to "soulshale pregen cancel"
+                )
+                for ((idx, pair) in actions.withIndex()) {
+                    addView(actionBtn(pair.first) {
+                        if (!online) {
+                            Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+                            return@actionBtn
+                        }
+                        app.serverManager.runCommand(cfg.id, pair.second) { fb ->
+                            pregenOutput = fb.joinToString("\n").ifBlank { "Hecho." }
+                            pregenAwaitingConfirm = false
+                            rebuild()
+                        }
+                    }.apply {
+                        textSize = 12.5f
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (idx > 0) marginStart = Ui.dp(activity, 6)
+                        }
+                    })
+                }
+            })
+
+            list.addView(consoleBox(pregenOutput, "Pulsa «Calcular pregeneración» para ver cuántos chunks y espacio ocupará, o «Estado» para ver el progreso actual."))
+
+            list.addView(Ui.divider(activity))
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_clock,
+                "Pregeneración automática en reposo",
+                "Genera el Overworld solo cuando no hay nadie conectado (radio $pregenRadiusBlocks)",
+                trailingText = "Activar / Off"
+            ) {
+                if (!online) {
+                    Toast.makeText(activity, "Inicia el servidor para configurar pregen.idle", Toast.LENGTH_SHORT).show()
+                    return@navRow
+                }
+                val items = arrayOf("Activar en reposo (radio $pregenRadiusBlocks bloques)", "Desactivar en reposo")
+                AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Pregeneración sin jugadores")
+                    .setItems(items) { _, which ->
+                        if (which == 0) {
+                            app.serverManager.runCommand(cfg.id, "soulshale config set pregen.idle-radius $pregenRadiusBlocks") {}
+                            app.serverManager.runCommand(cfg.id, "soulshale config set pregen.idle true") { fb ->
+                                pregenOutput = fb.joinToString("\n")
+                                Toast.makeText(activity, "Pregeneración en reposo activada", Toast.LENGTH_SHORT).show()
+                                rebuild()
+                            }
+                        } else {
+                            app.serverManager.runCommand(cfg.id, "soulshale config set pregen.idle false") { fb ->
+                                pregenOutput = fb.joinToString("\n")
+                                Toast.makeText(activity, "Pregeneración en reposo desactivada", Toast.LENGTH_SHORT).show()
+                                rebuild()
+                            }
+                        }
+                    }.show()
+            })
+
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 12), Ui.dp(activity, 16), Ui.dp(activity, 18))
+                addView(ImageView(activity).apply {
+                    setImageResource(R.drawable.ic_warning)
+                    layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 18), Ui.dp(activity, 18)).apply {
+                        marginEnd = Ui.dp(activity, 10)
+                    }
+                })
+                addView(TextView(activity).apply {
+                    text = "Recomendado hacerlo con el móvil enchufado. Soulshale frena automáticamente la pregeneración si entra algún jugador."
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    textSize = 12.5f
+                })
+            })
+        }
+
+        rebuild()
+        return wrapScroll(list)
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. DETECTOR DE LAG VISUAL (soulshale lag)
+    // -------------------------------------------------------------------------
+    fun buildLagDetector(cfg: ServerConfig, state: ServerRuntimeState): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val online = state.status == ServerStatus.ONLINE
+
+        fun queryRanking(kind: String) {
+            lagRankingTab = kind
+            if (!online) {
+                Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+                return
+            }
+            app.serverManager.runCommand(cfg.id, "soulshale lag $kind") { fb ->
+                lagOutput = fb.joinToString("\n").ifBlank { "Aún no hay informe. Pulsa «Analizar 15 s» o «30 s» primero." }
+                activity.refreshCurrentView()
+            }
+        }
+
+        fun rebuild() {
+            list.removeAllViews()
+            list.addView(TextView(activity).apply {
+                text = if (online) {
+                    "Analiza qué chunks, entidades o granjas consumen más tiempo de tick (MSPT)."
+                } else {
+                    "Inicia el servidor para analizar el origen del lag."
+                }
+                setTextColor(activity.getColor(R.color.text_secondary))
+                textSize = 13.5f
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 8))
+            })
+
+            // Start analysis buttons
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                val m = Ui.dp(activity, 16)
+                setPadding(m, Ui.dp(activity, 6), m, Ui.dp(activity, 8))
+                val buttons = listOf(
+                    Triple("Analizar 15 s", "soulshale lag 15", true),
+                    Triple("Analizar 30 s", "soulshale lag 30", false),
+                    Triple("Detener", "soulshale lag stop", false)
+                )
+                for ((idx, b) in buttons.withIndex()) {
+                    addView(actionBtn(b.first, primary = b.third) {
+                        if (!online) {
+                            Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+                            return@actionBtn
+                        }
+                        app.serverManager.runCommand(cfg.id, b.second) { fb ->
+                            lagOutput = fb.joinToString("\n").ifBlank { "Análisis en curso… espera unos segundos y pulsa una pestaña." }
+                            rebuild()
+                        }
+                    }.apply {
+                        textSize = 13f
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (idx > 0) marginStart = Ui.dp(activity, 8)
+                        }
+                    })
+                }
+            })
+
+            // Ranking tabs: Chunks | Entidades | Bloques | Mundos
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                val m = Ui.dp(activity, 16)
+                setPadding(m, Ui.dp(activity, 6), m, Ui.dp(activity, 4))
+                val tabs = listOf("chunks" to "Chunks", "entities" to "Entidades", "blocks" to "Bloques", "worlds" to "Mundos")
+                for ((idx, t) in tabs.withIndex()) {
+                    val active = lagRankingTab == t.first
+                    addView(actionBtn(t.second, primary = active) { queryRanking(t.first) }.apply {
+                        textSize = 12f
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (idx > 0) marginStart = Ui.dp(activity, 6)
+                        }
+                    })
+                }
+            })
+
+            list.addView(consoleBox(lagOutput, "1. Pulsa «Analizar 15 s» mientras jugáis.\n2. Cuando pasen los 15 s, toca «Chunks», «Entidades» o «Bloques» para ver el ranking de consumo."))
+
+            list.addView(Ui.divider(activity))
+            list.addView(Ui.navRow(activity, R.drawable.ic_cpu, "Resumen instantáneo (status + memoria)", "Muestra TPS, MSPT, memoria y mundos") {
+                if (!online) {
+                    Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+                    return@navRow
+                }
+                app.serverManager.runCommand(cfg.id, "soulshale status") { fb ->
+                    lagOutput = fb.joinToString("\n")
+                    rebuild()
+                }
+            })
+        }
+
+        rebuild()
+        return wrapScroll(list)
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. TAREAS PROGRAMADAS Y REINICIOS (soulshale schedule / restart)
+    // -------------------------------------------------------------------------
+    fun buildSchedules(cfg: ServerConfig, state: ServerRuntimeState): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val online = state.status == ServerStatus.ONLINE
+
+        fun refreshList() {
+            if (!online) return
+            app.serverManager.runCommand(cfg.id, "soulshale schedule list") { fb ->
+                scheduleOutput = fb.joinToString("\n").ifBlank { "No hay tareas programadas." }
+                activity.refreshCurrentView()
+            }
+        }
+
+        fun promptNewSchedule(kind: String) {
+            if (!online) {
+                Toast.makeText(activity, "Inicia el servidor para gestionar tareas", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val etName = EditText(activity).apply {
+                hint = "Nombre corto (ej. reinicio_noche)"
+                setText(when (kind) {
+                    "restart" -> "reinicio_diario"
+                    "backup" -> "copia_auto"
+                    "announce" -> "aviso"
+                    else -> "tarea"
+                })
+                setTextColor(activity.getColor(R.color.text_primary))
+                setBackgroundResource(R.drawable.bg_input)
+                val p = Ui.dp(activity, 10); setPadding(p, p, p, p)
+            }
+            val etWhen = EditText(activity).apply {
+                hint = "Cuándo (ej. daily 04:00, every 6h)"
+                setText(when (kind) {
+                    "restart" -> "daily 04:00"
+                    "backup" -> "every 6h"
+                    else -> "every 1h"
+                })
+                setTextColor(activity.getColor(R.color.text_primary))
+                setBackgroundResource(R.drawable.bg_input)
+                val p = Ui.dp(activity, 10); setPadding(p, p, p, p)
+            }
+            val etText = EditText(activity).apply {
+                hint = if (kind == "announce") "Mensaje en el chat" else "Comando (sin /)"
+                setTextColor(activity.getColor(R.color.text_primary))
+                setBackgroundResource(R.drawable.bg_input)
+                val p = Ui.dp(activity, 10); setPadding(p, p, p, p)
+            }
+            val box = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                val p = Ui.dp(activity, 18)
+                setPadding(p, Ui.dp(activity, 10), p, 0)
+                addView(etName)
+                addView(etWhen.apply {
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = Ui.dp(activity, 10)
+                    }
+                })
+                if (kind == "announce" || kind == "command") {
+                    addView(etText.apply {
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            topMargin = Ui.dp(activity, 10)
+                        }
+                    })
+                }
+                addView(TextView(activity).apply {
+                    text = "Ejemplos: daily 04:00 · weekends 12:00 · every 30m · every 6h"
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    textSize = 11.5f
+                    setPadding(0, Ui.dp(activity, 8), 0, 0)
+                })
+            }
+            AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Nueva tarea ($kind)")
+                .setView(box)
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Añadir") { _, _ ->
+                    val name = etName.text.toString().trim().replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                    val whenStr = etWhen.text.toString().trim()
+                    val text = etText.text.toString().trim()
+                    if (name.isEmpty() || whenStr.isEmpty()) return@setPositiveButton
+                    val cmd = when (kind) {
+                        "restart", "backup" -> "soulshale schedule add $name $kind $whenStr"
+                        else -> {
+                            if (text.isEmpty()) return@setPositiveButton
+                            "soulshale schedule add $name $kind \"$whenStr\" $text"
+                        }
+                    }
+                    app.serverManager.runCommand(cfg.id, cmd) { fb ->
+                        val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
+                        Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                        refreshList()
+                    }
+                }.show()
+        }
+
+        fun promptTaskAction(action: String, title: String) {
+            if (!online) {
+                Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+                return
+            }
+            editDialog(title, "") { taskName ->
+                if (taskName.isEmpty()) return@editDialog
+                val cmd = "soulshale schedule $action $taskName"
+                app.serverManager.runCommand(cfg.id, cmd) { fb ->
+                    Toast.makeText(activity, fb.joinToString(" · ").ifBlank { "Hecho" }, Toast.LENGTH_LONG).show()
+                    refreshList()
+                }
+            }
+        }
+
+        // Restart countdown section
+        list.addView(Ui.navRow(
+            activity,
+            R.drawable.ic_clock,
+            "Reiniciar servidor con aviso (60 s)",
+            "Avisa por el chat, guarda el mundo y rearranca solo"
+        ) {
+            if (!online) {
+                Toast.makeText(activity, "El servidor está detenido", Toast.LENGTH_SHORT).show()
+                return@navRow
+            }
+            app.serverManager.runCommand(cfg.id, "soulshale restart 60 Reinicio programado por el administrador") { fb ->
+                Toast.makeText(activity, fb.joinToString(" · ").ifBlank { "Cuenta atrás iniciada (60 s)" }, Toast.LENGTH_LONG).show()
+            }
+        })
+        list.addView(Ui.divider(activity))
+        list.addView(Ui.navRow(activity, R.drawable.ic_close, "Cancelar reinicio en curso") {
+            if (!online) return@navRow
+            app.serverManager.runCommand(cfg.id, "soulshale restart cancel") { fb ->
+                Toast.makeText(activity, fb.joinToString(" · ").ifBlank { "Reinicio cancelado" }, Toast.LENGTH_SHORT).show()
+            }
+        })
+        list.addView(Ui.divider(activity))
+
+        // Add presets
+        list.addView(Ui.navRow(activity, R.drawable.ic_clock, "+ Programar reinicio automático", "Ej. todos los días a las 04:00") {
+            promptNewSchedule("restart")
+        })
+        list.addView(Ui.divider(activity))
+        list.addView(Ui.navRow(activity, R.drawable.ic_database, "+ Programar copia de seguridad", "Ej. cada 6 horas") {
+            promptNewSchedule("backup")
+        })
+        list.addView(Ui.divider(activity))
+        list.addView(Ui.navRow(activity, R.drawable.ic_terminal, "+ Programar anuncio o comando", "Anuncio en chat o comando recurrente") {
+            val opts = arrayOf("Anuncio en el chat", "Comando del servidor")
+            AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Tipo de tarea")
+                .setItems(opts) { _, i -> promptNewSchedule(if (i == 0) "announce" else "command") }
+                .show()
+        })
+        list.addView(Ui.divider(activity))
+
+        // Manage buttons
+        list.addView(LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            val m = Ui.dp(activity, 16)
+            setPadding(m, Ui.dp(activity, 10), m, Ui.dp(activity, 4))
+            addView(actionBtn("Actualizar", primary = true) { refreshList() }.apply {
+                textSize = 12.5f
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            addView(actionBtn("Ejecutar") { promptTaskAction("run", "Nombre de la tarea a ejecutar ya") }.apply {
+                textSize = 12.5f
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = Ui.dp(activity, 6) }
+            })
+            addView(actionBtn("Pausar") { promptTaskAction("pause", "Nombre de la tarea a pausar") }.apply {
+                textSize = 12.5f
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = Ui.dp(activity, 6) }
+            })
+            addView(actionBtn("Eliminar") { promptTaskAction("remove", "Nombre de la tarea a eliminar") }.apply {
+                textSize = 12.5f
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = Ui.dp(activity, 6) }
+            })
+        })
+
+        list.addView(consoleBox(
+            scheduleOutput,
+            if (online) "Pulsa «Actualizar lista» para ver las tareas programadas en Soulshale." else "Inicia el servidor para consultar o añadir tareas programadas."
+        ))
+        return wrapScroll(list)
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. PANEL WEB LOCAL EN EL WI-FI (con PIN)
+    // -------------------------------------------------------------------------
+    fun buildWebPanel(tel: DeviceTelemetry): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        fun rebuild() {
+            list.removeAllViews()
+            val active = app.webPanel.isRunning()
+            val port = app.webPanel.currentPort()
+            val url = "http://${tel.localIp}:$port"
+            val pin = app.prefs.webPanelPin
+
+            list.addView(Ui.switchRow(
+                activity,
+                R.drawable.ic_wifi,
+                "Panel web local",
+                "Escuchando en $url",
+                "Desactivado",
+                active
+            ) { on ->
+                app.prefs.webPanelEnabled = on
+                if (on) {
+                    val ok = app.webPanel.start(app.prefs.webPanelPort)
+                    Toast.makeText(
+                        activity,
+                        if (ok) "Panel web activo en http://${tel.localIp}:${app.webPanel.currentPort()}"
+                        else "Error: ${app.webPanel.lastError}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    app.webPanel.stop()
+                    Toast.makeText(activity, "Panel web detenido", Toast.LENGTH_SHORT).show()
+                }
+                rebuild()
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_link,
+                "Dirección en tu Wi-Fi",
+                if (active) url else "$url (inactivo)",
+                trailingText = "Copiar",
+                showChevron = false,
+                monoSubtitle = true
+            ) {
+                Ui.copyToClipboard(activity, "Panel web local", url)
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_lock,
+                "PIN de acceso",
+                "Necesario para entrar desde el navegador del PC",
+                trailingText = pin,
+                showChevron = true
+            ) {
+                val opts = arrayOf("Copiar PIN ($pin)", "Cambiar PIN manualmente", "Generar PIN aleatorio nuevo")
+                AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("PIN del panel web")
+                    .setItems(opts) { _, i ->
+                        when (i) {
+                            0 -> Ui.copyToClipboard(activity, "PIN JS-Craft", pin)
+                            1 -> editDialog("Nuevo PIN (4 a 10 dígitos)", pin, numeric = true) { v ->
+                                if (v.length in 4..10) {
+                                    app.prefs.webPanelPin = v
+                                    app.webPanel.clearSessions()
+                                    Toast.makeText(activity, "PIN actualizado (sesiones cerradas)", Toast.LENGTH_SHORT).show()
+                                    rebuild()
+                                } else {
+                                    Toast.makeText(activity, "Usa entre 4 y 10 dígitos", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            2 -> {
+                                val nextPin = String.format(Locale.US, "%06d", SecureRandom().nextInt(1_000_000))
+                                app.prefs.webPanelPin = nextPin
+                                app.webPanel.clearSessions()
+                                Toast.makeText(activity, "Nuevo PIN: $nextPin", Toast.LENGTH_SHORT).show()
+                                rebuild()
+                            }
+                        }
+                    }.show()
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_database,
+                "Puerto HTTP local",
+                "Solo accesible desde dispositivos en tu mismo Wi-Fi",
+                trailingText = app.prefs.webPanelPort.toString()
+            ) {
+                editDialog("Puerto del panel web (1024 a 65535)", app.prefs.webPanelPort.toString(), numeric = true) { v ->
+                    v.toIntOrNull()?.coerceIn(1024, 65535)?.let { newPort ->
+                        app.prefs.webPanelPort = newPort
+                        if (app.webPanel.isRunning()) app.webPanel.start(newPort)
+                        rebuild()
+                    }
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            if (active) {
+                list.addView(LinearLayout(activity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    setPadding(Ui.dp(activity, 16), Ui.dp(activity, 18), Ui.dp(activity, 16), Ui.dp(activity, 16))
+                    addView(QrCodeView(activity).apply {
+                        val sz = Ui.dp(activity, 180)
+                        layoutParams = LinearLayout.LayoutParams(sz, sz)
+                        setContent(url)
+                    })
+                    addView(TextView(activity).apply {
+                        text = "Abre $url en el navegador de tu PC (o escanea el QR) e introduce el PIN $pin."
+                        setTextColor(activity.getColor(R.color.text_secondary))
+                        textSize = 12.5f
+                        gravity = Gravity.CENTER
+                        setPadding(Ui.dp(activity, 12), Ui.dp(activity, 12), Ui.dp(activity, 12), 0)
+                    })
+                })
+            }
+        }
+
+        rebuild()
+        return wrapScroll(list)
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. ALMACENAMIENTO Y LIMPIEZA (logs, backups, mundo, caché)
+    // -------------------------------------------------------------------------
+    fun buildStorage(cfg: ServerConfig, state: ServerRuntimeState): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        fun fmtSize(bytes: Long): String {
+            return when {
+                bytes >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+                bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+                bytes >= 1024L -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+                else -> "$bytes B"
+            }
+        }
+
+        fun rebuild() {
+            list.removeAllViews()
+            val s = app.repository.storageBreakdown(cfg.id)
+            val totalServer = s.worldBytes + s.backupsBytes + s.logsBytes
+
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bg_btn_secondary)
+                val pad = Ui.dp(activity, 16)
+                setPadding(pad, pad, pad, pad)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    val m = Ui.dp(activity, 16)
+                    setMargins(m, m, m, Ui.dp(activity, 12))
+                }
+                addView(TextView(activity).apply {
+                    text = "Espacio usado por «${cfg.name}»"
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    textSize = 13f
+                })
+                addView(TextView(activity).apply {
+                    text = fmtSize(totalServer)
+                    setTextColor(activity.getColor(R.color.text_primary))
+                    textSize = 28f
+                    setTypeface(null, Typeface.BOLD)
+                    setPadding(0, Ui.dp(activity, 4), 0, Ui.dp(activity, 2))
+                })
+                addView(TextView(activity).apply {
+                    text = "Espacio libre en el teléfono: ${fmtSize(s.deviceFreeBytes)}"
+                    setTextColor(activity.getColor(R.color.status_online))
+                    textSize = 12.5f
+                    typeface = Typeface.MONOSPACE
+                })
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(activity, R.drawable.ic_world, "Mundo (world/)", "Chunks, entidades y datos de jugadores", trailingText = fmtSize(s.worldBytes), showChevron = false) {})
+            list.addView(Ui.divider(activity))
+            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Copias de seguridad", "${s.backupCount} copias guardadas", trailingText = fmtSize(s.backupsBytes), showChevron = false) {})
+            list.addView(Ui.divider(activity))
+            list.addView(Ui.navRow(activity, R.drawable.ic_terminal, "Registros (logs/)", "${s.logCount} archivos de log", trailingText = fmtSize(s.logsBytes), showChevron = false) {})
+            list.addView(Ui.divider(activity))
+            list.addView(Ui.navRow(activity, R.drawable.ic_server_stack, "Caché Vanilla compartida", "Se comparte entre todos tus servidores", trailingText = fmtSize(s.sharedCacheBytes), showChevron = false) {})
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_terminal,
+                "Limpiar logs antiguos",
+                "Elimina logs comprimidos antiguos y mantiene latest.log"
+            ) {
+                val freed = app.repository.cleanOldLogs(cfg.id)
+                Toast.makeText(activity, if (freed > 0) "Liberados ${fmtSize(freed)} de logs" else "No hay logs antiguos que limpiar", Toast.LENGTH_SHORT).show()
+                rebuild()
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_database,
+                "Limpiar copias antiguas",
+                "Conserva solo las últimas copias más recientes"
+            ) {
+                if (state.status == ServerStatus.ONLINE) {
+                    Toast.makeText(activity, "Detén el servidor para limpiar copias con seguridad", Toast.LENGTH_SHORT).show()
+                    return@navRow
+                }
+                val opts = arrayOf("Mantener las últimas 3 copias", "Mantener las últimas 5 copias", "Mantener solo la última copia")
+                val keeps = intArrayOf(3, 5, 1)
+                AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Limpiar copias antiguas")
+                    .setItems(opts) { _, i ->
+                        val (count, freed) = app.repository.pruneOldBackups(cfg.id, keeps[i])
+                        Toast.makeText(
+                            activity,
+                            if (count > 0) "Eliminadas $count copias (${fmtSize(freed)} liberados)" else "No sobran copias que eliminar",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        rebuild()
+                    }.show()
+            })
+            list.addView(Ui.divider(activity))
+        }
+
+        rebuild()
+        return wrapScroll(list)
+    }
+}

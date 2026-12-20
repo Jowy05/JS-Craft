@@ -19,6 +19,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -49,6 +50,11 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         TUNNEL_QR("Verificar túnel"),
         PERFORMANCE("Rendimiento"),
         POWER_COST("Gasto eléctrico"),
+        LAG_DETECTOR("Detector de lag"),
+        PREGEN("Pregenerar mundo"),
+        SCHEDULES("Tareas programadas"),
+        WEB_PANEL("Panel web local"),
+        STORAGE("Almacenamiento"),
         RESOURCES("Recursos"),
         MEMORY("Memoria y reposo"),
         RULES("Reglas"),
@@ -61,6 +67,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     private lateinit var serverId: String
     private lateinit var config: ServerConfig
     private lateinit var panels: ServerSettingsPanels
+    private lateinit var adminPanels: ServerAdminPanels
 
     private var currentTab = 0 // 0=Actividad, 1=Jugadores, 2=Ajustes
     private var showLiveConsole = false // false=Resumen timeline, true=En directo console
@@ -116,6 +123,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         serverId = intent.getStringExtra(EXTRA_SERVER_ID) ?: run { finish(); return }
         config = app.repository.loadServer(serverId) ?: run { finish(); return }
         panels = ServerSettingsPanels(this)
+        adminPanels = ServerAdminPanels(this)
         lastTelemetry = app.serverManager.readDeviceTelemetry()
 
         bindViews()
@@ -451,6 +459,11 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             SubPage.TUNNEL_QR -> panels.buildTunnelQr(state)
             SubPage.PERFORMANCE -> panels.buildPerformance(config, state, lastTelemetry)
             SubPage.POWER_COST -> panels.buildPowerCost(config, state, lastTelemetry)
+            SubPage.LAG_DETECTOR -> adminPanels.buildLagDetector(config, state)
+            SubPage.PREGEN -> adminPanels.buildPregen(config, state)
+            SubPage.SCHEDULES -> adminPanels.buildSchedules(config, state)
+            SubPage.WEB_PANEL -> adminPanels.buildWebPanel(lastTelemetry)
+            SubPage.STORAGE -> adminPanels.buildStorage(config, state)
             SubPage.RESOURCES -> panels.buildResources(config)
             SubPage.MEMORY -> panels.buildMemory(config)
             SubPage.RULES -> panels.buildRules(config, state)
@@ -570,7 +583,31 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                 setOnClickListener { openSubPage(SubPage.PERFORMANCE) }
             })
 
-            // Connection summary pill when online
+            // Thermal throttling alert pill when active
+            if (state.thermalThrottled) {
+                feed.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(R.drawable.bg_btn_secondary)
+                    setPadding(Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 9), Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 9))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = Ui.dp(this@ServerDetailActivity, 10)
+                    }
+                    addView(ImageView(this@ServerDetailActivity).apply {
+                        setImageResource(R.drawable.ic_thermometer)
+                        layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 18), Ui.dp(this@ServerDetailActivity, 18)).apply {
+                            marginEnd = Ui.dp(this@ServerDetailActivity, 10)
+                        }
+                    })
+                    addView(TextView(this@ServerDetailActivity).apply {
+                        text = String.format(Locale.US, "Protección térmica activa (%.1f °C) · visión a 4 chunks", lastTelemetry.batteryTempC)
+                        setTextColor(getColor(R.color.status_starting))
+                        textSize = 12.5f
+                    })
+                })
+            }
+
+            // Connection summary pill & quick admin actions when online
             if (state.status == ServerStatus.ONLINE) {
                 val addr = state.tunnelAddress.ifEmpty { "${lastTelemetry.localIp}:${config.javaPort}" }
                 feed.addView(LinearLayout(this).apply {
@@ -600,6 +637,44 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                     })
                     setOnClickListener { Ui.copyToClipboard(this@ServerDetailActivity, "Dirección", addr) }
                 })
+
+                // Quick admin bar
+                val quickBar = HorizontalScrollView(this).apply {
+                    isHorizontalScrollBarEnabled = false
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = Ui.dp(this@ServerDetailActivity, 10)
+                    }
+                }
+                val quickRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                fun quickChip(label: String, onClick: () -> Unit) {
+                    quickRow.addView(TextView(this@ServerDetailActivity).apply {
+                        text = label
+                        setTextColor(getColor(R.color.text_primary))
+                        textSize = 12.5f
+                        setBackgroundResource(R.drawable.bg_btn_secondary)
+                        setPadding(Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 7), Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 7))
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            marginEnd = Ui.dp(this@ServerDetailActivity, 8)
+                        }
+                        setOnClickListener { onClick() }
+                    })
+                }
+                quickChip("Día") {
+                    app.serverManager.runCommand(serverId, "time set day") {
+                        Toast.makeText(this, "Hora ajustada a día", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                quickChip("Despejar") {
+                    app.serverManager.runCommand(serverId, "weather clear") {
+                        Toast.makeText(this, "Clima despejado", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                quickChip("Anuncio") { promptBroadcastTitle() }
+                quickChip("Lag") { openSubPage(SubPage.LAG_DETECTOR) }
+                quickChip("Pregen") { openSubPage(SubPage.PREGEN) }
+                quickChip(if (app.webPanel.isRunning()) "Web ON" else "Panel Web") { openSubPage(SubPage.WEB_PANEL) }
+                quickBar.addView(quickRow)
+                feed.addView(quickBar)
             }
 
             if (state.activityEvents.isEmpty()) {
@@ -703,12 +778,13 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                             setTextColor(getColor(R.color.text_primary))
                             textSize = 15.5f
                         })
+                        val pingPart = if (p.pingMs >= 0) "${p.pingMs} ms · " else ""
                         val sub = when {
-                            p.opCaseMismatch -> "OP con mayúsculas distintas (${p.opStoredName}) · pulsa para corregir"
-                            p.isOp && !p.onlineSince.isNullOrEmpty() -> "Operador (Nivel ${p.opLevel}) · desde las ${p.onlineSince}"
-                            p.isOp -> "Operador (Nivel ${p.opLevel})"
-                            !p.onlineSince.isNullOrEmpty() -> "En línea desde las ${p.onlineSince}"
-                            else -> "En línea"
+                            p.opCaseMismatch -> "${pingPart}OP con mayúsculas distintas (${p.opStoredName}) · pulsa"
+                            p.isOp && !p.onlineSince.isNullOrEmpty() -> "${pingPart}Operador (Nivel ${p.opLevel}) · desde ${p.onlineSince}"
+                            p.isOp -> "${pingPart}Operador (Nivel ${p.opLevel})"
+                            !p.onlineSince.isNullOrEmpty() -> "${pingPart}En línea desde las ${p.onlineSince}"
+                            else -> "${pingPart}En línea"
                         }
                         addView(TextView(this@ServerDetailActivity).apply {
                             text = sub
@@ -929,7 +1005,14 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                     textSize = 18f
                 })
                 addView(TextView(this@ServerDetailActivity).apply {
-                    text = if (currentPlayer.isOnline) "En línea desde las ${currentPlayer.onlineSince ?: "--:--"}" else "Desconectado"
+                    text = if (currentPlayer.isOnline) {
+                        val parts = mutableListOf("En línea desde las ${currentPlayer.onlineSince ?: "--:--"}")
+                        if (currentPlayer.pingMs >= 0) parts.add("${currentPlayer.pingMs} ms")
+                        if (currentPlayer.dimension.isNotEmpty()) parts.add(currentPlayer.dimension)
+                        parts.joinToString(" · ")
+                    } else {
+                        "Desconectado"
+                    }
                     setTextColor(getColor(R.color.text_secondary))
                     textSize = 12.5f
                     typeface = Typeface.MONOSPACE
@@ -1063,6 +1146,70 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         }
         box.addView(etReason)
 
+        // Quick player actions: gamemode + TP + give
+        box.addView(TextView(this).apply {
+            text = "Acciones rápidas"
+            setTextColor(getColor(R.color.text_secondary))
+            textSize = 13.5f
+            setPadding(Ui.dp(this@ServerDetailActivity, 4), Ui.dp(this@ServerDetailActivity, 10), 0, Ui.dp(this@ServerDetailActivity, 6))
+        })
+        box.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@ServerDetailActivity, 40))
+            val modes = listOf("Creativo" to "creative", "Survival" to "survival", "Espectador" to "spectator")
+            for ((idx, m) in modes.withIndex()) {
+                addView(TextView(this@ServerDetailActivity).apply {
+                    text = m.first
+                    setTextColor(getColor(R.color.text_primary))
+                    textSize = 13f
+                    gravity = Gravity.CENTER
+                    setBackgroundResource(R.drawable.bg_btn_secondary)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                        if (idx > 0) marginStart = Ui.dp(this@ServerDetailActivity, 6)
+                    }
+                    setOnClickListener {
+                        if (app.serverManager.getState(serverId).status != ServerStatus.ONLINE) {
+                            Toast.makeText(this@ServerDetailActivity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+                            return@setOnClickListener
+                        }
+                        val cmd = "gamemode ${m.second} ${currentPlayer.name}"
+                        app.serverManager.runCommand(serverId, cmd) { fb ->
+                            val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
+                            Toast.makeText(this@ServerDetailActivity, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                })
+            }
+        })
+        box.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@ServerDetailActivity, 40)).apply {
+                topMargin = Ui.dp(this@ServerDetailActivity, 8)
+            }
+            addView(TextView(this@ServerDetailActivity).apply {
+                text = "TP a jugador…"
+                setTextColor(getColor(R.color.text_primary))
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setBackgroundResource(R.drawable.bg_btn_secondary)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                    marginEnd = Ui.dp(this@ServerDetailActivity, 6)
+                }
+                setOnClickListener { promptTeleportPlayer(currentPlayer.name) }
+            })
+            addView(TextView(this@ServerDetailActivity).apply {
+                text = "Dar objeto…"
+                setTextColor(getColor(R.color.text_primary))
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setBackgroundResource(R.drawable.bg_btn_secondary)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
+                    marginStart = Ui.dp(this@ServerDetailActivity, 6)
+                }
+                setOnClickListener { promptGiveItem(currentPlayer.name) }
+            })
+        })
+
         // Expulsar | Banear
         box.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1158,19 +1305,33 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             "~%.2f €/mes · %.1f W enchufado (%.3f €/kWh)",
             power.eurPerMonth, power.wallWatts, power.priceEurKwh
         )
+        val webSub = if (app.webPanel.isRunning()) {
+            "Activo · http://${lastTelemetry.localIp}:${app.webPanel.currentPort()} · PIN ${app.prefs.webPanelPin}"
+        } else {
+            "Controla el server desde el PC en tu Wi-Fi"
+        }
         val rows = listOf(
             Triple(R.drawable.ic_world, "Mundo", SubPage.WORLD),
             Triple(R.drawable.ic_lock, "Acceso", SubPage.ACCESS),
             Triple(R.drawable.ic_wifi, "Conexión", SubPage.CONNECTION),
+            Triple(R.drawable.ic_monitor, "Panel web local", SubPage.WEB_PANEL),
             Triple(R.drawable.ic_cpu, "Rendimiento", SubPage.PERFORMANCE),
+            Triple(R.drawable.ic_sliders, "Detector de lag", SubPage.LAG_DETECTOR),
             Triple(R.drawable.ic_battery, "Gasto eléctrico", SubPage.POWER_COST),
+            Triple(R.drawable.ic_globe, "Pregenerar mundo", SubPage.PREGEN),
+            Triple(R.drawable.ic_clock, "Tareas programadas", SubPage.SCHEDULES),
             Triple(R.drawable.ic_sliders, "Reglas", SubPage.RULES),
             Triple(R.drawable.ic_database, "Copias de seguridad", SubPage.BACKUPS),
+            Triple(R.drawable.ic_database, "Almacenamiento", SubPage.STORAGE),
             Triple(R.drawable.ic_puzzle, "Datapacks", SubPage.DATAPACKS),
             Triple(R.drawable.ic_monitor, "Modo kiosco", SubPage.KIOSK)
         )
         for ((icon, title, page) in rows) {
-            val sub = if (page == SubPage.POWER_COST) powerSub else null
+            val sub = when (page) {
+                SubPage.POWER_COST -> powerSub
+                SubPage.WEB_PANEL -> webSub
+                else -> null
+            }
             list.addView(Ui.navRow(this, icon, title, subtitle = sub) { openSubPage(page) })
             list.addView(Ui.divider(this))
         }
@@ -1476,6 +1637,136 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             }.show()
     }
 
+    private fun promptBroadcastTitle() {
+        val input = EditText(this).apply {
+            hint = "Mensaje en pantalla (/title)"
+            setTextColor(getColor(R.color.text_primary))
+            setBackgroundResource(R.drawable.bg_input)
+            val p = Ui.dp(this@ServerDetailActivity, 12); setPadding(p, p, p, p)
+        }
+        val box = LinearLayout(this).apply {
+            setPadding(Ui.dp(this@ServerDetailActivity, 20), Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 20), 0)
+            addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Enviar anuncio a todos")
+            .setView(box)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Enviar") { _, _ ->
+                val text = input.text.toString().trim()
+                if (text.isEmpty()) return@setPositiveButton
+                val json = org.json.JSONObject().put("text", text).put("color", "gold").toString()
+                app.serverManager.runCommand(serverId, "title @a title $json") {
+                    Toast.makeText(this, "Anuncio enviado en pantalla", Toast.LENGTH_SHORT).show()
+                }
+            }.show()
+    }
+
+    private fun promptTeleportPlayer(playerName: String) {
+        val st = app.serverManager.getState(serverId)
+        if (st.status != ServerStatus.ONLINE) {
+            Toast.makeText(this, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val others = st.onlinePlayers.filterNot { it.equals(playerName, true) }
+        if (others.isEmpty()) {
+            val input = EditText(this).apply {
+                hint = "Coordenadas (ej. 0 80 0) o jugador"
+                setTextColor(getColor(R.color.text_primary))
+                setBackgroundResource(R.drawable.bg_input)
+                val p = Ui.dp(this@ServerDetailActivity, 12); setPadding(p, p, p, p)
+            }
+            val box = LinearLayout(this).apply {
+                setPadding(Ui.dp(this@ServerDetailActivity, 20), Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 20), 0)
+                addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            }
+            AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Teletransportar a $playerName")
+                .setView(box)
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("TP") { _, _ ->
+                    val dest = input.text.toString().trim()
+                    if (dest.isNotEmpty()) {
+                        val cmd = "tp $playerName $dest"
+                        app.serverManager.runCommand(serverId, cmd) { fb ->
+                            val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
+                            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }.show()
+            return
+        }
+        val arr = others.toTypedArray()
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Teletransportar $playerName hacia…")
+            .setItems(arr) { _, i ->
+                val cmd = "tp $playerName ${arr[i]}"
+                app.serverManager.runCommand(serverId, cmd) { fb ->
+                    val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                }
+            }.show()
+    }
+
+    private fun promptGiveItem(playerName: String) {
+        if (app.serverManager.getState(serverId).status != ServerStatus.ONLINE) {
+            Toast.makeText(this, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val presets = arrayOf(
+            "64 Antorchas (torch)",
+            "16 Chuletas cocinadas (cooked_beef)",
+            "16 Perlas de Ender (ender_pearl)",
+            "1 Cama blanca (white_bed)",
+            "1 Bloque de comandos (command_block)",
+            "Objeto personalizado…"
+        )
+        val cmds = arrayOf(
+            "minecraft:torch 64",
+            "minecraft:cooked_beef 16",
+            "minecraft:ender_pearl 16",
+            "minecraft:white_bed 1",
+            "minecraft:command_block 1",
+            ""
+        )
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Dar objeto a $playerName")
+            .setItems(presets) { _, i ->
+                if (cmds[i].isNotEmpty()) {
+                    val cmd = "give $playerName ${cmds[i]}"
+                    app.serverManager.runCommand(serverId, cmd) { fb ->
+                        val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    val input = EditText(this).apply {
+                        hint = "ej. diamond 16"
+                        setTextColor(getColor(R.color.text_primary))
+                        setBackgroundResource(R.drawable.bg_input)
+                        val p = Ui.dp(this@ServerDetailActivity, 12); setPadding(p, p, p, p)
+                    }
+                    val box = LinearLayout(this).apply {
+                        setPadding(Ui.dp(this@ServerDetailActivity, 20), Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 20), 0)
+                        addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    }
+                    AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                        .setTitle("Dar objeto personalizado")
+                        .setView(box)
+                        .setNegativeButton("Cancelar", null)
+                        .setPositiveButton("Dar") { _, _ ->
+                            val item = input.text.toString().trim()
+                            if (item.isNotEmpty()) {
+                                val cmd = "give $playerName $item"
+                                app.serverManager.runCommand(serverId, cmd) { fb ->
+                                    val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
+                                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }.show()
+                }
+            }.show()
+    }
+
     fun launchDatapackPicker() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -1485,23 +1776,64 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         startActivityForResult(i, REQ_PICK_DATAPACK)
     }
 
+    fun launchWorldZipImport() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/zip"
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(i, REQ_IMPORT_WORLD_ZIP)
+    }
+
+    fun launchServerIconPicker() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(i, REQ_PICK_SERVER_ICON)
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_PICK_DATAPACK && resultCode == RESULT_OK) {
-            val uri = data?.data ?: return
-            var name = "datapack.zip"
-            contentResolver.query(uri, null, null, null, null)?.use { c ->
-                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (idx >= 0 && c.moveToFirst()) name = c.getString(idx) ?: name
+        if (resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        when (requestCode) {
+            REQ_PICK_DATAPACK -> {
+                var name = "datapack.zip"
+                contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0 && c.moveToFirst()) name = c.getString(idx) ?: name
+                }
+                val imported = app.repository.importDatapack(serverId, uri, name)
+                Toast.makeText(
+                    this,
+                    if (imported != null) "Datapack importado: ${imported.name}" else "No se pudo importar el datapack",
+                    Toast.LENGTH_SHORT
+                ).show()
+                renderContent(animate = false)
             }
-            val imported = app.repository.importDatapack(serverId, uri, name)
-            Toast.makeText(
-                this,
-                if (imported != null) "Datapack importado: ${imported.name}" else "No se pudo importar el datapack",
-                Toast.LENGTH_SHORT
-            ).show()
-            renderContent(animate = false)
+            REQ_IMPORT_WORLD_ZIP -> {
+                Toast.makeText(this, "Importando mundo (.zip)…", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val (_, msg) = app.repository.importWorldZip(serverId, uri)
+                    runOnUiThread {
+                        config = app.repository.loadServer(serverId) ?: config
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                        renderContent(animate = false)
+                    }
+                }.start()
+            }
+            REQ_PICK_SERVER_ICON -> {
+                val ok = app.repository.saveServerIcon(serverId, uri)
+                Toast.makeText(
+                    this,
+                    if (ok) "Icono 64×64 guardado (reinicia para aplicarlo en la lista)" else "No se pudo procesar la imagen",
+                    Toast.LENGTH_LONG
+                ).show()
+                renderContent(animate = false)
+            }
         }
     }
 
@@ -1515,5 +1847,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         const val EXTRA_SERVER_ID = "server_id"
         const val EXTRA_AUTO_START = "auto_start"
         private const val REQ_PICK_DATAPACK = 401
+        private const val REQ_IMPORT_WORLD_ZIP = 402
+        private const val REQ_PICK_SERVER_ICON = 403
     }
 }

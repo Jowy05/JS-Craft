@@ -81,7 +81,10 @@ data class PlayerRecord(
     val isWhitelisted: Boolean = false,
     val isBanned: Boolean = false,
     val isOnline: Boolean = false,
-    val onlineSince: String? = null
+    val onlineSince: String? = null,
+    val pingMs: Int = -1,
+    val clientVersion: String = "",
+    val dimension: String = ""
 )
 
 data class SuggestionResult(
@@ -160,6 +163,16 @@ data class PowerCostEstimate(
     val isCalibrated: Boolean
 )
 
+data class StorageBreakdown(
+    val worldBytes: Long = 0L,
+    val backupsBytes: Long = 0L,
+    val logsBytes: Long = 0L,
+    val sharedCacheBytes: Long = 0L,
+    val deviceFreeBytes: Long = 0L,
+    val backupCount: Int = 0,
+    val logCount: Int = 0
+)
+
 data class ServerRuntimeState(
     val serverId: String,
     val status: ServerStatus = ServerStatus.STOPPED,
@@ -182,5 +195,7 @@ data class ServerRuntimeState(
     val activityEvents: List<ActivityEvent> = emptyList(),
     val consoleLines: List<ConsoleLine> = emptyList(),
     val lastError: String? = null,
-    val uptimeMinutes: Int = 0
+    val uptimeMinutes: Int = 0,
+    val thermalThrottled: Boolean = false,
+    val crashRestartCount: Int = 0
 )

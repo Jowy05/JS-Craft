@@ -125,4 +125,54 @@ class CoreLogicTest {
         assertFalse(ok3)
         assertTrue(msg3.contains("detenido"))
     }
+
+    @Test
+    fun criticalBatteryShutdownRespectsThresholdAndPluggedState() {
+        assertFalse(ServerManager.shouldTriggerCriticalShutdown(4, true, false, 5))
+        assertFalse(ServerManager.shouldTriggerCriticalShutdown(4, true, true, 3))
+        assertFalse(ServerManager.shouldTriggerCriticalShutdown(0, true, false, 2))
+        assertFalse(ServerManager.shouldTriggerCriticalShutdown(4, false, false, 2))
+        assertTrue(ServerManager.shouldTriggerCriticalShutdown(4, true, false, 4))
+        assertTrue(ServerManager.shouldTriggerCriticalShutdown(4, true, false, 2))
+    }
+
+    @Test
+    fun thermalProtectionAppliesHysteresisCorrectly() {
+        assertEquals("NONE", ServerManager.evaluateThermalAction(true, false, 43.5f, 44.0f))
+        assertEquals("THROTTLE", ServerManager.evaluateThermalAction(true, false, 44.2f, 44.0f))
+        // Hysteresis: stay throttled at 41.5 C until it cools down to <= 40.0 C
+        assertEquals("NONE", ServerManager.evaluateThermalAction(true, true, 41.5f, 44.0f))
+        assertEquals("RESTORE", ServerManager.evaluateThermalAction(true, true, 39.8f, 44.0f))
+        // If disabled while throttled, restore immediately
+        assertEquals("RESTORE", ServerManager.evaluateThermalAction(false, true, 45.0f, 44.0f))
+    }
+
+    @Test
+    fun watchdogHonorsManualStopEmergencyAndMaxRetries() {
+        assertFalse(ServerManager.shouldWatchdogRestart(0, false, false, true, 1))
+        assertFalse(ServerManager.shouldWatchdogRestart(137, true, false, true, 1))
+        assertFalse(ServerManager.shouldWatchdogRestart(137, false, true, true, 1))
+        assertFalse(ServerManager.shouldWatchdogRestart(137, false, false, false, 1))
+        assertTrue(ServerManager.shouldWatchdogRestart(137, false, false, true, 1))
+        assertTrue(ServerManager.shouldWatchdogRestart(137, false, false, true, 3))
+        assertFalse(ServerManager.shouldWatchdogRestart(137, false, false, true, 4))
+    }
+
+    @Test
+    fun parsesSoulshalePlayersPingVersionAndDimension() {
+        val lines = listOf(
+            "Players online: 2/8",
+            "• JugaDor05 · 24 ms · 26.4.1 · overworld",
+            "• Alex_01 · 58 ms · 1.21.4 · the_nether"
+        )
+        val parsed = ServerManager.parseSoulshalePlayersOutput(lines)
+        assertEquals(2, parsed.size)
+        val g = parsed["jugador05"]!!
+        assertEquals(24, g.first)
+        assertEquals("26.4.1", g.second)
+        assertEquals("overworld", g.third)
+        val a = parsed["alex_01"]!!
+        assertEquals(58, a.first)
+        assertEquals("the_nether", a.third)
+    }
 }

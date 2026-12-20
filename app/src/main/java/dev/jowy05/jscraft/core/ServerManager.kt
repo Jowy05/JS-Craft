@@ -51,7 +51,10 @@ class ServerManager(
         var pid: Int = -1,
         var controlClient: ControlSocketClient? = null,
         var pollTask: ScheduledFuture<*>? = null,
-        var lastLowBatteryAlertMs: Long = 0L
+        var lastLowBatteryAlertMs: Long = 0L,
+        @Volatile var manualStop: Boolean = false,
+        @Volatile var emergencyStopping: Boolean = false,
+        @Volatile var thermalThrottled: Boolean = false
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -61,6 +64,7 @@ class ServerManager(
     private val listeners = CopyOnWriteArrayList<Listener>()
     private val states = ConcurrentHashMap<String, ServerRuntimeState>()
     private val running = ConcurrentHashMap<String, RunningInstance>()
+    private val crashHistory = ConcurrentHashMap<String, ArrayDeque<Long>>()
     private val dischargeSamplesMa = ArrayDeque<Int>()
     private var dischargeTrackStartMs = 0L
     private var dischargeTrackStartPct = -1
@@ -227,22 +231,62 @@ class ServerManager(
             inst.pollTask?.cancel(false)
             inst.controlClient?.close()
             running.remove(serverId)
-            val wasStopping = getState(serverId).status == ServerStatus.STOPPING
+            val wasStopping = getState(serverId).status == ServerStatus.STOPPING || inst.manualStop || inst.emergencyStopping
+            val nowMs = System.currentTimeMillis()
+            val isScheduledRestart = code == SOULSHALE_RESTART_EXIT_CODE && !inst.manualStop && !inst.emergencyStopping
+            val recentCrashes = recordAndCountCrashes(serverId, nowMs, !wasStopping && code != 0 && !isScheduledRestart)
+            val willWatchdogRestart = !isScheduledRestart && shouldWatchdogRestart(
+                exitCode = code,
+                manualStop = wasStopping,
+                emergencyStop = inst.emergencyStopping,
+                watchdogEnabled = prefs.watchdogAutoRestart,
+                recentCrashCount = recentCrashes
+            )
             val t = nowTime()
             updateState(serverId) { st ->
-                val msg = if (wasStopping || code == 0) "Servidor detenido" else "Proceso cerrado (código $code)"
+                val msg = when {
+                    isScheduledRestart -> "Reinicio de Soulshale en curso…"
+                    inst.emergencyStopping -> "Apagado de emergencia por batería crítica"
+                    wasStopping || code == 0 -> "Servidor detenido"
+                    willWatchdogRestart -> "Cierre inesperado (código $code) · reiniciando en 5 s ($recentCrashes/$WATCHDOG_MAX_RESTARTS)"
+                    else -> "Proceso cerrado (código $code)"
+                }
+                val newStatus = when {
+                    isScheduledRestart || willWatchdogRestart -> ServerStatus.STARTING
+                    wasStopping || code == 0 -> ServerStatus.STOPPED
+                    else -> ServerStatus.ERROR
+                }
                 st.copy(
-                    status = if (wasStopping || code == 0) ServerStatus.STOPPED else ServerStatus.ERROR,
+                    status = newStatus,
                     onlineCount = 0,
                     onlinePlayers = emptyList(),
                     serverRamMb = 0,
                     tunnelCaptchaUrl = null,
-                    lastError = if (wasStopping || code == 0) null else msg,
+                    thermalThrottled = false,
+                    crashRestartCount = if (willWatchdogRestart) recentCrashes else st.crashRestartCount,
+                    lastError = if (wasStopping || code == 0 || isScheduledRestart) null else msg,
                     activityEvents = (listOf(ActivityEvent(t, msg, kind = "stop")) + st.activityEvents).take(60),
                     consoleLines = (st.consoleLines + ConsoleLine(t, msg)).takeLast(250)
                 )
             }
-            stopServiceIfIdle()
+            if (isScheduledRestart) {
+                scheduler.schedule({ startServer(serverId) }, 2, TimeUnit.SECONDS)
+            } else if (willWatchdogRestart) {
+                scheduler.schedule({ startServer(serverId) }, 5, TimeUnit.SECONDS)
+            } else {
+                stopServiceIfIdle()
+            }
+        }
+    }
+
+    private fun recordAndCountCrashes(serverId: String, nowMs: Long, isCrash: Boolean): Int {
+        val q = crashHistory.getOrPut(serverId) { ArrayDeque() }
+        synchronized(q) {
+            while (q.isNotEmpty() && (nowMs - q.first()) > WATCHDOG_WINDOW_MS) {
+                q.removeFirst()
+            }
+            if (isCrash) q.addLast(nowMs)
+            return q.size
         }
     }
 
@@ -432,6 +476,7 @@ class ServerManager(
                 String.format(Locale.US, "%.1f TPS · %d/%d jugadores · %d MB", tps, players, maxPlayers, rssMb)
             )
             maybeHandleLowBattery(serverId, inst, status, players, tel)
+            maybeHandleThermalProtection(serverId, inst, status, players, tel)
         } else if (rssMb > 0) {
             updateState(serverId) { st ->
                 st.copy(serverRamMb = rssMb, uptimeMinutes = uptimeMin)
@@ -450,8 +495,41 @@ class ServerManager(
         onlinePlayersCount: Int,
         tel: DeviceTelemetry
     ) {
+        if (tel.batteryPlugged || tel.batteryPct <= 0) {
+            inst.lastLowBatteryAlertMs = 0L
+            return
+        }
+        val critPct = prefs.criticalBatteryShutdownPct
+        if (!inst.emergencyStopping && shouldTriggerCriticalShutdown(
+                criticalThresholdPct = critPct,
+                isOnline = status == ServerStatus.ONLINE,
+                plugged = tel.batteryPlugged,
+                pct = tel.batteryPct
+            )
+        ) {
+            inst.emergencyStopping = true
+            ioExec.execute {
+                val msg = "[JS-Craft] ¡Batería crítica (${tel.batteryPct} %)! Guardando y apagando el servidor para proteger el mundo…"
+                if (onlinePlayersCount > 0) {
+                    sendChatBroadcast(inst, msg, "red", bold = true)
+                }
+                val t = nowTime()
+                updateState(serverId) { st ->
+                    st.copy(
+                        activityEvents = (listOf(
+                            ActivityEvent(t, "Apagado de emergencia (${tel.batteryPct} %)", "Guardando mundo antes de detener", "save")
+                        ) + st.activityEvents).take(60),
+                        consoleLines = (st.consoleLines + ConsoleLine(t, msg)).takeLast(250)
+                    )
+                }
+                inst.controlClient?.request("save", timeoutMs = 10000)
+                stopServer(serverId)
+            }
+            return
+        }
+
         if (!prefs.lowBatteryAutoSaveAlert) return
-        if (tel.batteryPlugged || tel.batteryPct !in 1..9) {
+        if (tel.batteryPct >= LOW_BATTERY_THRESHOLD_PCT) {
             inst.lastLowBatteryAlertMs = 0L
             return
         }
@@ -476,29 +554,7 @@ class ServerManager(
             val eta = if (tel.batteryRemainingMin > 0) " (${tel.formatRemainingTime()})" else ""
             val plainMsg = "[JS-Craft] Batería baja del servidor: ${tel.batteryPct} %$eta. Mundo guardado automáticamente."
             if (onlinePlayersCount > 0) {
-                val payload = JSONObject().apply {
-                    put("text", plainMsg)
-                    put("color", "red")
-                    put("bold", true)
-                }.toString()
-                val resp = inst.controlClient?.request(
-                    "run",
-                    mapOf("line" to "tellraw @a $payload", "source" to "admin"),
-                    timeoutMs = 5000
-                )
-                val feedbackText = resp?.optJSONArray("feedback")?.let { arr ->
-                    (0 until arr.length()).joinToString(" ") { arr.optString(it) }
-                } ?: ""
-                val tellrawFailed = resp == null || !resp.optBoolean("ok", false) ||
-                    feedbackText.contains("unknown", true) || feedbackText.contains("expected", true) ||
-                    feedbackText.contains("invalid", true)
-                if (tellrawFailed) {
-                    inst.controlClient?.request(
-                        "run",
-                        mapOf("line" to "say $plainMsg", "source" to "admin"),
-                        timeoutMs = 5000
-                    )
-                }
+                sendChatBroadcast(inst, plainMsg, "red", bold = true)
             }
             val t = nowTime()
             updateState(serverId) { st ->
@@ -514,6 +570,90 @@ class ServerManager(
                     consoleLines = (st.consoleLines + ConsoleLine(t, plainMsg)).takeLast(250)
                 )
             }
+        }
+    }
+
+    private fun maybeHandleThermalProtection(
+        serverId: String,
+        inst: RunningInstance,
+        status: ServerStatus,
+        onlinePlayersCount: Int,
+        tel: DeviceTelemetry
+    ) {
+        if (status != ServerStatus.ONLINE || tel.batteryTempC <= 0f) return
+        val action = evaluateThermalAction(
+            enabled = prefs.thermalProtectionEnabled,
+            currentlyThrottled = inst.thermalThrottled,
+            tempC = tel.batteryTempC,
+            thresholdC = prefs.thermalThresholdC
+        )
+        if (action == "NONE") return
+        val t = nowTime()
+        if (action == "THROTTLE") {
+            inst.thermalThrottled = true
+            updateState(serverId) { st ->
+                val msg = String.format(Locale.US, "Protección térmica (%.1f °C)", tel.batteryTempC)
+                st.copy(
+                    thermalThrottled = true,
+                    activityEvents = (listOf(
+                        ActivityEvent(t, msg, "Visión reducida a 4 chunks temporalmente", "stop")
+                    ) + st.activityEvents).take(60)
+                )
+            }
+            ioExec.execute {
+                inst.controlClient?.request("run", mapOf("line" to "soulshale config set performance.distances.view-distance 4", "source" to "admin"), timeoutMs = 4000)
+                inst.controlClient?.request("run", mapOf("line" to "soulshale config set performance.distances.simulation-distance 3", "source" to "admin"), timeoutMs = 4000)
+                inst.controlClient?.request("run", mapOf("line" to "soulshale pregen pause", "source" to "admin"), timeoutMs = 3000)
+                if (onlinePlayersCount > 0) {
+                    val chat = String.format(Locale.US, "[JS-Craft] Temperatura alta (%.1f °C): reduciendo distancia de visión temporalmente.", tel.batteryTempC)
+                    sendChatBroadcast(inst, chat, "gold", bold = false)
+                }
+            }
+        } else if (action == "RESTORE") {
+            inst.thermalThrottled = false
+            updateState(serverId) { st ->
+                val msg = String.format(Locale.US, "Temperatura normalizada (%.1f °C)", tel.batteryTempC)
+                st.copy(
+                    thermalThrottled = false,
+                    activityEvents = (listOf(
+                        ActivityEvent(t, msg, "Distancia de visión restaurada", "start")
+                    ) + st.activityEvents).take(60)
+                )
+            }
+            ioExec.execute {
+                inst.controlClient?.request("run", mapOf("line" to "soulshale config reset performance.distances.view-distance", "source" to "admin"), timeoutMs = 4000)
+                inst.controlClient?.request("run", mapOf("line" to "soulshale config reset performance.distances.simulation-distance", "source" to "admin"), timeoutMs = 4000)
+                if (onlinePlayersCount > 0) {
+                    val chat = String.format(Locale.US, "[JS-Craft] Temperatura normal (%.1f °C): distancia de visión restaurada.", tel.batteryTempC)
+                    sendChatBroadcast(inst, chat, "green", bold = false)
+                }
+            }
+        }
+    }
+
+    private fun sendChatBroadcast(inst: RunningInstance, plainMsg: String, color: String, bold: Boolean) {
+        val payload = JSONObject().apply {
+            put("text", plainMsg)
+            put("color", color)
+            if (bold) put("bold", true)
+        }.toString()
+        val resp = inst.controlClient?.request(
+            "run",
+            mapOf("line" to "tellraw @a $payload", "source" to "admin"),
+            timeoutMs = 5000
+        )
+        val feedbackText = resp?.optJSONArray("feedback")?.let { arr ->
+            (0 until arr.length()).joinToString(" ") { arr.optString(it) }
+        } ?: ""
+        val tellrawFailed = resp == null || !resp.optBoolean("ok", false) ||
+            feedbackText.contains("unknown", true) || feedbackText.contains("expected", true) ||
+            feedbackText.contains("invalid", true)
+        if (tellrawFailed) {
+            inst.controlClient?.request(
+                "run",
+                mapOf("line" to "say $plainMsg", "source" to "admin"),
+                timeoutMs = 5000
+            )
         }
     }
 
@@ -535,6 +675,7 @@ class ServerManager(
             onDone?.let { mainHandler.post(it) }
             return
         }
+        inst.manualStop = true
         updateState(serverId) { it.copy(status = ServerStatus.STOPPING) }
         ioExec.execute {
             try {
@@ -745,13 +886,18 @@ class ServerManager(
             val onlineMode = inst.config.onlineMode
             fun keyFor(name: String): String = if (onlineMode) name.lowercase(Locale.ROOT) else name
 
+            val playerMeta = if (liveNames.isNotEmpty()) fetchPlayerMeta(inst) else emptyMap()
             val latestState = getState(serverId)
             val map = LinkedHashMap<String, PlayerRecord>()
             for (p in liveNames) {
+                val meta = playerMeta[p.lowercase(Locale.ROOT)]
                 map[keyFor(p)] = PlayerRecord(
                     name = p,
                     isOnline = true,
-                    onlineSince = latestState.onlineSinceMap[p]
+                    onlineSince = latestState.onlineSinceMap[p],
+                    pingMs = meta?.first ?: -1,
+                    clientVersion = meta?.second ?: "",
+                    dimension = meta?.third ?: ""
                 )
             }
             fun merge(name: String, transform: (PlayerRecord) -> PlayerRecord) {
@@ -818,6 +964,18 @@ class ServerManager(
             }
             mainHandler.post { callback(out) }
         }
+    }
+
+    private fun fetchPlayerMeta(inst: RunningInstance): Map<String, Triple<Int, String, String>> {
+        val resp = inst.controlClient?.request(
+            "run",
+            mapOf("line" to "soulshale players", "source" to "admin"),
+            timeoutMs = 2000
+        ) ?: return emptyMap()
+        if (!resp.optBoolean("ok", false)) return emptyMap()
+        val arr = resp.optJSONArray("feedback") ?: return emptyMap()
+        val lines = (0 until arr.length()).map { arr.optString(it) }
+        return parseSoulshalePlayersOutput(lines)
     }
 
     private fun fetchOnlinePlayerNames(inst: RunningInstance): List<String>? {
@@ -1154,6 +1312,63 @@ class ServerManager(
     companion object {
         const val LOW_BATTERY_THRESHOLD_PCT = 10
         const val LOW_BATTERY_ALERT_INTERVAL_MS = 10 * 60 * 1000L
+        const val SOULSHALE_RESTART_EXIT_CODE = 75
+        const val WATCHDOG_MAX_RESTARTS = 3
+        const val WATCHDOG_WINDOW_MS = 10 * 60 * 1000L
+
+        fun shouldTriggerCriticalShutdown(
+            criticalThresholdPct: Int,
+            isOnline: Boolean,
+            plugged: Boolean,
+            pct: Int
+        ): Boolean {
+            if (criticalThresholdPct <= 0 || !isOnline || plugged) return false
+            return pct in 1..criticalThresholdPct
+        }
+
+        fun evaluateThermalAction(
+            enabled: Boolean,
+            currentlyThrottled: Boolean,
+            tempC: Float,
+            thresholdC: Float
+        ): String {
+            if (!enabled) return if (currentlyThrottled) "RESTORE" else "NONE"
+            return when {
+                !currentlyThrottled && tempC >= thresholdC -> "THROTTLE"
+                currentlyThrottled && tempC <= (thresholdC - 4.0f) -> "RESTORE"
+                else -> "NONE"
+            }
+        }
+
+        fun shouldWatchdogRestart(
+            exitCode: Int,
+            manualStop: Boolean,
+            emergencyStop: Boolean,
+            watchdogEnabled: Boolean,
+            recentCrashCount: Int
+        ): Boolean {
+            if (!watchdogEnabled || manualStop || emergencyStop || exitCode == 0) return false
+            return recentCrashCount in 1..WATCHDOG_MAX_RESTARTS
+        }
+
+        fun parseSoulshalePlayersOutput(lines: List<String>): Map<String, Triple<Int, String, String>> {
+            val out = LinkedHashMap<String, Triple<Int, String, String>>()
+            val pingRx = Regex("""(\d+)\s*ms""", RegexOption.IGNORE_CASE)
+            for (raw in lines) {
+                val clean = raw.trim().removePrefix("•").removePrefix("-").removePrefix("*").trim()
+                if (clean.isEmpty() || clean.startsWith("Players online", true) || clean.startsWith("Nobody", true)) continue
+                val parts = clean.split("·", "|").map { it.trim() }.filter { it.isNotEmpty() }
+                if (parts.size >= 2) {
+                    val name = parts[0].substringBefore(" ").trim()
+                    if (!name.matches(Regex("^[A-Za-z0-9_.]{1,32}$"))) continue
+                    val ping = pingRx.find(parts[1])?.groupValues?.getOrNull(1)?.toIntOrNull() ?: -1
+                    val ver = parts.getOrNull(2) ?: ""
+                    val dim = parts.getOrNull(3) ?: ""
+                    out[name.lowercase(Locale.ROOT)] = Triple(ping, ver, dim)
+                }
+            }
+            return out
+        }
 
         fun shouldTriggerLowBatteryGuard(
             enabled: Boolean,
