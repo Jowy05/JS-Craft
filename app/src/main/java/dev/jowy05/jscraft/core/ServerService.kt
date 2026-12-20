@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
@@ -114,13 +115,19 @@ class ServerService : Service() {
                 intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            return Notification.Builder(context, CHANNEL_ID)
+            val builder = Notification.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_server_stack)
                 .setContentTitle("JS-Craft · $title")
                 .setContentText(text)
                 .setOngoing(true)
                 .setContentIntent(pi)
-                .build()
+            try {
+                BitmapFactory.decodeResource(context.resources, R.drawable.ic_app_logo)?.let {
+                    builder.setLargeIcon(it)
+                }
+            } catch (_: Throwable) {
+            }
+            return builder.build()
         }
     }
 }

@@ -1,9 +1,12 @@
-# Estado de JS-Craft (`v0.4.0`)
+# Estado de JS-Craft (`v0.4.1`)
 
 - **Última actualización**: 20-12-2026
 - **Proyecto**: `js-craft`
-- **APK Release**: `apk/JS-Craft-0.4.0.apk` (`versionCode = 6`, `26,89 MB`, SHA-256 `8d08bdf7e5baf7e539e02802316ea227c7db61e4e8e7671bd487a73338bf48da`; copiada y verificada en `/sdcard/Download/JS-Craft-0.4.0.apk` del Redmi Note 8T `<serie>`; actualiza en caliente sin perder mundos ni caché Vanilla)
-- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, licencia Apache-2.0) **intacto** (100 % compatible con futuras actualizaciones del core; todas las mejoras de `v0.2.0`–`v0.4.0` son externas vía socket de control, comandos Vanilla/Soulshale, archivos de `world/` y APIs de Android).
+- **APK Release**: `apk/JS-Craft-0.4.1.apk` (`versionCode = 7`, `27,15 MB`, SHA-256 `c33f421190fdf1e27e3cc2d440253ef0671be57a5521e144a3aa3b679bdfe75f`; copiada y verificada en `/sdcard/Download/JS-Craft-0.4.1.apk` del Redmi Note 8T `<serie>`; actualiza en caliente sin perder mundos ni caché Vanilla)
+- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, licencia Apache-2.0) **intacto** (100 % compatible con futuras actualizaciones del core; todas las mejoras de `v0.2.0`–`v0.4.1` son externas vía socket de control, comandos Vanilla/Soulshale, archivos de `world/` y APIs de Android).
+
+## Novedades de `v0.4.1`
+- **Nuevo icono oficial de la app (`JS-Server.png`)**: integrado como icono adaptativo sin costuras (`#0C0B13` + capa frontal difuminada escalada al 72 % para encuadre limpio tanto en cuadrados redondeados MIUI como en círculos Android en todas las densidades `mdpi`–`xxxhdpi`), iconos legacy y logotipo grande en la notificación persistente de [ServerService.kt](../app/src/main/java/dev/jowy05/jscraft/core/ServerService.kt).
 
 ## Novedades de `v0.4.0`
 - **Salón de la Fama (ranking de jugadores sin plugins)** ([WorldStatsReader.kt](../app/src/main/java/dev/jowy05/jscraft/core/WorldStatsReader.kt)):

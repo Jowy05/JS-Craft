@@ -11,8 +11,8 @@ android {
         applicationId = "dev.jowy05.jscraft"
         minSdk = 29
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.4.0"
+        versionCode = 7
+        versionName = "0.4.1"
 
         if (!project.hasProperty("uiTestAllAbis")) {
             ndk {
