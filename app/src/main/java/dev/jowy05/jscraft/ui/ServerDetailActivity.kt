@@ -57,6 +57,9 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         STORAGE("Almacenamiento"),
         MAINTENANCE("Mantenimiento y Pánico"),
         HEALTH_CHECK("Test de salud"),
+        HALL_OF_FAME("Salón de la Fama"),
+        WAYPOINTS("Waypoints"),
+        HISTORY("Histórico 24h / 7d"),
         RESOURCES("Recursos"),
         MEMORY("Memoria y reposo"),
         RULES("Reglas"),
@@ -82,6 +85,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     private var lastTelemetry = DeviceTelemetry()
     private var kioskEngaged = false
     private var screenSaverOn = false
+    private var autoDimmedByNightMode = false
     private var lastSaverTapMs = 0L
     private var shownCaptchaUrl: String? = null
 
@@ -296,6 +300,15 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         renderHeaderAndBars(state)
         maybeEngageKiosk(state)
 
+        // Night quiet mode screen dimming (auto-restores immediately when a player joins!)
+        if (state.nightModeActive && app.prefs.nightModeDimScreen && !screenSaverOn) {
+            autoDimmedByNightMode = true
+            toggleScreenSaver(true)
+        } else if (!state.nightModeActive && autoDimmedByNightMode && screenSaverOn) {
+            autoDimmedByNightMode = false
+            toggleScreenSaver(false)
+        }
+
         // Auto-open QR verification screen if Soulshale emitted a new captcha URL
         val cap = state.tunnelCaptchaUrl
         if (cap != null && cap != shownCaptchaUrl) {
@@ -468,6 +481,9 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             SubPage.STORAGE -> adminPanels.buildStorage(config, state)
             SubPage.MAINTENANCE -> adminPanels.buildMaintenance(config, state)
             SubPage.HEALTH_CHECK -> adminPanels.buildHealthCheck(config, state, lastTelemetry)
+            SubPage.HALL_OF_FAME -> adminPanels.buildHallOfFame(config)
+            SubPage.WAYPOINTS -> adminPanels.buildWaypoints(config, state)
+            SubPage.HISTORY -> adminPanels.buildHistory(config)
             SubPage.RESOURCES -> panels.buildResources(config)
             SubPage.MEMORY -> panels.buildMemory(config)
             SubPage.RULES -> panels.buildRules(config, state)
@@ -613,6 +629,30 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                 })
             }
 
+            // Night quiet mode active indicator
+            if (state.nightModeActive) {
+                feed.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(R.drawable.bg_btn_secondary)
+                    setPadding(Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 9), Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 9))
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = Ui.dp(this@ServerDetailActivity, 10)
+                    }
+                    addView(ImageView(this@ServerDetailActivity).apply {
+                        setImageResource(R.drawable.ic_moon)
+                        layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 18), Ui.dp(this@ServerDetailActivity, 18)).apply {
+                            marginEnd = Ui.dp(this@ServerDetailActivity, 10)
+                        }
+                    })
+                    addView(TextView(this@ServerDetailActivity).apply {
+                        text = "Modo noche activo · volverá a la normalidad al entrar alguien"
+                        setTextColor(getColor(R.color.accent))
+                        textSize = 12.5f
+                    })
+                })
+            }
+
             // Thermal throttling alert pill when active
             if (state.thermalThrottled) {
                 feed.addView(LinearLayout(this).apply {
@@ -689,6 +729,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                         setOnClickListener { onClick() }
                     })
                 }
+                quickChip("Invitar") { shareServerInvite() }
                 quickChip("Día") {
                     app.serverManager.runCommand(serverId, "time set day") {
                         Toast.makeText(this, "Hora ajustada a día", Toast.LENGTH_SHORT).show()
@@ -705,6 +746,9 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
                     }
                 }
+                quickChip("Waypoints") { openSubPage(SubPage.WAYPOINTS) }
+                quickChip("Fama") { openSubPage(SubPage.HALL_OF_FAME) }
+                quickChip("Histórico") { openSubPage(SubPage.HISTORY) }
                 quickChip("Anuncio") { promptBroadcastTitle() }
                 quickChip("Salud") { openSubPage(SubPage.HEALTH_CHECK) }
                 quickChip("Lag") { openSubPage(SubPage.LAG_DETECTOR) }
@@ -1354,6 +1398,9 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             Triple(R.drawable.ic_world, "Mundo", SubPage.WORLD),
             Triple(R.drawable.ic_lock, "Acceso", SubPage.ACCESS),
             Triple(R.drawable.ic_wifi, "Conexión", SubPage.CONNECTION),
+            Triple(R.drawable.ic_users, "Salón de la Fama", SubPage.HALL_OF_FAME),
+            Triple(R.drawable.ic_globe, "Waypoints", SubPage.WAYPOINTS),
+            Triple(R.drawable.ic_clock, "Histórico 24h / 7d", SubPage.HISTORY),
             Triple(R.drawable.ic_shield, "Mantenimiento y Pánico", SubPage.MAINTENANCE),
             Triple(R.drawable.ic_cpu, "Test de salud", SubPage.HEALTH_CHECK),
             Triple(R.drawable.ic_monitor, "Panel web local", SubPage.WEB_PANEL),
@@ -1372,7 +1419,10 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             val sub = when (page) {
                 SubPage.POWER_COST -> powerSub
                 SubPage.WEB_PANEL -> webSub
-                SubPage.MAINTENANCE -> "Escudo anti-grief, limpiar ítems/mobs y WorldBorder"
+                SubPage.HALL_OF_FAME -> "Ranking de horas, bloques, diamantes y mobs"
+                SubPage.WAYPOINTS -> "Puntos de interés con TP rápido y pines en Radar 2D"
+                SubPage.HISTORY -> "Gráficas de TPS, temp, RAM, batería y consumo"
+                SubPage.MAINTENANCE -> "Pánico, limpieza, WorldBorder y temporizador"
                 SubPage.HEALTH_CHECK -> "Semáforo de Wi-Fi, ping, túnel, RAM y batería"
                 else -> null
             }
@@ -1817,6 +1867,25 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                             }
                         }.show()
                 }
+            }.show()
+    }
+
+    fun shareServerInvite() {
+        val state = app.serverManager.getState(serverId)
+        val text = app.repository.buildServerInviteText(config, state, lastTelemetry)
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Invitación de «${config.name}»")
+            .setMessage(text)
+            .setNegativeButton("Cerrar", null)
+            .setNeutralButton("Copiar texto") { _, _ ->
+                Ui.copyToClipboard(this, "Invitación ${config.name}", text)
+            }
+            .setPositiveButton("Compartir…") { _, _ ->
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, text)
+                }
+                startActivity(Intent.createChooser(send, "Compartir invitación"))
             }.show()
     }
 

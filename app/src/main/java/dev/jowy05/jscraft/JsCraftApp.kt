@@ -12,13 +12,17 @@ import dev.jowy05.jscraft.core.AppPrefs
 import dev.jowy05.jscraft.core.LocalWebPanelServer
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.core.ServerRepository
+import dev.jowy05.jscraft.core.TelemetryHistoryStore
 import dev.jowy05.jscraft.kiosk.KioskManager
 import dev.jowy05.jscraft.kiosk.PowerAndNetworkReceiver
+import java.io.File
 
 class JsCraftApp : Application() {
     lateinit var prefs: AppPrefs
         private set
     lateinit var repository: ServerRepository
+        private set
+    lateinit var historyStore: TelemetryHistoryStore
         private set
     lateinit var serverManager: ServerManager
         private set
@@ -33,9 +37,10 @@ class JsCraftApp : Application() {
         prefs = AppPrefs(this)
         repository = ServerRepository(this)
         repository.migrateEnableTunnelByDefault(prefs)
+        historyStore = TelemetryHistoryStore(File(filesDir, "telemetry_history.csv"))
         kioskManager = KioskManager(this, prefs)
-        serverManager = ServerManager(this, repository, prefs)
-        webPanel = LocalWebPanelServer(repository, serverManager, prefs)
+        serverManager = ServerManager(this, repository, prefs, historyStore)
+        webPanel = LocalWebPanelServer(repository, serverManager, prefs, historyStore)
         if (prefs.webPanelEnabled) {
             webPanel.start(prefs.webPanelPort)
         }

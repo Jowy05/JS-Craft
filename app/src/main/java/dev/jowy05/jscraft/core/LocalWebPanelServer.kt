@@ -1,10 +1,14 @@
 package dev.jowy05.jscraft.core
 
 import dev.jowy05.jscraft.model.ServerStatus
+import dev.jowy05.jscraft.model.Waypoint
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -12,6 +16,7 @@ import java.net.Socket
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -25,7 +30,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class LocalWebPanelServer(
     private val repository: ServerRepository,
     private val serverManager: ServerManager,
-    private val prefs: AppPrefs
+    private val prefs: AppPrefs,
+    private val historyStore: TelemetryHistoryStore
 ) {
     private val running = AtomicBoolean(false)
     @Volatile
@@ -119,10 +125,23 @@ class LocalWebPanelServer(
                     }
                 }
 
-                val contentLen = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
+                val rawContentLen = headers["content-length"]?.toLongOrNull() ?: 0L
+                val clientIp = s.inetAddress?.hostAddress ?: "unknown"
+
+                // Large binary uploads stream directly to disk (constant ~16 KB RAM)
+                if (method == "POST" && (path == "/api/files/upload-datapack" || path == "/api/files/upload-world")) {
+                    if (!isAuthenticated(headers)) {
+                        writeJson(out, 401, JSONObject().put("ok", false).put("error", "PIN requerido"))
+                        return
+                    }
+                    s.soTimeout = 60_000
+                    handleBinaryUpload(out, input, path, query, rawContentLen)
+                    return
+                }
+
+                val contentLen = rawContentLen.coerceIn(0L, MAX_BODY_BYTES.toLong()).toInt()
                 val bodyBytes = if (contentLen > 0) readExact(input, contentLen) else ByteArray(0)
                 val bodyText = String(bodyBytes, Charsets.UTF_8)
-                val clientIp = s.inetAddress?.hostAddress ?: "unknown"
 
                 when {
                     method == "GET" && (path == "/" || path == "/index.html") -> {
@@ -195,6 +214,35 @@ class LocalWebPanelServer(
             method == "GET" && path == "/api/radar" -> {
                 val selectedId = query["serverId"] ?: ""
                 writeJson(out, 200, buildRadarJson(selectedId))
+            }
+            method == "GET" && path == "/api/stats" -> {
+                val selectedId = resolveServerId(query["serverId"] ?: "")
+                writeJson(out, 200, buildStatsJson(selectedId))
+            }
+            method == "GET" && path == "/api/history" -> {
+                val selectedId = query["serverId"] ?: ""
+                val hours = if (query["range"] == "7d") 168 else 24
+                writeJson(out, 200, buildHistoryJson(selectedId, hours))
+            }
+            method == "GET" && path == "/api/invite" -> {
+                val id = resolveServerId(query["serverId"] ?: "")
+                val cfg = if (id.isNotEmpty()) repository.loadServer(id) else null
+                if (cfg == null) {
+                    writeJson(out, 404, JSONObject().put("ok", false).put("error", "Servidor no encontrado"))
+                } else {
+                    val txt = repository.buildServerInviteText(cfg, serverManager.getState(id), serverManager.readDeviceTelemetry())
+                    writeJson(out, 200, JSONObject().put("ok", true).put("text", txt))
+                }
+            }
+            method == "POST" && path == "/api/waypoints" -> {
+                handleWaypointsApi(out, bodyText)
+            }
+            method == "GET" && path == "/api/files/list" -> {
+                val id = resolveServerId(query["serverId"] ?: "")
+                writeJson(out, 200, buildFilesListJson(id))
+            }
+            method == "GET" && path == "/api/files/download" -> {
+                handleFileDownload(out, query)
             }
             method == "POST" && path == "/api/server/start" -> {
                 val id = parseJsonField(bodyText, "serverId")
@@ -451,14 +499,18 @@ class LocalWebPanelServer(
         return root
     }
 
-    private fun buildRadarJson(requestedServerId: String): JSONObject {
+    private fun resolveServerId(requestedServerId: String): String {
         val servers = repository.listServers()
-        val activeId = when {
+        return when {
             requestedServerId.isNotEmpty() && servers.any { it.id == requestedServerId } -> requestedServerId
             serverManager.activeServerIds().isNotEmpty() -> serverManager.activeServerIds().first()
             servers.isNotEmpty() -> servers.first().id
             else -> ""
         }
+    }
+
+    private fun buildRadarJson(requestedServerId: String): JSONObject {
+        val activeId = resolveServerId(requestedServerId)
         val st = if (activeId.isNotEmpty()) serverManager.getState(activeId) else null
         val positions = if (activeId.isNotEmpty() && st?.status == ServerStatus.ONLINE) {
             serverManager.queryPlayerPositionsSync(activeId)
@@ -478,12 +530,329 @@ class LocalWebPanelServer(
                     .put("isOp", p.isOp)
             )
         }
+        val wpsArr = JSONArray()
+        if (activeId.isNotEmpty()) {
+            for (wp in repository.listWaypoints(activeId)) {
+                wpsArr.put(
+                    JSONObject()
+                        .put("id", wp.id)
+                        .put("name", wp.name)
+                        .put("x", wp.x)
+                        .put("y", wp.y)
+                        .put("z", wp.z)
+                        .put("dimension", wp.dimension)
+                )
+            }
+        }
         return JSONObject()
             .put("ok", true)
             .put("serverId", activeId)
             .put("status", st?.status?.name ?: ServerStatus.STOPPED.name)
             .put("spawn", JSONObject().put("x", 0).put("z", 0))
             .put("players", arr)
+            .put("waypoints", wpsArr)
+    }
+
+    private fun buildStatsJson(serverId: String): JSONObject {
+        val entries = if (serverId.isNotEmpty()) {
+            WorldStatsReader.loadHallOfFame(repository.serverDir(serverId), repository.loadKnownPlayerUuids(serverId))
+        } else {
+            emptyList()
+        }
+        val arr = JSONArray()
+        for (e in entries) {
+            arr.put(
+                JSONObject()
+                    .put("name", e.name)
+                    .put("playTimeMinutes", e.playTimeMinutes)
+                    .put("playTimeLabel", WorldStatsReader.formatPlayTime(e.playTimeMinutes))
+                    .put("blocksMined", e.blocksMined)
+                    .put("diamondsMined", e.diamondsMined)
+                    .put("mobKills", e.mobKills)
+                    .put("deaths", e.deaths)
+                    .put("distanceMeters", e.distanceMeters)
+                    .put("distanceLabel", WorldStatsReader.formatDistance(e.distanceMeters))
+            )
+        }
+        return JSONObject().put("ok", true).put("serverId", serverId).put("players", arr)
+    }
+
+    private fun buildHistoryJson(serverId: String, hours: Int): JSONObject {
+        val samples = historyStore.query(hours, serverIdFilter = serverId.ifEmpty { null })
+        val summary = TelemetryHistoryStore.summarize(samples, prefs.electricityPriceEurKwh.toDouble())
+        val arr = JSONArray()
+        val step = (samples.size / 160).coerceAtLeast(1)
+        var i = 0
+        while (i < samples.size) {
+            val s = samples[i]
+            arr.put(
+                JSONObject()
+                    .put("t", s.timestampMs)
+                    .put("tps", s.tps)
+                    .put("ram", s.serverRamMb)
+                    .put("players", s.players)
+                    .put("temp", s.tempC)
+                    .put("batt", s.batteryPct)
+                    .put("plugged", s.batteryPlugged)
+                    .put("ma", s.drawMa)
+                    .put("w", s.wallWatts)
+            )
+            i += step
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("hours", hours)
+            .put(
+                "summary",
+                JSONObject()
+                    .put("sampleCount", summary.sampleCount)
+                    .put("avgTps", String.format(Locale.US, "%.1f", summary.avgTps))
+                    .put("minTps", String.format(Locale.US, "%.1f", summary.minTps))
+                    .put("maxPlayers", summary.maxPlayers)
+                    .put("avgRamMb", summary.avgRamMb)
+                    .put("maxRamMb", summary.maxRamMb)
+                    .put("avgTempC", String.format(Locale.US, "%.1f", summary.avgTempC))
+                    .put("maxTempC", String.format(Locale.US, "%.1f", summary.maxTempC))
+                    .put("avgBatteryPct", summary.avgBatteryPct)
+                    .put("minBatteryPct", summary.minBatteryPct)
+                    .put("avgDrawMa", summary.avgDrawMa)
+                    .put("avgWallWatts", String.format(Locale.US, "%.2f", summary.avgWallWatts))
+                    .put("estimatedWh", String.format(Locale.US, "%.2f", summary.estimatedWh))
+                    .put("estimatedEur", String.format(Locale.US, "%.3f", summary.estimatedEur))
+            )
+            .put("samples", arr)
+    }
+
+    private fun handleWaypointsApi(out: OutputStream, bodyText: String) {
+        val j = try { JSONObject(bodyText) } catch (_: Exception) { JSONObject() }
+        val id = resolveServerId(j.optString("serverId", ""))
+        val action = j.optString("action", "")
+        if (id.isEmpty()) {
+            writeJson(out, 400, JSONObject().put("ok", false).put("error", "Falta serverId"))
+            return
+        }
+        when (action) {
+            "add" -> {
+                val name = j.optString("name", "").trim()
+                if (name.isEmpty()) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "Falta nombre del waypoint"))
+                    return
+                }
+                val wp = Waypoint(
+                    id = UUID.randomUUID().toString().take(8),
+                    name = name.take(36),
+                    x = j.optInt("x", 0),
+                    y = j.optInt("y", 64),
+                    z = j.optInt("z", 0),
+                    dimension = ServerManager.normalizeDimension(j.optString("dimension", "overworld"))
+                )
+                repository.saveWaypoint(id, wp)
+                writeJson(out, 200, JSONObject().put("ok", true).put("message", "Waypoint «${wp.name}» guardado"))
+            }
+            "delete" -> {
+                val wpId = j.optString("waypointId", "").trim()
+                repository.deleteWaypoint(id, wpId)
+                writeJson(out, 200, JSONObject().put("ok", true).put("message", "Waypoint eliminado"))
+            }
+            "tp" -> {
+                val wpId = j.optString("waypointId", "").trim()
+                val target = j.optString("target", "@a").trim().ifEmpty { "@a" }
+                val wp = repository.listWaypoints(id).firstOrNull { it.id == wpId }
+                if (wp == null) {
+                    writeJson(out, 404, JSONObject().put("ok", false).put("error", "Waypoint no encontrado"))
+                    return
+                }
+                val latch = CountDownLatch(1)
+                var ok = false; var msg = "Timeout"
+                serverManager.teleportToWaypoint(id, target, wp) { o, m -> ok = o; msg = m; latch.countDown() }
+                latch.await(6, TimeUnit.SECONDS)
+                writeJson(out, 200, JSONObject().put("ok", ok).put("message", msg))
+            }
+            else -> writeJson(out, 400, JSONObject().put("ok", false).put("error", "Acción no válida"))
+        }
+    }
+
+    private fun buildFilesListJson(serverId: String): JSONObject {
+        if (serverId.isEmpty()) return JSONObject().put("ok", true).put("backups", JSONArray()).put("datapacks", JSONArray())
+        val dir = repository.serverDir(serverId)
+        val latestLog = File(dir, "logs/latest.log")
+        val backupsArr = JSONArray()
+        for (b in repository.listBackups(serverId)) {
+            val sz = if (b.isFile) b.length() else b.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            backupsArr.put(JSONObject().put("name", b.name).put("sizeBytes", sz))
+        }
+        val dpArr = JSONArray()
+        for (d in repository.listDatapacks(serverId)) {
+            dpArr.put(JSONObject().put("name", d.name).put("sizeBytes", d.length()))
+        }
+        return JSONObject()
+            .put("ok", true)
+            .put("serverId", serverId)
+            .put("hasLog", latestLog.exists())
+            .put("logSizeBytes", if (latestLog.exists()) latestLog.length() else 0L)
+            .put("worldSizeBytes", repository.worldSizeBytes(serverId))
+            .put("backups", backupsArr)
+            .put("datapacks", dpArr)
+    }
+
+    private fun handleFileDownload(out: OutputStream, query: Map<String, String>) {
+        val id = resolveServerId(query["serverId"] ?: "")
+        val kind = query["kind"] ?: ""
+        if (id.isEmpty() || repository.loadServer(id) == null) {
+            writeJson(out, 404, JSONObject().put("ok", false).put("error", "Servidor no encontrado"))
+            return
+        }
+        val dir = repository.serverDir(id)
+        when (kind) {
+            "log" -> {
+                val logFile = File(dir, "logs/latest.log")
+                if (!logFile.exists()) {
+                    writeJson(out, 404, JSONObject().put("ok", false).put("error", "No existe latest.log todavía"))
+                    return
+                }
+                streamFileDownload(out, logFile, "text/plain; charset=utf-8", "$id-latest.log")
+            }
+            "backup" -> {
+                val rawName = query["name"] ?: ""
+                val safeName = File(rawName).name
+                if (safeName.isEmpty() || safeName != rawName || safeName.contains("..")) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "Nombre de copia inválido"))
+                    return
+                }
+                val target = File(dir, "backups/$safeName")
+                if (!target.exists()) {
+                    writeJson(out, 404, JSONObject().put("ok", false).put("error", "Copia no encontrada"))
+                    return
+                }
+                if (target.isFile) {
+                    streamFileDownload(out, target, "application/zip", safeName)
+                } else {
+                    val tmpZip = File(dir, ".tmp_dl_backup_${System.currentTimeMillis()}.zip")
+                    try {
+                        FileOutputStream(tmpZip).use { fos -> repository.zipDirectoryToStream(target, fos) }
+                        streamFileDownload(out, tmpZip, "application/zip", "$safeName.zip")
+                    } finally {
+                        tmpZip.delete()
+                    }
+                }
+            }
+            "world" -> {
+                val worldDir = File(dir, "world")
+                if (!worldDir.exists()) {
+                    writeJson(out, 404, JSONObject().put("ok", false).put("error", "El mundo aún no existe"))
+                    return
+                }
+                val tmpZip = File(dir, ".tmp_dl_world_${System.currentTimeMillis()}.zip")
+                try {
+                    FileOutputStream(tmpZip).use { fos -> repository.zipDirectoryToStream(worldDir, fos) }
+                    streamFileDownload(out, tmpZip, "application/zip", "$id-world.zip")
+                } finally {
+                    tmpZip.delete()
+                }
+            }
+            else -> writeJson(out, 400, JSONObject().put("ok", false).put("error", "Tipo de descarga no válido"))
+        }
+    }
+
+    private fun handleBinaryUpload(
+        out: OutputStream,
+        input: BufferedInputStream,
+        path: String,
+        query: Map<String, String>,
+        contentLen: Long
+    ) {
+        val id = resolveServerId(query["serverId"] ?: "")
+        if (id.isEmpty() || repository.loadServer(id) == null) {
+            writeJson(out, 404, JSONObject().put("ok", false).put("error", "Servidor no encontrado"))
+            return
+        }
+        val maxAllowed = if (path.endsWith("upload-world")) MAX_WORLD_UPLOAD_BYTES else MAX_DATAPACK_UPLOAD_BYTES
+        if (contentLen <= 4L || contentLen > maxAllowed) {
+            writeJson(out, 400, JSONObject().put("ok", false).put("error", "Tamaño inválido (máx. ${maxAllowed / (1024 * 1024)} MB)"))
+            return
+        }
+        if (path.endsWith("upload-world")) {
+            val st = serverManager.getState(id).status
+            if (st != ServerStatus.STOPPED && st != ServerStatus.ERROR) {
+                writeJson(out, 400, JSONObject().put("ok", false).put("error", "Detén el servidor antes de subir un mundo"))
+                return
+            }
+        }
+        val dir = repository.serverDir(id)
+        val tempFile = File(dir, ".web_upload_${System.currentTimeMillis()}.zip")
+        try {
+            var remaining = contentLen
+            val buf = ByteArray(16 * 1024)
+            FileOutputStream(tempFile).use { fos ->
+                while (remaining > 0L) {
+                    val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                    val n = input.read(buf, 0, toRead)
+                    if (n <= 0) break
+                    fos.write(buf, 0, n)
+                    remaining -= n
+                }
+            }
+            if (remaining > 0L) {
+                writeJson(out, 400, JSONObject().put("ok", false).put("error", "Subida incompleta"))
+                return
+            }
+            val magic = ByteArray(4)
+            val mRead = FileInputStream(tempFile).use { it.read(magic) }
+            val isZip = mRead == 4 && magic[0] == 0x50.toByte() && magic[1] == 0x4B.toByte() &&
+                (magic[2] == 0x03.toByte() || magic[2] == 0x05.toByte())
+            if (!isZip) {
+                writeJson(out, 400, JSONObject().put("ok", false).put("error", "El archivo no es un .zip válido"))
+                return
+            }
+
+            if (path.endsWith("upload-datapack")) {
+                val rawFn = query["filename"]?.ifBlank { "datapack.zip" } ?: "datapack.zip"
+                val safeName = rawFn.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    .let { if (it.endsWith(".zip", true)) it else "$it.zip" }
+                val dpDir = File(dir, "world/datapacks").apply { mkdirs() }
+                val dest = File(dpDir, safeName)
+                if (dest.exists()) dest.delete()
+                if (!tempFile.renameTo(dest)) {
+                    tempFile.copyTo(dest, overwrite = true)
+                }
+                if (serverManager.getState(id).status == ServerStatus.ONLINE) {
+                    serverManager.runCommand(id, "reload") {}
+                    writeJson(out, 200, JSONObject().put("ok", true).put("message", "Datapack $safeName subido y /reload ejecutado"))
+                } else {
+                    writeJson(out, 200, JSONObject().put("ok", true).put("message", "Datapack $safeName instalado en world/datapacks/"))
+                }
+            } else {
+                val (ok, msg) = FileInputStream(tempFile).use { fis ->
+                    repository.importWorldZipFromStream(id, fis)
+                }
+                writeJson(out, if (ok) 200 else 400, JSONObject().put("ok", ok).put("message", msg))
+            }
+        } catch (e: Exception) {
+            writeJson(out, 500, JSONObject().put("ok", false).put("error", "Error al procesar subida: ${e.message}"))
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    private fun streamFileDownload(out: OutputStream, file: File, contentType: String, downloadName: String) {
+        val safeDl = downloadName.replace("\"", "").replace("\r", "").replace("\n", "")
+        val sb = StringBuilder()
+        sb.append("HTTP/1.1 200 OK\r\n")
+        sb.append("Content-Type: ").append(contentType).append("\r\n")
+        sb.append("Content-Length: ").append(file.length()).append("\r\n")
+        sb.append("Content-Disposition: attachment; filename=\"").append(safeDl).append("\"\r\n")
+        sb.append("Cache-Control: no-store\r\n")
+        sb.append("Connection: close\r\n\r\n")
+        out.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
+        val buf = ByteArray(16 * 1024)
+        FileInputStream(file).use { fis ->
+            while (true) {
+                val n = fis.read(buf)
+                if (n <= 0) break
+                out.write(buf, 0, n)
+            }
+        }
+        out.flush()
     }
 
     private fun isAuthenticated(headers: Map<String, String>): Boolean {
@@ -590,6 +959,8 @@ class LocalWebPanelServer(
 
     companion object {
         private const val MAX_BODY_BYTES = 64 * 1024
+        private const val MAX_DATAPACK_UPLOAD_BYTES = 64L * 1024L * 1024L
+        private const val MAX_WORLD_UPLOAD_BYTES = 256L * 1024L * 1024L
         private const val SESSION_TTL_MS = 12 * 60 * 60 * 1000L
 
         private val PANEL_HTML = """
@@ -662,6 +1033,7 @@ button.panic-on{background:#4a1c26;border-color:var(--err);color:#ffd5db;font-we
       </div>
       <div class="row">
         <span id="addrBadge" class="pill mono"></span>
+        <button onclick="copyInvite()">Copiar invitación</button>
         <button id="btnLogout">Salir</button>
       </div>
     </div>
@@ -705,7 +1077,50 @@ button.panic-on{background:#4a1c26;border-color:var(--err);color:#ffd5db;font-we
       <div class="radar-wrap">
         <canvas id="radarCanvas" class="radar-canvas"></canvas>
         <div id="radarCoords" class="coord-list"><span class="sub">Sin jugadores conectados para mostrar en el radar.</span></div>
+        <div id="waypointsBar" class="coord-list"></div>
       </div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px">
+        <div style="font-weight:600">Histórico (TPS · Temp · RAM · Batería y Consumo)</div>
+        <div class="row">
+          <select id="histRange" style="padding:5px 10px;font-size:12.5px">
+            <option value="24h">Últimas 24 h</option>
+            <option value="7d">Últimos 7 días</option>
+          </select>
+          <select id="histMetric" style="padding:5px 10px;font-size:12.5px">
+            <option value="tps">TPS</option>
+            <option value="temp">Temperatura (°C)</option>
+            <option value="ram">RAM server (MB)</option>
+            <option value="batt">Batería (%)</option>
+            <option value="ma">Consumo (mA)</option>
+            <option value="w">Potencia enchufe (W)</option>
+          </select>
+        </div>
+      </div>
+      <canvas id="histCanvas" class="radar-canvas" style="height:210px"></canvas>
+      <div id="histSummary" class="sub mono" style="margin-top:8px">Recogiendo muestras cada 5 min…</div>
+    </div>
+
+    <div class="card">
+      <div style="font-weight:600;margin-bottom:8px">Salón de la Fama (Estadísticas del mundo)</div>
+      <div id="hofBox" class="sub">Cargando estadísticas…</div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px">
+        <div style="font-weight:600">Archivos y copias (sin cables)</div>
+        <div class="row">
+          <button onclick="dlFile('log','')">Descargar latest.log</button>
+          <button onclick="dlFile('world','')">Descargar mundo (.zip)</button>
+        </div>
+      </div>
+      <div class="row" style="margin-bottom:10px">
+        <label class="pill" style="cursor:pointer">Subir datapack (.zip): <input id="upDp" type="file" accept=".zip" style="border:none;padding:2px"></label>
+        <label class="pill" style="cursor:pointer">Subir mundo (.zip, detenido): <input id="upWorld" type="file" accept=".zip" style="border:none;padding:2px"></label>
+      </div>
+      <div id="filesBox" class="sub">Cargando archivos…</div>
     </div>
 
     <div class="card">
@@ -729,7 +1144,9 @@ let selectedId = '';
 let timer = null;
 let panicActive = false;
 let radarRange = 0; // 0 = auto-fit
-let lastRadar = {players:[], spawn:{x:0,z:0}};
+let lastRadar = {players:[], waypoints:[], spawn:{x:0,z:0}};
+let lastHistory = {samples:[], summary:{}};
+let slowTick = 0;
 const avatarCache = {};
 function getAvatar(name){
   if (!avatarCache[name]) {
@@ -753,10 +1170,20 @@ function radarZoom(factor){
 }
 function radarReset(){ radarRange = 0; drawRadar(); }
 function computeAutoRange(){
-  const pts = filteredRadarPlayers();
+  const pts = filteredRadarPlayers().concat(filteredRadarWaypoints());
   let maxDist = 120;
   for (const p of pts) maxDist = Math.max(maxDist, Math.abs(p.x), Math.abs(p.z));
   return Math.max(120, Math.ceil(maxDist * 1.35));
+}
+function filteredRadarWaypoints(){
+  const f = document.getElementById('radarDim').value;
+  return (lastRadar.waypoints||[]).filter(w => {
+    const d = (w.dimension||'overworld').toLowerCase();
+    if (f==='all') return true;
+    if (f==='nether') return d.includes('nether');
+    if (f==='end') return d.includes('end');
+    return !d.includes('nether') && !d.includes('end');
+  });
 }
 function filteredRadarPlayers(){
   const f = document.getElementById('radarDim').value;
@@ -824,6 +1251,27 @@ function drawRadar(){
   ctx.textAlign = 'left';
   ctx.fillText('Spawn (0, 0)', cx + 8, cy + 12);
 
+  // Waypoints as diamond pins
+  const wps = filteredRadarWaypoints();
+  for (const wp of wps) {
+    const wx = cx + wp.x * scale;
+    const wy = cy + wp.z * scale;
+    const col = dimColor(wp.dimension);
+    ctx.save();
+    ctx.translate(wx, wy);
+    ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = col;
+    ctx.fillRect(-5, -5, 10, 10);
+    ctx.strokeStyle = '#131118';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(-5, -5, 10, 10);
+    ctx.restore();
+    ctx.fillStyle = '#c7b7ff';
+    ctx.font = '11px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('◆ ' + wp.name, wx, wy - 10);
+  }
+
   // Players
   const players = filteredRadarPlayers();
   for (const p of players) {
@@ -863,6 +1311,105 @@ function drawRadar(){
     rc.innerHTML = players.map(p =>
       '<span class="coord-pill"><span class="dim-dot" style="background:'+dimColor(p.dimension)+'"></span><b>'+esc(p.name)+'</b> X:'+Math.round(p.x)+' Y:'+Math.round(p.y)+' Z:'+Math.round(p.z)+'</span>'
     ).join('');
+  }
+  const wb = document.getElementById('waypointsBar');
+  if (wb) {
+    if (!wps.length) wb.innerHTML = '';
+    else wb.innerHTML = wps.map(w => '<span class="coord-pill"><span class="dim-dot" style="background:'+dimColor(w.dimension)+'"></span>◆ <b>'+esc(w.name)+'</b> ('+w.x+', '+w.y+', '+w.z+') <button style="padding:2px 7px;font-size:11px" onclick="tpWp(\''+esc(w.id)+'\')">TP @a</button></span>').join('');
+  }
+}
+async function tpWp(wpId){
+  const r = await api('/api/waypoints', {serverId:selectedId, action:'tp', waypointId:wpId, target:'@a'});
+  if (r) toast(r.message || r.error || 'Hecho');
+}
+async function copyInvite(){
+  const r = await api('/api/invite?serverId='+encodeURIComponent(selectedId));
+  if (!r || !r.ok) return;
+  try { await navigator.clipboard.writeText(r.text); toast('Invitación copiada al portapapeles'); }
+  catch(_) { prompt('Copia la invitación:', r.text); }
+}
+function dlFile(kind, name){
+  let u = '/api/files/download?serverId='+encodeURIComponent(selectedId)+'&kind='+encodeURIComponent(kind);
+  if (name) u += '&name='+encodeURIComponent(name);
+  window.location.href = u;
+}
+function fmtBytes(b){
+  if (b >= 1073741824) return (b/1073741824).toFixed(2)+' GB';
+  if (b >= 1048576) return (b/1048576).toFixed(1)+' MB';
+  if (b >= 1024) return Math.round(b/1024)+' KB';
+  return b+' B';
+}
+function drawHistory(){
+  const canvas = document.getElementById('histCanvas');
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 600, h = canvas.clientHeight || 210;
+  if (canvas.width !== Math.round(w*dpr) || canvas.height !== Math.round(h*dpr)) {
+    canvas.width = Math.round(w*dpr); canvas.height = Math.round(h*dpr);
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#0e0c14'; ctx.fillRect(0, 0, w, h);
+  const metric = document.getElementById('histMetric').value;
+  const samples = lastHistory.samples || [];
+  if (samples.length < 2) {
+    ctx.fillStyle = '#8b829e'; ctx.font = '13px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('Aún no hay suficientes muestras históricas (se guardan cada 5 min).', w/2, h/2);
+    return;
+  }
+  const vals = samples.map(s => Number(s[metric] || 0));
+  let minV = Math.min(...vals), maxV = Math.max(...vals);
+  if (metric === 'tps') { minV = 0; maxV = 20; }
+  else if (metric === 'batt') { minV = 0; maxV = 100; }
+  else if (maxV - minV < 1) { maxV = minV + 1; }
+  const padL = 44, padR = 14, padT = 16, padB = 22;
+  const pw = w - padL - padR, ph = h - padT - padB;
+  ctx.strokeStyle = '#241f31'; ctx.lineWidth = 1;
+  for (let i=0;i<=4;i++){
+    const y = padT + ph*(i/4);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w-padR, y); ctx.stroke();
+    const lv = maxV - (maxV-minV)*(i/4);
+    ctx.fillStyle = '#6f6782'; ctx.font = '10.5px ui-monospace, monospace'; ctx.textAlign = 'right';
+    ctx.fillText(lv.toFixed(metric==='w'?1:0), padL-6, y+3);
+  }
+  const colMap = {tps:'#62d98e', temp:'#f5c26b', ram:'#c7b7ff', batt:'#5cd673', ma:'#ff8b6b', w:'#c7b7ff'};
+  const col = colMap[metric] || '#c7b7ff';
+  ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath();
+  for (let i=0;i<vals.length;i++){
+    const x = padL + (i/(vals.length-1))*pw;
+    const y = padT + (1 - (vals[i]-minV)/(maxV-minV))*ph;
+    if (i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+  }
+  ctx.stroke();
+}
+async function refreshSecondary(){
+  if (!selectedId) return;
+  const range = document.getElementById('histRange').value;
+  const [st, hist, fl] = await Promise.all([
+    api('/api/stats?serverId='+encodeURIComponent(selectedId)),
+    api('/api/history?serverId='+encodeURIComponent(selectedId)+'&range='+range),
+    api('/api/files/list?serverId='+encodeURIComponent(selectedId))
+  ]);
+  if (st && st.ok) {
+    const hb = document.getElementById('hofBox');
+    if (!st.players.length) hb.innerHTML = '<span class="sub">Todavía no hay estadísticas guardadas en este mundo.</span>';
+    else hb.innerHTML = st.players.map((p,idx)=>'<div class="player"><div class="pinfo"><span class="pill mono">#'+(idx+1)+'</span><img class="avatar" src="https://mc-heads.net/avatar/'+encodeURIComponent(p.name)+'/32" alt=""><div><b>'+esc(p.name)+'</b><div class="sub mono">'+esc(p.playTimeLabel)+' · '+p.blocksMined+' bloques · '+p.diamondsMined+' diamantes · '+p.mobKills+' mobs · '+p.deaths+' muertes · '+esc(p.distanceLabel)+'</div></div></div></div>').join('');
+  }
+  if (hist && hist.ok) {
+    lastHistory = hist;
+    const sm = hist.summary || {};
+    document.getElementById('histSummary').textContent = sm.sampleCount > 0
+      ? ('Muestras: '+sm.sampleCount+' · TPS med/mín: '+sm.avgTps+'/'+sm.minTps+' · Temp máx: '+sm.maxTempC+' °C · Batería med/mín: '+sm.avgBatteryPct+'%/'+sm.minBatteryPct+'% · Consumo: '+sm.avgDrawMa+' mA ('+sm.avgWallWatts+' W · '+sm.estimatedWh+' Wh ≈ '+sm.estimatedEur+' €)')
+      : 'Sin muestras todavía en este rango.';
+    drawHistory();
+  }
+  if (fl && fl.ok) {
+    const fb = document.getElementById('filesBox');
+    const bHtml = (fl.backups||[]).map(b=>'<div class="player"><span class="mono">'+esc(b.name)+' ('+fmtBytes(b.sizeBytes)+')</span><button onclick="dlFile(\'backup\',\''+esc(b.name)+'\')">Descargar .zip</button></div>').join('');
+    const dHtml = (fl.datapacks||[]).map(d=>'<span class="coord-pill">'+esc(d.name)+' ('+fmtBytes(d.sizeBytes)+')</span>').join('');
+    fb.innerHTML = '<div class="sub" style="margin-bottom:6px">Mundo: '+fmtBytes(fl.worldSizeBytes||0)+' · Datapacks ('+(fl.datapacks||[]).length+')</div>'
+      + (dHtml ? '<div class="coord-list" style="margin-bottom:10px">'+dHtml+'</div>' : '')
+      + (bHtml || '<div class="sub">Sin copias guardadas todavía.</div>');
   }
 }
 function toast(m){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',3200);}
@@ -931,9 +1478,25 @@ async function refresh(){
   if (nearBottom) cb.scrollTop = cb.scrollHeight;
   const rData = await api('/api/radar?serverId='+encodeURIComponent(selectedId));
   if (rData && rData.ok) { lastRadar = rData; drawRadar(); }
+  if (slowTick % 4 === 0) refreshSecondary();
+  slowTick++;
 }
 document.getElementById('radarDim').onchange = () => drawRadar();
-window.addEventListener('resize', drawRadar);
+document.getElementById('histRange').onchange = () => refreshSecondary();
+document.getElementById('histMetric').onchange = () => drawHistory();
+document.getElementById('upDp').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return; e.target.value = '';
+  toast('Subiendo datapack '+f.name+'…');
+  const r = await fetch('/api/files/upload-datapack?serverId='+encodeURIComponent(selectedId)+'&filename='+encodeURIComponent(f.name), {method:'POST', body:f});
+  const j = await r.json(); toast(j.message || j.error || 'Hecho'); refreshSecondary();
+};
+document.getElementById('upWorld').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return; e.target.value = '';
+  toast('Subiendo mundo '+f.name+'…');
+  const r = await fetch('/api/files/upload-world?serverId='+encodeURIComponent(selectedId), {method:'POST', body:f});
+  const j = await r.json(); toast(j.message || j.error || 'Hecho'); refreshSecondary();
+};
+window.addEventListener('resize', () => { drawRadar(); drawHistory(); });
 async function quick(action, target){
   const r = await api('/api/server/quick', {serverId:selectedId, action, target:target||''});
   if (r) { toast(r.message || (r.ok?'Hecho':r.error)); refresh(); }

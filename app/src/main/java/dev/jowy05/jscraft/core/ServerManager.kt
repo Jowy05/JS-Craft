@@ -24,6 +24,8 @@ import dev.jowy05.jscraft.model.ServerConfig
 import dev.jowy05.jscraft.model.ServerRuntimeState
 import dev.jowy05.jscraft.model.ServerStatus
 import dev.jowy05.jscraft.model.SuggestionResult
+import dev.jowy05.jscraft.model.TelemetrySample
+import dev.jowy05.jscraft.model.Waypoint
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -35,8 +37,10 @@ import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.Socket
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -47,7 +51,8 @@ import java.util.concurrent.TimeUnit
 class ServerManager(
     private val context: Context,
     private val repository: ServerRepository,
-    private val prefs: AppPrefs
+    private val prefs: AppPrefs,
+    private val historyStore: TelemetryHistoryStore
 ) {
     interface Listener {
         fun onServerStateChanged(serverId: String, state: ServerRuntimeState)
@@ -65,7 +70,14 @@ class ServerManager(
         var lastLowBatteryAlertMs: Long = 0L,
         @Volatile var manualStop: Boolean = false,
         @Volatile var emergencyStopping: Boolean = false,
-        @Volatile var thermalThrottled: Boolean = false
+        @Volatile var thermalThrottled: Boolean = false,
+        @Volatile var nightModeActive: Boolean = false,
+        @Volatile var shutdownAtMs: Long = 0L,
+        @Volatile var idleShutdownMinutes: Int = 0,
+        @Volatile var emptySinceMs: Long = 0L,
+        @Volatile var warned15m: Boolean = false,
+        @Volatile var warned5m: Boolean = false,
+        @Volatile var warned1m: Boolean = false
     )
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -277,6 +289,9 @@ class ServerManager(
                     serverRamMb = 0,
                     tunnelCaptchaUrl = null,
                     thermalThrottled = false,
+                    nightModeActive = false,
+                    shutdownAtMs = 0L,
+                    idleShutdownMinutes = 0,
                     crashRestartCount = if (willWatchdogRestart) recentCrashes else st.crashRestartCount,
                     lastError = if (wasStopping || code == 0 || isScheduledRestart) null else msg,
                     activityEvents = (listOf(ActivityEvent(t, msg, kind = "stop")) + st.activityEvents).take(60),
@@ -351,6 +366,7 @@ class ServerManager(
                         ActivityEvent(t, "$joined se ha conectado", kind = "join")
                     ) + next.activityEvents).take(60)
                 )
+                handlePlayerJoinedGreeting(serverId, joined)
             }
             if (left != null && next.onlinePlayers.any { it.equals(left, true) }) {
                 val players = next.onlinePlayers.filterNot { it.equals(left, true) }
@@ -379,6 +395,10 @@ class ServerManager(
                     ioExec.execute {
                         runCommand(serverId, "soulshale tunnel on confirm") {}
                     }
+                }
+                ioExec.execute {
+                    val telNow = readDeviceTelemetry()
+                    recordTelemetrySnapshot(serverId, 20.0, getState(serverId).serverRamMb, 0, telNow, force = true)
                 }
             } else if (next.status == ServerStatus.STARTING) {
                 val noNet = clean.contains("failed to lookup address information", true) ||
@@ -491,6 +511,9 @@ class ServerManager(
             )
             maybeHandleLowBattery(serverId, inst, status, players, tel)
             maybeHandleThermalProtection(serverId, inst, status, players, tel)
+            maybeHandleNightMode(serverId, inst, status, players)
+            maybeHandleShutdownTimer(serverId, inst, status, players)
+            recordTelemetrySnapshot(serverId, tps, rssMb, players, tel, force = false)
         } else if (rssMb > 0) {
             updateState(serverId) { st ->
                 st.copy(serverRamMb = rssMb, uptimeMinutes = uptimeMin)
@@ -635,14 +658,291 @@ class ServerManager(
                 )
             }
             ioExec.execute {
-                inst.controlClient?.request("run", mapOf("line" to "soulshale config reset performance.distances.view-distance", "source" to "admin"), timeoutMs = 4000)
-                inst.controlClient?.request("run", mapOf("line" to "soulshale config reset performance.distances.simulation-distance", "source" to "admin"), timeoutMs = 4000)
+                if (!inst.nightModeActive) {
+                    inst.controlClient?.request("run", mapOf("line" to "soulshale config reset performance.distances.view-distance", "source" to "admin"), timeoutMs = 4000)
+                    inst.controlClient?.request("run", mapOf("line" to "soulshale config reset performance.distances.simulation-distance", "source" to "admin"), timeoutMs = 4000)
+                }
                 if (onlinePlayersCount > 0) {
                     val chat = String.format(Locale.US, "[JS-Craft] Temperatura normal (%.1f °C): distancia de visión restaurada.", tel.batteryTempC)
                     sendChatBroadcast(inst, chat, "green", bold = false)
                 }
             }
         }
+    }
+
+    // -------------------------------------------------------------------------
+    // Welcome greeting on join (NO starter kit — greeting only)
+    // -------------------------------------------------------------------------
+    private fun handlePlayerJoinedGreeting(serverId: String, playerName: String) {
+        scheduler.schedule({
+            val inst = running[serverId] ?: return@schedule
+            val cfg = repository.loadServer(serverId) ?: inst.config
+            val alreadySeen = repository.hasSeenPlayer(serverId, playerName)
+            repository.markPlayerSeen(serverId, playerName)
+            if (!cfg.welcomeGreetingEnabled) return@schedule
+            if (alreadySeen && !cfg.welcomeGreetingEveryJoin) return@schedule
+            sendWelcomeGreetingInternal(inst, playerName, cfg.welcomeGreetingText)
+        }, 1200, TimeUnit.MILLISECONDS)
+    }
+
+    fun sendWelcomeGreeting(serverId: String, target: String = "@a", callback: ((Boolean, String) -> Unit)? = null) {
+        val inst = running[serverId]
+        if (inst == null) {
+            callback?.let { mainHandler.post { it(false, "Inicia el servidor primero") } }
+            return
+        }
+        val cfg = repository.loadServer(serverId) ?: inst.config
+        ioExec.execute {
+            sendWelcomeGreetingInternal(inst, target, cfg.welcomeGreetingText)
+            callback?.let { mainHandler.post { it(true, "Saludo enviado a $target") } }
+        }
+    }
+
+    private fun sendWelcomeGreetingInternal(inst: RunningInstance, target: String, rawMessage: String) {
+        val msg = rawMessage.trim().ifEmpty { ServerConfig.DEFAULT_WELCOME_GREETING }
+        val titleJson = JSONObject().put("text", "JS-Servers").put("color", "light_purple").put("bold", true).toString()
+        val subJson = JSONObject().put("text", msg).put("color", "gold").toString()
+        val chatJson = JSONObject().put("text", "[JS-Servers] $msg").put("color", "gold").put("bold", true).toString()
+        inst.controlClient?.request("run", mapOf("line" to "title $target times 10 85 20", "source" to "admin"), timeoutMs = 3000)
+        inst.controlClient?.request("run", mapOf("line" to "title $target subtitle $subJson", "source" to "admin"), timeoutMs = 3000)
+        inst.controlClient?.request("run", mapOf("line" to "title $target title $titleJson", "source" to "admin"), timeoutMs = 3000)
+        inst.controlClient?.request("run", mapOf("line" to "tellraw $target $chatJson", "source" to "admin"), timeoutMs = 3000)
+        inst.controlClient?.request("run", mapOf("line" to "playsound minecraft:entity.player.levelup master $target ~ ~ ~ 0.8 1.0", "source" to "admin"), timeoutMs = 3000)
+    }
+
+    // -------------------------------------------------------------------------
+    // Night Quiet Mode (active only when empty in window; immediately restores if anyone joins)
+    // -------------------------------------------------------------------------
+    private fun maybeHandleNightMode(
+        serverId: String,
+        inst: RunningInstance,
+        status: ServerStatus,
+        onlinePlayersCount: Int
+    ) {
+        if (status != ServerStatus.ONLINE) return
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val inWindow = isHourInNightWindow(hour, prefs.nightModeStartHour, prefs.nightModeEndHour)
+        val action = evaluateNightModeAction(
+            enabled = prefs.nightModeEnabled,
+            inWindow = inWindow,
+            onlineCount = onlinePlayersCount,
+            currentlyActive = inst.nightModeActive
+        )
+        if (action == "NONE") return
+        val t = nowTime()
+        if (action == "ENTER") {
+            inst.nightModeActive = true
+            updateState(serverId) { st ->
+                st.copy(
+                    nightModeActive = true,
+                    activityEvents = (listOf(
+                        ActivityEvent(t, "Modo noche activado", "Sin jugadores · visión reducida para ahorrar calor y consumo", "info")
+                    ) + st.activityEvents).take(60)
+                )
+            }
+            ioExec.execute {
+                inst.controlClient?.request("run", mapOf("line" to "soulshale config set performance.distances.view-distance 4", "source" to "admin"), timeoutMs = 4000)
+                inst.controlClient?.request("run", mapOf("line" to "soulshale config set performance.distances.simulation-distance 3", "source" to "admin"), timeoutMs = 4000)
+            }
+        } else if (action == "EXIT") {
+            inst.nightModeActive = false
+            val reason = if (onlinePlayersCount > 0) "Jugador conectado · vuelto a la normalidad" else "Fin de franja nocturna"
+            updateState(serverId) { st ->
+                st.copy(
+                    nightModeActive = false,
+                    activityEvents = (listOf(
+                        ActivityEvent(t, "Modo noche desactivado", reason, "start")
+                    ) + st.activityEvents).take(60)
+                )
+            }
+            ioExec.execute {
+                if (!inst.thermalThrottled) {
+                    inst.controlClient?.request("run", mapOf("line" to "soulshale config reset performance.distances.view-distance", "source" to "admin"), timeoutMs = 4000)
+                    inst.controlClient?.request("run", mapOf("line" to "soulshale config reset performance.distances.simulation-distance", "source" to "admin"), timeoutMs = 4000)
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Optional Shutdown Timer / Idle Shutdown (OFF by default unless activated)
+    // -------------------------------------------------------------------------
+    fun setShutdownTimer(serverId: String, minutesFromNow: Int) {
+        val inst = running[serverId] ?: return
+        val deadline = if (minutesFromNow > 0) System.currentTimeMillis() + minutesFromNow * 60_000L else 0L
+        inst.shutdownAtMs = deadline
+        inst.warned15m = false
+        inst.warned5m = false
+        inst.warned1m = false
+        updateState(serverId) { it.copy(shutdownAtMs = deadline) }
+        if (minutesFromNow > 0) {
+            ioExec.execute {
+                sendChatBroadcast(inst, "[JS-Craft] Apagado programado activado: el servidor cerrará en $minutesFromNow min.", "gold", bold = false)
+            }
+        }
+    }
+
+    fun setIdleShutdownTimer(serverId: String, minutesWhenEmpty: Int) {
+        val inst = running[serverId] ?: return
+        val mins = minutesWhenEmpty.coerceIn(0, 240)
+        inst.idleShutdownMinutes = mins
+        inst.emptySinceMs = if (mins > 0 && getState(serverId).onlineCount == 0) System.currentTimeMillis() else 0L
+        updateState(serverId) { it.copy(idleShutdownMinutes = mins) }
+    }
+
+    private fun maybeHandleShutdownTimer(
+        serverId: String,
+        inst: RunningInstance,
+        status: ServerStatus,
+        onlinePlayersCount: Int
+    ) {
+        if (status != ServerStatus.ONLINE || inst.manualStop || inst.emergencyStopping) return
+        val now = System.currentTimeMillis()
+        if (onlinePlayersCount > 0) {
+            inst.emptySinceMs = 0L
+        } else if (inst.idleShutdownMinutes > 0 && inst.emptySinceMs == 0L) {
+            inst.emptySinceMs = now
+        }
+
+        val fixedDeadline = inst.shutdownAtMs
+        val idleDeadline = if (inst.idleShutdownMinutes > 0 && onlinePlayersCount == 0 && inst.emptySinceMs > 0L) {
+            inst.emptySinceMs + inst.idleShutdownMinutes * 60_000L
+        } else 0L
+
+        val deadline = when {
+            fixedDeadline > 0L && idleDeadline > 0L -> minOf(fixedDeadline, idleDeadline)
+            fixedDeadline > 0L -> fixedDeadline
+            else -> idleDeadline
+        }
+        if (deadline <= 0L) return
+
+        val remainingMs = deadline - now
+        if (fixedDeadline > 0L && onlinePlayersCount > 0) {
+            if (remainingMs in 60_001L..900_000L && remainingMs <= 15 * 60_000L && !inst.warned15m && remainingMs > 5 * 60_000L) {
+                inst.warned15m = true
+                ioExec.execute { sendChatBroadcast(inst, "[JS-Craft] El servidor se guardará y apagará en 15 minutos.", "gold", bold = true) }
+            } else if (remainingMs in 60_001L..300_000L && !inst.warned5m) {
+                inst.warned5m = true
+                ioExec.execute { sendChatBroadcast(inst, "[JS-Craft] El servidor se guardará y apagará en 5 minutos.", "gold", bold = true) }
+            } else if (remainingMs in 1L..60_000L && !inst.warned1m) {
+                inst.warned1m = true
+                ioExec.execute { sendChatBroadcast(inst, "[JS-Craft] Último aviso: el servidor se apagará en 1 minuto.", "red", bold = true) }
+            }
+        }
+        if (remainingMs <= 0L) {
+            val isIdleStop = idleDeadline > 0L && (fixedDeadline == 0L || idleDeadline <= fixedDeadline)
+            inst.shutdownAtMs = 0L
+            inst.idleShutdownMinutes = 0
+            ioExec.execute {
+                val reason = if (isIdleStop) "Sin jugadores (temporizador de inactividad)" else "Temporizador de apagado cumplido"
+                if (onlinePlayersCount > 0) {
+                    sendChatBroadcast(inst, "[JS-Craft] Tiempo cumplido: guardando y apagando el servidor…", "red", bold = true)
+                }
+                val t = nowTime()
+                updateState(serverId) { st ->
+                    st.copy(
+                        shutdownAtMs = 0L,
+                        idleShutdownMinutes = 0,
+                        activityEvents = (listOf(ActivityEvent(t, "Apagado programado", reason, "stop")) + st.activityEvents).take(60)
+                    )
+                }
+                inst.controlClient?.request("save", timeoutMs = 10000)
+                stopServer(serverId, clearResumeFlag = true)
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Waypoints capture & teleportation
+    // -------------------------------------------------------------------------
+    fun capturePlayerWaypoint(
+        serverId: String,
+        playerName: String,
+        waypointName: String,
+        callback: (Boolean, String, Waypoint?) -> Unit
+    ) {
+        val inst = running[serverId]
+        if (inst == null) {
+            mainHandler.post { callback(false, "Inicia el servidor primero", null) }
+            return
+        }
+        ioExec.execute {
+            val resp = inst.controlClient?.request(
+                "run",
+                mapOf("line" to "data get entity $playerName Pos", "source" to "admin"),
+                timeoutMs = 2500
+            )
+            val lines = resp?.optJSONArray("feedback")?.let { arr ->
+                (0 until arr.length()).map { arr.optString(it) }
+            } ?: emptyList()
+            val pos = parseEntityPosOutput(lines)
+            if (pos == null) {
+                mainHandler.post { callback(false, "No se pudo leer la posición de $playerName", null) }
+                return@execute
+            }
+            val dim = fetchPlayerMeta(inst)[playerName.lowercase(Locale.ROOT)]?.third?.ifBlank { "overworld" } ?: "overworld"
+            val wp = Waypoint(
+                id = UUID.randomUUID().toString().take(8),
+                name = waypointName.trim().ifEmpty { "Punto de $playerName" },
+                x = kotlin.math.round(pos.first).toInt(),
+                y = kotlin.math.round(pos.second).toInt(),
+                z = kotlin.math.round(pos.third).toInt(),
+                dimension = normalizeDimension(dim)
+            )
+            repository.saveWaypoint(serverId, wp)
+            mainHandler.post { callback(true, "Waypoint «${wp.name}» guardado (${wp.x}, ${wp.y}, ${wp.z})", wp) }
+        }
+    }
+
+    fun teleportToWaypoint(serverId: String, target: String, wp: Waypoint, callback: (Boolean, String) -> Unit) {
+        val inst = running[serverId]
+        if (inst == null) {
+            mainHandler.post { callback(false, "Inicia el servidor primero") }
+            return
+        }
+        val dimId = when (normalizeDimension(wp.dimension)) {
+            "the_nether" -> "minecraft:the_nether"
+            "the_end" -> "minecraft:the_end"
+            else -> "minecraft:overworld"
+        }
+        val cmd = "execute in $dimId run tp $target ${wp.x} ${wp.y} ${wp.z}"
+        runCommand(serverId, cmd) { fb ->
+            val (ok, msg) = translateCommandFeedback(cmd, fb)
+            callback(ok, if (ok) "Teletransportado a «${wp.name}» (${wp.x}, ${wp.y}, ${wp.z})" else msg)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Telemetry History (24h / 7d including battery % & power draw mA / W)
+    // -------------------------------------------------------------------------
+    private fun recordTelemetrySnapshot(
+        serverId: String,
+        tps: Double,
+        rssMb: Int,
+        players: Int,
+        tel: DeviceTelemetry,
+        force: Boolean
+    ) {
+        val drawMa = when {
+            !tel.batteryPlugged && tel.batteryCurrentMa in 25..4500 -> tel.batteryCurrentMa
+            prefs.measuredDischargeMaActive in 30..4500 -> prefs.measuredDischargeMaActive
+            else -> fallbackBaselineMa(true, screenSaverActive)
+        }
+        val wallW = computePowerCost(drawMa, prefs.electricityPriceEurKwh.toDouble(), 24, false).wallWatts.toFloat()
+        val sample = TelemetrySample(
+            timestampMs = System.currentTimeMillis(),
+            serverId = serverId,
+            tps = tps.toFloat(),
+            serverRamMb = rssMb,
+            availRamMb = tel.availRamMb,
+            players = players,
+            tempC = tel.batteryTempC,
+            batteryPct = tel.batteryPct,
+            batteryPlugged = tel.batteryPlugged,
+            drawMa = drawMa,
+            wallWatts = wallW
+        )
+        if (force) historyStore.recordNow(sample) else historyStore.recordIfDue(sample)
     }
 
     private fun sendChatBroadcast(inst: RunningInstance, plainMsg: String, color: String, bold: Boolean) {
@@ -1836,6 +2136,37 @@ class ServerManager(
                 okCheck(value) -> HealthStatus.OK
                 warnCheck(value) -> HealthStatus.WARN
                 else -> HealthStatus.ERROR
+            }
+        }
+
+        fun isHourInNightWindow(hour: Int, startHour: Int, endHour: Int): Boolean {
+            val h = hour.coerceIn(0, 23)
+            val s = startHour.coerceIn(0, 23)
+            val e = endHour.coerceIn(0, 23)
+            if (s == e) return false
+            return if (s < e) h in s until e else (h >= s || h < e)
+        }
+
+        fun evaluateNightModeAction(
+            enabled: Boolean,
+            inWindow: Boolean,
+            onlineCount: Int,
+            currentlyActive: Boolean
+        ): String {
+            if (!enabled) return if (currentlyActive) "EXIT" else "NONE"
+            return when {
+                currentlyActive && (onlineCount > 0 || !inWindow) -> "EXIT"
+                !currentlyActive && inWindow && onlineCount == 0 -> "ENTER"
+                else -> "NONE"
+            }
+        }
+
+        fun normalizeDimension(dim: String): String {
+            val lower = dim.lowercase(Locale.ROOT)
+            return when {
+                lower.contains("nether") -> "the_nether"
+                lower.contains("end") -> "the_end"
+                else -> "overworld"
             }
         }
 

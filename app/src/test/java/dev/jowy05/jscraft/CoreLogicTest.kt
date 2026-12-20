@@ -2,8 +2,12 @@ package dev.jowy05.jscraft
 
 import dev.jowy05.jscraft.core.ModrinthCatalog
 import dev.jowy05.jscraft.core.ServerManager
+import dev.jowy05.jscraft.core.ServerRepository
+import dev.jowy05.jscraft.core.TelemetryHistoryStore
+import dev.jowy05.jscraft.core.WorldStatsReader
 import dev.jowy05.jscraft.model.HealthStatus
 import dev.jowy05.jscraft.model.ServerConfig
+import dev.jowy05.jscraft.model.TelemetrySample
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -239,5 +243,103 @@ class CoreLogicTest {
         assertEquals(HealthStatus.OK, ServerManager.evaluateHealthSeverity(35.0, { it in 1.0..90.0 }, { it in 90.0..220.0 }))
         assertEquals(HealthStatus.WARN, ServerManager.evaluateHealthSeverity(140.0, { it in 1.0..90.0 }, { it in 90.0..220.0 }))
         assertEquals(HealthStatus.ERROR, ServerManager.evaluateHealthSeverity(-1.0, { it in 1.0..90.0 }, { it in 90.0..220.0 }))
+    }
+
+    @Test
+    fun parsesVanillaAndSoulshalePlayerStatsJson() {
+        val sampleJson = """
+            {
+              "stats": {
+                "minecraft:custom": {
+                  "minecraft:play_time": 180000,
+                  "minecraft:mob_kills": 42,
+                  "minecraft:deaths": 3,
+                  "minecraft:walk_one_cm": 150000,
+                  "minecraft:sprint_one_cm": 200000
+                },
+                "minecraft:mined": {
+                  "minecraft:stone": 400,
+                  "minecraft:diamond_ore": 6,
+                  "minecraft:deepslate_diamond_ore": 11
+                }
+              }
+            }
+        """.trimIndent()
+        val e = WorldStatsReader.parseStatsJson("abc-123", "JugaDor05", sampleJson)
+        assertNotNull(e)
+        assertEquals(150, e!!.playTimeMinutes) // 180000 / 1200 = 150 min (2h 30m)
+        assertEquals("2h 30m", WorldStatsReader.formatPlayTime(e.playTimeMinutes))
+        assertEquals(417L, e.blocksMined)
+        assertEquals(17L, e.diamondsMined)
+        assertEquals(42L, e.mobKills)
+        assertEquals(3L, e.deaths)
+        assertEquals(3500L, e.distanceMeters)
+        assertEquals("3.5 km", WorldStatsReader.formatDistance(e.distanceMeters))
+    }
+
+    @Test
+    fun nightModeEntersOnlyWhenEmptyAndImmediatelyExitsWhenPlayerJoins() {
+        // Same-day window 02:00..10:00
+        assertTrue(ServerManager.isHourInNightWindow(3, 2, 10))
+        assertFalse(ServerManager.isHourInNightWindow(10, 2, 10))
+        assertFalse(ServerManager.isHourInNightWindow(22, 2, 10))
+        // Midnight wrap window 23:00..07:00
+        assertTrue(ServerManager.isHourInNightWindow(23, 23, 7))
+        assertTrue(ServerManager.isHourInNightWindow(4, 23, 7))
+        assertFalse(ServerManager.isHourInNightWindow(12, 23, 7))
+
+        // Behavior: enter only when enabled + in window + 0 players
+        assertEquals("ENTER", ServerManager.evaluateNightModeAction(true, true, 0, false))
+        assertEquals("NONE", ServerManager.evaluateNightModeAction(true, true, 1, false))
+        // If active and a player joins -> IMMEDIATELY EXIT back to normal!
+        assertEquals("EXIT", ServerManager.evaluateNightModeAction(true, true, 1, true))
+        // If window ends -> EXIT
+        assertEquals("EXIT", ServerManager.evaluateNightModeAction(true, false, 0, true))
+        // If disabled while active -> EXIT
+        assertEquals("EXIT", ServerManager.evaluateNightModeAction(false, true, 0, true))
+    }
+
+    @Test
+    fun telemetryHistoryCsvRoundTripAndEnergyIntegrationWork() {
+        val t0 = 1_700_000_000_000L
+        val s1 = TelemetrySample(t0, "ejemplo", 20.0f, 180, 1400, 2, 34.5f, 85, true, 320, 1.80f)
+        val s2 = TelemetrySample(t0 + 10 * 60_000L, "ejemplo", 19.6f, 210, 1350, 3, 36.5f, 80, false, 400, 2.20f)
+        val line = TelemetryHistoryStore.formatCsvLine(s1)
+        val parsed = TelemetryHistoryStore.parseCsvLine(line)
+        assertNotNull(parsed)
+        assertEquals(s1.timestampMs, parsed!!.timestampMs)
+        assertEquals(s1.batteryPct, parsed.batteryPct)
+        assertEquals(s1.drawMa, parsed.drawMa)
+        assertEquals(s1.wallWatts, parsed.wallWatts, 0.01f)
+
+        // 10 min at average 2.00 W = 2.00 * (10/60) = 0.3333 Wh
+        val summary = TelemetryHistoryStore.summarize(listOf(s1, s2), 0.204)
+        assertEquals(2, summary.sampleCount)
+        assertEquals(19.8f, summary.avgTps, 0.05f)
+        assertEquals(3, summary.maxPlayers)
+        assertEquals(36.5f, summary.maxTempC, 0.05f)
+        assertEquals(80, summary.minBatteryPct)
+        assertEquals(360, summary.avgDrawMa)
+        assertEquals(0.333, summary.estimatedWh, 0.01)
+    }
+
+    @Test
+    fun defaultWelcomeGreetingAndInviteCardMatchExactSpec() {
+        val cfg = ServerConfig(id = "ejemplo", name = "Ejemplo", bedrockEnabled = true, whitelist = true)
+        assertEquals("Bienvenido al server gracias por confiar en JS-Servers", cfg.welcomeGreetingText)
+        assertTrue(cfg.welcomeGreetingEnabled)
+
+        val invite = ServerRepository.formatServerInvite(
+            cfg = cfg,
+            tunnelAddress = "ejemplo.tunnel.soulshale.org",
+            localIp = "192.168.1.50",
+            onlineCount = 3,
+            isOnline = true,
+            datapackNames = listOf("towns-and-towers", "nullscape")
+        )
+        assertTrue(invite.contains("ejemplo.tunnel.soulshale.org"))
+        assertTrue(invite.contains("19132"))
+        assertTrue(invite.contains("towns-and-towers"))
+        assertTrue(invite.contains("3/8"))
     }
 }

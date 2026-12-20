@@ -15,15 +15,21 @@ import android.widget.Toast
 import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
 import dev.jowy05.jscraft.core.ServerManager
+import dev.jowy05.jscraft.core.TelemetryHistoryStore
+import dev.jowy05.jscraft.core.WorldStatsReader
 import dev.jowy05.jscraft.model.DeviceTelemetry
 import dev.jowy05.jscraft.model.HealthCheckItem
 import dev.jowy05.jscraft.model.HealthStatus
 import dev.jowy05.jscraft.model.ServerConfig
 import dev.jowy05.jscraft.model.ServerRuntimeState
 import dev.jowy05.jscraft.model.ServerStatus
+import dev.jowy05.jscraft.model.Waypoint
+import dev.jowy05.jscraft.ui.views.HistoryChartView
+import dev.jowy05.jscraft.ui.views.PlayerAvatarView
 import dev.jowy05.jscraft.ui.views.QrCodeView
 import java.security.SecureRandom
 import java.util.Locale
+import java.util.UUID
 
 class ServerAdminPanels(
     private val activity: ServerDetailActivity
@@ -42,6 +48,9 @@ class ServerAdminPanels(
     private var scheduleOutput = ""
     private var worldBorderOutput = ""
     private var lastHealthChecks: List<HealthCheckItem> = emptyList()
+    private var hofSortMode = "time" // time | blocks | diamonds | mobs | dist
+    private var historyHours = 24
+    private var historyMetric = "tps" // tps | temp | ram | batt | ma | w
 
     private fun wrapScroll(content: LinearLayout): View {
         return ScrollView(activity).apply {
@@ -1003,7 +1012,80 @@ class ServerAdminPanels(
             list.addView(consoleBox(worldBorderOutput, "Limitar el borde del mundo (ej. 2000 o 4000 bloques) evita que el mapa crezca demasiado y mantiene fluida la RAM del móvil."))
             list.addView(Ui.divider(activity))
 
-            // 4. Quick server rotation
+            // 4. Optional Shutdown Timer / Idle Shutdown (OFF by default!)
+            list.addView(TextView(activity).apply {
+                text = "Temporizador de apagado (desactivado por defecto)"
+                setTextColor(activity.getColor(R.color.text_secondary))
+                textSize = 13f
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 6))
+            })
+            val remFixedMin = if (curState.shutdownAtMs > System.currentTimeMillis()) {
+                ((curState.shutdownAtMs - System.currentTimeMillis()) / 60_000L).toInt().coerceAtLeast(1)
+            } else 0
+            val timerStatusText = when {
+                remFixedMin > 0 -> "Apagado programado activo: quedan ~$remFixedMin min (con avisos en el chat)"
+                else -> "Desactivado · el servidor seguirá encendido hasta que lo detengas"
+            }
+            list.addView(TextView(activity).apply {
+                text = timerStatusText
+                setTextColor(activity.getColor(if (remFixedMin > 0) R.color.status_starting else R.color.text_tertiary))
+                textSize = 12.5f
+                setPadding(Ui.dp(activity, 16), 0, Ui.dp(activity, 16), Ui.dp(activity, 8))
+            })
+            val timerRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                val m = Ui.dp(activity, 16)
+                setPadding(m, 0, m, Ui.dp(activity, 8))
+                val opts = listOf("30m" to 30, "1h" to 60, "2h" to 120, "3h" to 180, "Off" to 0)
+                for ((idx, pair) in opts.withIndex()) {
+                    addView(actionBtn(pair.first, primary = (pair.second == 0 && remFixedMin == 0)) {
+                        if (!online) {
+                            Toast.makeText(activity, "Inicia el servidor para activar el temporizador", Toast.LENGTH_SHORT).show()
+                            return@actionBtn
+                        }
+                        app.serverManager.setShutdownTimer(cfg.id, pair.second)
+                        Toast.makeText(
+                            activity,
+                            if (pair.second > 0) "Apagado programado en ${pair.first}" else "Temporizador cancelado",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        rebuild()
+                    }.apply {
+                        textSize = 12.5f
+                        val pv = Ui.dp(activity, 9)
+                        setPadding(Ui.dp(activity, 4), pv, Ui.dp(activity, 4), pv)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (idx > 0) marginStart = Ui.dp(activity, 5)
+                        }
+                    })
+                }
+            }
+            list.addView(timerRow)
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_clock,
+                "Apagar cuando se vayan todos",
+                if (curState.idleShutdownMinutes > 0) "Guardará y apagará tras ${curState.idleShutdownMinutes} min sin jugadores"
+                else "Desactivado (no viene activado por defecto)",
+                trailingText = if (curState.idleShutdownMinutes > 0) "${curState.idleShutdownMinutes} min" else "Off"
+            ) {
+                if (!online) {
+                    Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+                    return@navRow
+                }
+                val labels = arrayOf("Desactivado", "Tras 15 min vacío", "Tras 30 min vacío", "Tras 60 min vacío")
+                val vals = intArrayOf(0, 15, 30, 60)
+                AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Apagar si se queda vacío")
+                    .setItems(labels) { _, i ->
+                        app.serverManager.setIdleShutdownTimer(cfg.id, vals[i])
+                        Toast.makeText(activity, if (vals[i] > 0) "Se apagará tras ${vals[i]} min vacío" else "Apagado por inactividad desactivado", Toast.LENGTH_SHORT).show()
+                        rebuild()
+                    }.show()
+            })
+            list.addView(Ui.divider(activity))
+
+            // 5. Quick server rotation
             list.addView(Ui.navRow(
                 activity,
                 R.drawable.ic_server_stack,
@@ -1145,6 +1227,432 @@ class ServerAdminPanels(
                 renderChecks(fresh, loading = false)
             }
         }
+        return wrapScroll(list)
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. SALÓN DE LA FAMA (estadísticas Vanilla desde world/players/stats/)
+    // -------------------------------------------------------------------------
+    fun buildHallOfFame(cfg: ServerConfig): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        fun rebuild() {
+            list.removeAllViews()
+            val raw = WorldStatsReader.loadHallOfFame(
+                app.repository.serverDir(cfg.id),
+                app.repository.loadKnownPlayerUuids(cfg.id)
+            )
+            val sorted = when (hofSortMode) {
+                "blocks" -> raw.sortedByDescending { it.blocksMined }
+                "diamonds" -> raw.sortedByDescending { it.diamondsMined }
+                "mobs" -> raw.sortedByDescending { it.mobKills }
+                "dist" -> raw.sortedByDescending { it.distanceMeters }
+                else -> raw.sortedByDescending { it.playTimeMinutes }
+            }
+
+            // Sort chips
+            val chipsRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                val m = Ui.dp(activity, 16)
+                setPadding(m, Ui.dp(activity, 12), m, Ui.dp(activity, 10))
+                val tabs = listOf(
+                    "time" to "Tiempo",
+                    "blocks" to "Bloques",
+                    "diamonds" to "Diam.",
+                    "mobs" to "Mobs",
+                    "dist" to "Dist."
+                )
+                for ((idx, pair) in tabs.withIndex()) {
+                    addView(actionBtn(pair.second, primary = hofSortMode == pair.first) {
+                        hofSortMode = pair.first
+                        rebuild()
+                    }.apply {
+                        textSize = 11.5f
+                        val pv = Ui.dp(activity, 8)
+                        setPadding(Ui.dp(activity, 4), pv, Ui.dp(activity, 4), pv)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (idx > 0) marginStart = Ui.dp(activity, 5)
+                        }
+                    })
+                }
+            }
+            list.addView(chipsRow)
+            list.addView(Ui.divider(activity))
+
+            if (sorted.isEmpty()) {
+                list.addView(TextView(activity).apply {
+                    text = "Todavía no hay estadísticas guardadas en este mundo.\n\nEn cuanto los jugadores entren y el mundo guarde, aparecerán aquí sus horas jugadas, bloques picados, diamantes, mobs y distancia recorrida sin gastar RAM del servidor."
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    textSize = 13.5f
+                    setPadding(Ui.dp(activity, 18), Ui.dp(activity, 24), Ui.dp(activity, 18), Ui.dp(activity, 16))
+                })
+                return
+            }
+
+            for ((idx, p) in sorted.withIndex()) {
+                val highlight = when (hofSortMode) {
+                    "blocks" -> "${p.blocksMined} blq"
+                    "diamonds" -> "${p.diamondsMined} diam"
+                    "mobs" -> "${p.mobKills} mobs"
+                    "dist" -> WorldStatsReader.formatDistance(p.distanceMeters)
+                    else -> WorldStatsReader.formatPlayTime(p.playTimeMinutes)
+                }
+                val row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(Ui.dp(activity, 16), Ui.dp(activity, 12), Ui.dp(activity, 16), Ui.dp(activity, 12))
+                    addView(TextView(activity).apply {
+                        text = "#${idx + 1}"
+                        setTextColor(activity.getColor(if (idx == 0) R.color.status_starting else R.color.text_tertiary))
+                        textSize = 14f
+                        setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                        layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 30), ViewGroup.LayoutParams.WRAP_CONTENT)
+                    })
+                    addView(PlayerAvatarView(activity).apply {
+                        setPlayerName(p.name)
+                        val sz = Ui.dp(activity, 34)
+                        layoutParams = LinearLayout.LayoutParams(sz, sz).apply { marginEnd = Ui.dp(activity, 12) }
+                    })
+                    addView(LinearLayout(activity).apply {
+                        orientation = LinearLayout.VERTICAL
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        addView(TextView(activity).apply {
+                            text = p.name
+                            setTextColor(activity.getColor(R.color.text_primary))
+                            textSize = 15f
+                            setTypeface(null, Typeface.BOLD)
+                        })
+                        addView(TextView(activity).apply {
+                            text = "${WorldStatsReader.formatPlayTime(p.playTimeMinutes)} · ${p.blocksMined} bloques · ${p.diamondsMined} diam. · ${p.mobKills} mobs · ${p.deaths} muertes · ${WorldStatsReader.formatDistance(p.distanceMeters)}"
+                            setTextColor(activity.getColor(R.color.text_secondary))
+                            textSize = 11.5f
+                            typeface = Typeface.MONOSPACE
+                        })
+                    })
+                    addView(TextView(activity).apply {
+                        text = highlight
+                        setTextColor(activity.getColor(R.color.accent))
+                        textSize = 13f
+                        setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                        setPadding(Ui.dp(activity, 8), 0, 0, 0)
+                    })
+                }
+                list.addView(row)
+                list.addView(Ui.divider(activity))
+            }
+        }
+
+        rebuild()
+        return wrapScroll(list)
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. WAYPOINTS / PUNTOS DE INTERÉS (TP en 1 toque + pines en Radar 2D)
+    // -------------------------------------------------------------------------
+    fun buildWaypoints(cfg: ServerConfig, state: ServerRuntimeState): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val online = state.status == ServerStatus.ONLINE
+
+        fun promptManualWaypoint(onSaved: () -> Unit) {
+            val etName = EditText(activity).apply {
+                hint = "Nombre (ej. Aldea Spawn, Portal End)"
+                setTextColor(activity.getColor(R.color.text_primary))
+                setBackgroundResource(R.drawable.bg_input)
+                val p = Ui.dp(activity, 10); setPadding(p, p, p, p)
+            }
+            val etCoords = EditText(activity).apply {
+                hint = "Coordenadas X Y Z (ej. 120 72 -45)"
+                setTextColor(activity.getColor(R.color.text_primary))
+                setBackgroundResource(R.drawable.bg_input)
+                val p = Ui.dp(activity, 10); setPadding(p, p, p, p)
+            }
+            var dim = "overworld"
+            val tvDim = TextView(activity).apply {
+                text = "Dimensión: Overworld (toca para cambiar)"
+                setTextColor(activity.getColor(R.color.accent))
+                textSize = 13f
+                setPadding(0, Ui.dp(activity, 10), 0, 0)
+                setOnClickListener {
+                    dim = when (dim) {
+                        "overworld" -> "the_nether"
+                        "the_nether" -> "the_end"
+                        else -> "overworld"
+                    }
+                    text = "Dimensión: ${when (dim) { "the_nether" -> "Nether"; "the_end" -> "The End"; else -> "Overworld" }} (toca para cambiar)"
+                }
+            }
+            val box = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(Ui.dp(activity, 20), Ui.dp(activity, 10), Ui.dp(activity, 20), 0)
+                addView(etName)
+                addView(etCoords.apply {
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        topMargin = Ui.dp(activity, 10)
+                    }
+                })
+                addView(tvDim)
+            }
+            AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("Nuevo Waypoint")
+                .setView(box)
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Guardar") { _, _ ->
+                    val name = etName.text.toString().trim()
+                    val parts = etCoords.text.toString().trim().split(Regex("[,\\s]+")).filter { it.isNotEmpty() }
+                    val x = parts.getOrNull(0)?.toIntOrNull()
+                    val y = parts.getOrNull(1)?.toIntOrNull()
+                    val z = parts.getOrNull(2)?.toIntOrNull()
+                    if (name.isEmpty() || x == null || y == null || z == null) {
+                        Toast.makeText(activity, "Introduce un nombre y 3 números X Y Z", Toast.LENGTH_SHORT).show()
+                        return@setPositiveButton
+                    }
+                    app.repository.saveWaypoint(cfg.id, Waypoint(UUID.randomUUID().toString().take(8), name, x, y, z, dim))
+                    Toast.makeText(activity, "Waypoint «$name» guardado", Toast.LENGTH_SHORT).show()
+                    onSaved()
+                }.show()
+        }
+
+        fun promptCaptureFromPlayer(onSaved: () -> Unit) {
+            val players = app.serverManager.getState(cfg.id).onlinePlayers
+            if (!online || players.isEmpty()) {
+                Toast.makeText(activity, "Hace falta al menos 1 jugador conectado para capturar su posición", Toast.LENGTH_LONG).show()
+                return
+            }
+            val arr = players.toTypedArray()
+            AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("¿De qué jugador guardar posición?")
+                .setItems(arr) { _, i ->
+                    val player = arr[i]
+                    editDialog("Nombre del Waypoint", "Base de $player") { wpName ->
+                        if (wpName.isEmpty()) return@editDialog
+                        app.serverManager.capturePlayerWaypoint(cfg.id, player, wpName) { _, msg, _ ->
+                            Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                            onSaved()
+                        }
+                    }
+                }.show()
+        }
+
+        fun rebuild() {
+            list.removeAllViews()
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                val m = Ui.dp(activity, 16)
+                setPadding(m, Ui.dp(activity, 14), m, Ui.dp(activity, 10))
+                addView(actionBtn("Capturar jugador", primary = true) { promptCaptureFromPlayer { rebuild() } }.apply {
+                    textSize = 13f
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                addView(actionBtn("+ Manual") { promptManualWaypoint { rebuild() } }.apply {
+                    textSize = 13f
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = Ui.dp(activity, 8)
+                    }
+                })
+            })
+            list.addView(TextView(activity).apply {
+                text = "Los waypoints aparecen también marcados con ◆ en el Radar 2D del Panel Web Local."
+                setTextColor(activity.getColor(R.color.text_secondary))
+                textSize = 12f
+                setPadding(Ui.dp(activity, 16), 0, Ui.dp(activity, 16), Ui.dp(activity, 10))
+            })
+            list.addView(Ui.divider(activity))
+
+            val wps = app.repository.listWaypoints(cfg.id)
+            if (wps.isEmpty()) {
+                list.addView(TextView(activity).apply {
+                    text = "Aún no has guardado ningún punto de interés en «${cfg.name}»."
+                    setTextColor(activity.getColor(R.color.text_tertiary))
+                    textSize = 13.5f
+                    setPadding(Ui.dp(activity, 16), Ui.dp(activity, 20), Ui.dp(activity, 16), Ui.dp(activity, 16))
+                })
+                return
+            }
+
+            for (wp in wps) {
+                val dimLabel = when (ServerManager.normalizeDimension(wp.dimension)) {
+                    "the_nether" -> "Nether"
+                    "the_end" -> "The End"
+                    else -> "Overworld"
+                }
+                list.addView(Ui.navRow(
+                    activity,
+                    R.drawable.ic_globe,
+                    wp.name,
+                    "X: ${wp.x}  Y: ${wp.y}  Z: ${wp.z} · $dimLabel",
+                    trailingText = "TP",
+                    monoSubtitle = true
+                ) {
+                    val actions = arrayOf("TP a un jugador aquí…", "TP a todos (@a) aquí", "Copiar coordenadas", "Eliminar waypoint")
+                    AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                        .setTitle("${wp.name} (${wp.x}, ${wp.y}, ${wp.z})")
+                        .setItems(actions) { _, idx ->
+                            when (idx) {
+                                0 -> {
+                                    val players = app.serverManager.getState(cfg.id).onlinePlayers
+                                    if (!online || players.isEmpty()) {
+                                        Toast.makeText(activity, "No hay jugadores conectados", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        val pArr = players.toTypedArray()
+                                        AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                                            .setTitle("¿Quién va a «${wp.name}»?")
+                                            .setItems(pArr) { _, pi ->
+                                                app.serverManager.teleportToWaypoint(cfg.id, pArr[pi], wp) { _, msg ->
+                                                    Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                                                }
+                                            }.show()
+                                    }
+                                }
+                                1 -> app.serverManager.teleportToWaypoint(cfg.id, "@a", wp) { _, msg ->
+                                    Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                                }
+                                2 -> Ui.copyToClipboard(activity, wp.name, "${wp.x} ${wp.y} ${wp.z}")
+                                3 -> {
+                                    app.repository.deleteWaypoint(cfg.id, wp.id)
+                                    Toast.makeText(activity, "Waypoint eliminado", Toast.LENGTH_SHORT).show()
+                                    rebuild()
+                                }
+                            }
+                        }.show()
+                })
+                list.addView(Ui.divider(activity))
+            }
+        }
+
+        rebuild()
+        return wrapScroll(list)
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. HISTÓRICO 24h / 7d (TPS, Temp, RAM, Batería % y Consumo mA / W)
+    // -------------------------------------------------------------------------
+    fun buildHistory(cfg: ServerConfig): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        fun rebuild() {
+            list.removeAllViews()
+            val samples = app.historyStore.query(historyHours, serverIdFilter = cfg.id)
+            val summary = TelemetryHistoryStore.summarize(samples, app.prefs.electricityPriceEurKwh.toDouble())
+
+            // Range switch: 24h | 7 días
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                val m = Ui.dp(activity, 16)
+                setPadding(m, Ui.dp(activity, 12), m, Ui.dp(activity, 8))
+                addView(actionBtn("Últimas 24 h", primary = historyHours == 24) {
+                    historyHours = 24; rebuild()
+                }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) })
+                addView(actionBtn("Últimos 7 días", primary = historyHours == 168) {
+                    historyHours = 168; rebuild()
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = Ui.dp(activity, 8)
+                    }
+                })
+            })
+
+            // Metric selector (2 crisp rows of 3)
+            val metricsRow1 = listOf("tps" to "TPS", "temp" to "Temp °C", "ram" to "RAM MB")
+            val metricsRow2 = listOf("batt" to "Batería %", "ma" to "Consumo mA", "w" to "Enchufe W")
+            for (rowPairs in listOf(metricsRow1, metricsRow2)) {
+                list.addView(LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    val m = Ui.dp(activity, 16)
+                    setPadding(m, 0, m, Ui.dp(activity, 6))
+                    for ((idx, pair) in rowPairs.withIndex()) {
+                        addView(actionBtn(pair.second, primary = historyMetric == pair.first) {
+                            historyMetric = pair.first; rebuild()
+                        }.apply {
+                            textSize = 12f
+                            val pv = Ui.dp(activity, 8)
+                            setPadding(Ui.dp(activity, 4), pv, Ui.dp(activity, 4), pv)
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                if (idx > 0) marginStart = Ui.dp(activity, 6)
+                            }
+                        })
+                    }
+                })
+            }
+
+            // Native chart view
+            val chart = HistoryChartView(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(activity, 185)).apply {
+                    val m = Ui.dp(activity, 16)
+                    setMargins(m, Ui.dp(activity, 6), m, Ui.dp(activity, 12))
+                }
+            }
+            val (pts, color, unit, minO, maxO) = when (historyMetric) {
+                "temp" -> listOf(samples.map { it.timestampMs to it.tempC }, 0xFFE6C16C.toInt(), "°C", null, null)
+                "ram" -> listOf(samples.map { it.timestampMs to it.serverRamMb.toFloat() }, 0xFFC7B3E6.toInt(), "MB", 0f, null)
+                "batt" -> listOf(samples.map { it.timestampMs to it.batteryPct.toFloat() }, 0xFF5CD673.toInt(), "%", 0f, 100f)
+                "ma" -> listOf(samples.map { it.timestampMs to it.drawMa.toFloat() }, 0xFFFF8B6B.toInt(), "mA", 0f, null)
+                "w" -> listOf(samples.map { it.timestampMs to it.wallWatts }, 0xFFB7A3E3.toInt(), "W", 0f, null)
+                else -> listOf(samples.map { it.timestampMs to it.tps }, 0xFF5CD673.toInt(), "TPS", 0f, 20f)
+            }
+            @Suppress("UNCHECKED_CAST")
+            chart.setData(pts as List<Pair<Long, Float>>, color as Int, unit as String, minO as Float?, maxO as Float?)
+            list.addView(chart)
+            list.addView(Ui.divider(activity))
+
+            fun row(icon: Int, title: String, sub: String, trailing: String) {
+                list.addView(Ui.navRow(activity, icon, title, sub, trailingText = trailing, showChevron = false) {})
+                list.addView(Ui.divider(activity))
+            }
+
+            if (summary.sampleCount == 0) {
+                list.addView(TextView(activity).apply {
+                    text = "Sin muestras todavía para este rango. El histórico guarda automáticamente una muestra cada 5 min mientras el servidor está encendido."
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    textSize = 13f
+                    setPadding(Ui.dp(activity, 16), Ui.dp(activity, 16), Ui.dp(activity, 16), Ui.dp(activity, 16))
+                })
+            } else {
+                row(
+                    R.drawable.ic_sliders,
+                    "TPS y jugadores",
+                    String.format(Locale.US, "Mínimo: %.1f TPS · Pico jugadores: %d · %d muestras", summary.minTps, summary.maxPlayers, summary.sampleCount),
+                    String.format(Locale.US, "%.1f TPS", summary.avgTps)
+                )
+                row(
+                    R.drawable.ic_cpu,
+                    "Memoria RAM del servidor",
+                    "Pico máximo: ${summary.maxRamMb} MB",
+                    "${summary.avgRamMb} MB"
+                )
+                row(
+                    R.drawable.ic_thermometer,
+                    "Temperatura del teléfono",
+                    String.format(Locale.US, "Pico máximo: %.1f °C", summary.maxTempC),
+                    String.format(Locale.US, "%.1f °C", summary.avgTempC)
+                )
+                row(
+                    R.drawable.ic_battery,
+                    "Batería registrada",
+                    "Mínimo alcanzado: ${summary.minBatteryPct} %",
+                    "${summary.avgBatteryPct} %"
+                )
+                row(
+                    R.drawable.ic_clock,
+                    "Consumo eléctrico medido",
+                    String.format(Locale.US, "Media: %d mA · %.2f W en enchufe", summary.avgDrawMa, summary.avgWallWatts),
+                    String.format(Locale.US, "%.2f Wh", summary.estimatedWh)
+                )
+                row(
+                    R.drawable.ic_database,
+                    "Coste real en este período",
+                    String.format(Locale.US, "Calculado a %.3f €/kWh", app.prefs.electricityPriceEurKwh),
+                    String.format(Locale.US, "%.3f €", summary.estimatedEur)
+                )
+                list.addView(Ui.navRow(activity, R.drawable.ic_close, "Borrar histórico guardado", "Limpia telemetry_history.csv") {
+                    app.historyStore.clear()
+                    Toast.makeText(activity, "Histórico borrado", Toast.LENGTH_SHORT).show()
+                    rebuild()
+                })
+                list.addView(Ui.divider(activity))
+            }
+        }
+
+        rebuild()
         return wrapScroll(list)
     }
 }

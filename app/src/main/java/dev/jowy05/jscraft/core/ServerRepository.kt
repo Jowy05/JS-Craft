@@ -6,18 +6,27 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.StatFs
 import android.system.Os
+import dev.jowy05.jscraft.model.DeviceTelemetry
 import dev.jowy05.jscraft.model.PlayerRecord
 import dev.jowy05.jscraft.model.ServerConfig
 import dev.jowy05.jscraft.model.ServerProfile
+import dev.jowy05.jscraft.model.ServerRuntimeState
 import dev.jowy05.jscraft.model.StorageBreakdown
+import dev.jowy05.jscraft.model.Waypoint
 import dev.jowy05.jscraft.model.WorldFormat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.Locale
+import java.util.UUID
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 class ServerRepository(private val context: Context) {
     val serversRoot: File
@@ -99,7 +108,10 @@ class ServerRepository(private val context: Context) {
                     ?: WorldFormat.SOULSHALE,
                 backupIntervalMin = j.optInt("backupIntervalMin", 0),
                 backupKeep = j.optInt("backupKeep", 5),
-                backupFormat = j.optString("backupFormat", "incremental")
+                backupFormat = j.optString("backupFormat", "incremental"),
+                welcomeGreetingEnabled = j.optBoolean("welcomeGreetingEnabled", true),
+                welcomeGreetingEveryJoin = j.optBoolean("welcomeGreetingEveryJoin", false),
+                welcomeGreetingText = j.optString("welcomeGreetingText", ServerConfig.DEFAULT_WELCOME_GREETING)
             )
         } catch (_: Exception) {
             null
@@ -167,6 +179,9 @@ class ServerRepository(private val context: Context) {
             put("backupIntervalMin", config.backupIntervalMin)
             put("backupKeep", config.backupKeep)
             put("backupFormat", config.backupFormat)
+            put("welcomeGreetingEnabled", config.welcomeGreetingEnabled)
+            put("welcomeGreetingEveryJoin", config.welcomeGreetingEveryJoin)
+            put("welcomeGreetingText", config.welcomeGreetingText)
         }
         File(dir, "jscraft.json").writeText(j.toString(2))
         writeEula(dir)
@@ -453,38 +468,46 @@ class ServerRepository(private val context: Context) {
     }
 
     fun importWorldZip(serverId: String, uri: Uri): Pair<Boolean, String> {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { rawIn ->
+                importWorldZipFromStream(serverId, rawIn)
+            } ?: (false to "No se pudo abrir el archivo ZIP")
+        } catch (e: Exception) {
+            false to "Error al importar mundo: ${e.message ?: "formato inválido"}"
+        }
+    }
+
+    fun importWorldZipFromStream(serverId: String, rawIn: InputStream): Pair<Boolean, String> {
         val dir = serverDir(serverId)
         val stageDir = File(dir, ".import_stage_${System.currentTimeMillis()}").apply { mkdirs() }
         return try {
             val canonicalStage = stageDir.canonicalPath + File.separator
             var extractedFiles = 0
-            context.contentResolver.openInputStream(uri)?.use { rawIn ->
-                ZipInputStream(BufferedInputStream(rawIn)).use { zis ->
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        val entry = zis.nextEntry ?: break
-                        val outFile = File(stageDir, entry.name)
-                        val canonicalOut = outFile.canonicalPath
-                        if (!canonicalOut.startsWith(canonicalStage)) {
-                            throw SecurityException("Entrada ZIP insegura: ${entry.name}")
-                        }
-                        if (entry.isDirectory) {
-                            outFile.mkdirs()
-                        } else {
-                            outFile.parentFile?.mkdirs()
-                            FileOutputStream(outFile).use { fos ->
-                                while (true) {
-                                    val n = zis.read(buf)
-                                    if (n <= 0) break
-                                    fos.write(buf, 0, n)
-                                }
-                            }
-                            extractedFiles++
-                        }
-                        zis.closeEntry()
+            ZipInputStream(BufferedInputStream(rawIn)).use { zis ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val outFile = File(stageDir, entry.name)
+                    val canonicalOut = outFile.canonicalPath
+                    if (!canonicalOut.startsWith(canonicalStage)) {
+                        throw SecurityException("Entrada ZIP insegura: ${entry.name}")
                     }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos ->
+                            while (true) {
+                                val n = zis.read(buf)
+                                if (n <= 0) break
+                                fos.write(buf, 0, n)
+                            }
+                        }
+                        extractedFiles++
+                    }
+                    zis.closeEntry()
                 }
-            } ?: return false to "No se pudo abrir el archivo ZIP"
+            }
 
             if (extractedFiles == 0) {
                 return false to "El archivo ZIP está vacío"
@@ -526,6 +549,199 @@ class ServerRepository(private val context: Context) {
             false to "Error al importar mundo: ${e.message ?: "formato inválido"}"
         } finally {
             stageDir.deleteRecursively()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Waypoints CRUD
+    // -------------------------------------------------------------------------
+    fun listWaypoints(serverId: String): List<Waypoint> {
+        val f = File(serverDir(serverId), "waypoints.json")
+        if (!f.exists()) return emptyList()
+        return try {
+            val arr = JSONArray(f.readText())
+            val out = ArrayList<Waypoint>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                out.add(
+                    Waypoint(
+                        id = o.optString("id", "wp_$i"),
+                        name = o.optString("name", "Punto $i"),
+                        x = o.optInt("x", 0),
+                        y = o.optInt("y", 64),
+                        z = o.optInt("z", 0),
+                        dimension = o.optString("dimension", "overworld")
+                    )
+                )
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveWaypoint(serverId: String, wp: Waypoint): List<Waypoint> {
+        val list = listWaypoints(serverId).filterNot { it.id == wp.id } + wp
+        writeWaypoints(serverId, list)
+        return list
+    }
+
+    fun deleteWaypoint(serverId: String, wpId: String): List<Waypoint> {
+        val list = listWaypoints(serverId).filterNot { it.id == wpId }
+        writeWaypoints(serverId, list)
+        return list
+    }
+
+    private fun writeWaypoints(serverId: String, list: List<Waypoint>) {
+        val arr = JSONArray()
+        for (wp in list) {
+            arr.put(
+                JSONObject()
+                    .put("id", wp.id)
+                    .put("name", wp.name)
+                    .put("x", wp.x)
+                    .put("y", wp.y)
+                    .put("z", wp.z)
+                    .put("dimension", wp.dimension)
+            )
+        }
+        val f = File(serverDir(serverId), "waypoints.json")
+        f.parentFile?.mkdirs()
+        f.writeText(arr.toString(2))
+    }
+
+    // -------------------------------------------------------------------------
+    // Known players (first-join greeting tracking + offline UUID name resolution)
+    // -------------------------------------------------------------------------
+    fun hasSeenPlayer(serverId: String, name: String): Boolean {
+        val f = File(serverDir(serverId), "known_players.json")
+        if (!f.exists()) return false
+        return try {
+            val obj = JSONObject(f.readText())
+            obj.has(name.lowercase(Locale.ROOT))
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun markPlayerSeen(serverId: String, name: String) {
+        val f = File(serverDir(serverId), "known_players.json")
+        val obj = try {
+            if (f.exists()) JSONObject(f.readText()) else JSONObject()
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val offlineUuid = UUID.nameUUIDFromBytes("OfflinePlayer:$name".toByteArray(Charsets.UTF_8)).toString()
+        obj.put(
+            name.lowercase(Locale.ROOT),
+            JSONObject()
+                .put("name", name)
+                .put("offlineUuid", offlineUuid)
+                .put("lastSeen", System.currentTimeMillis())
+        )
+        f.parentFile?.mkdirs()
+        f.writeText(obj.toString(2))
+    }
+
+    fun loadKnownPlayerUuids(serverId: String): Map<String, String> {
+        val f = File(serverDir(serverId), "known_players.json")
+        if (!f.exists()) return emptyMap()
+        val out = HashMap<String, String>()
+        try {
+            val obj = JSONObject(f.readText())
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val rec = obj.optJSONObject(k) ?: continue
+                val n = rec.optString("name")
+                val u = rec.optString("offlineUuid").lowercase(Locale.ROOT)
+                if (n.isNotEmpty() && u.isNotEmpty()) out[u] = n
+            }
+        } catch (_: Exception) {
+        }
+        return out
+    }
+
+    // -------------------------------------------------------------------------
+    // Ready-to-share invite card (WhatsApp / Discord)
+    // -------------------------------------------------------------------------
+    fun buildServerInviteText(cfg: ServerConfig, state: ServerRuntimeState, tel: DeviceTelemetry): String {
+        return formatServerInvite(
+            cfg = cfg,
+            tunnelAddress = state.tunnelAddress,
+            localIp = tel.localIp,
+            onlineCount = state.onlineCount,
+            isOnline = state.status == dev.jowy05.jscraft.model.ServerStatus.ONLINE,
+            datapackNames = listDatapacks(cfg.id).map { it.nameWithoutExtension }
+        )
+    }
+
+    fun zipDirectoryToStream(sourceDir: File, out: OutputStream) {
+        ZipOutputStream(out).use { zos ->
+            val basePath = sourceDir.canonicalPath
+            val buf = ByteArray(16 * 1024)
+            sourceDir.walkTopDown().filter { it.isFile }.forEach { f ->
+                val rel = f.canonicalPath.removePrefix(basePath).trimStart(File.separatorChar, '/').replace('\\', '/')
+                if (rel.isNotEmpty()) {
+                    zos.putNextEntry(ZipEntry(rel))
+                    FileInputStream(f).use { fis ->
+                        while (true) {
+                            val n = fis.read(buf)
+                            if (n <= 0) break
+                            zos.write(buf, 0, n)
+                        }
+                    }
+                    zos.closeEntry()
+                }
+            }
+        }
+    }
+
+    companion object {
+        fun formatServerInvite(
+            cfg: ServerConfig,
+            tunnelAddress: String,
+            localIp: String,
+            onlineCount: Int,
+            isOnline: Boolean,
+            datapackNames: List<String>
+        ): String {
+            val mainAddr = when {
+                tunnelAddress.isNotEmpty() -> tunnelAddress
+                cfg.tunnelEnabled && cfg.tunnelName.isNotEmpty() -> "${cfg.tunnelName}.tunnel.soulshale.org"
+                else -> "$localIp:${cfg.javaPort}"
+            }
+            val modeEs = when (cfg.gamemode) {
+                "creative" -> "Creativo"
+                "adventure" -> "Aventura"
+                else -> "Supervivencia"
+            }
+            val diffEs = when (cfg.difficulty) {
+                "peaceful" -> "Pacífico"
+                "easy" -> "Fácil"
+                "hard" -> "Difícil"
+                else -> "Normal"
+            }
+            val sb = StringBuilder()
+            sb.appendLine("🎮 *${cfg.name}* — Servidor Minecraft (JS-Servers)")
+            sb.appendLine("🌐 Dirección Java: `$mainAddr`")
+            if (cfg.bedrockEnabled) {
+                sb.appendLine("📱 Bedrock (LAN/UDP): `$localIp` · Puerto `${cfg.bedrockPort}`")
+            }
+            sb.appendLine("📦 Versiones: Java 1.20 – 26.4.1 (0 mods necesarios)")
+            sb.appendLine("⚔️ Modo: $modeEs · Dificultad: $diffEs${if (cfg.hardcore) " · Hardcore" else ""}")
+            if (isOnline) {
+                sb.appendLine("🟢 En línea ahora ($onlineCount/${cfg.maxPlayers} jugadores)")
+            }
+            if (datapackNames.isNotEmpty()) {
+                val preview = datapackNames.take(5).joinToString(", ")
+                val more = if (datapackNames.size > 5) " (+${datapackNames.size - 5})" else ""
+                sb.appendLine("🧩 Packs activos: $preview$more")
+            }
+            if (cfg.whitelist) {
+                sb.appendLine("🔒 Lista blanca activa: avisa al admin con tu nombre para entrar.")
+            }
+            return sb.toString().trim()
         }
     }
 

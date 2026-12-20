@@ -55,8 +55,15 @@ data class ServerConfig(
     val worldFormat: WorldFormat = WorldFormat.SOULSHALE,
     val backupIntervalMin: Int = 0,
     val backupKeep: Int = 5,
-    val backupFormat: String = "incremental"
-)
+    val backupFormat: String = "incremental",
+    val welcomeGreetingEnabled: Boolean = true,
+    val welcomeGreetingEveryJoin: Boolean = false,
+    val welcomeGreetingText: String = DEFAULT_WELCOME_GREETING
+) {
+    companion object {
+        const val DEFAULT_WELCOME_GREETING = "Bienvenido al server gracias por confiar en JS-Servers"
+    }
+}
 
 data class ActivityEvent(
     val time: String,
@@ -213,6 +220,57 @@ data class CuratedSeed(
     val description: String
 )
 
+data class Waypoint(
+    val id: String,
+    val name: String,
+    val x: Int,
+    val y: Int,
+    val z: Int,
+    val dimension: String = "overworld"
+)
+
+data class PlayerStatsEntry(
+    val uuid: String,
+    val name: String,
+    val playTimeMinutes: Int,
+    val blocksMined: Long,
+    val diamondsMined: Long,
+    val mobKills: Long,
+    val deaths: Long,
+    val distanceMeters: Long
+)
+
+data class TelemetrySample(
+    val timestampMs: Long,
+    val serverId: String,
+    val tps: Float,
+    val serverRamMb: Int,
+    val availRamMb: Int,
+    val players: Int,
+    val tempC: Float,
+    val batteryPct: Int,
+    val batteryPlugged: Boolean,
+    val drawMa: Int,
+    val wallWatts: Float
+)
+
+data class HistorySummary(
+    val sampleCount: Int = 0,
+    val avgTps: Float = 0f,
+    val minTps: Float = 0f,
+    val maxPlayers: Int = 0,
+    val avgRamMb: Int = 0,
+    val maxRamMb: Int = 0,
+    val avgTempC: Float = 0f,
+    val maxTempC: Float = 0f,
+    val avgBatteryPct: Int = 0,
+    val minBatteryPct: Int = 0,
+    val avgDrawMa: Int = 0,
+    val avgWallWatts: Float = 0f,
+    val estimatedWh: Double = 0.0,
+    val estimatedEur: Double = 0.0
+)
+
 data class ServerRuntimeState(
     val serverId: String,
     val status: ServerStatus = ServerStatus.STOPPED,
@@ -238,5 +296,8 @@ data class ServerRuntimeState(
     val uptimeMinutes: Int = 0,
     val thermalThrottled: Boolean = false,
     val crashRestartCount: Int = 0,
-    val panicModeActive: Boolean = false
+    val panicModeActive: Boolean = false,
+    val nightModeActive: Boolean = false,
+    val shutdownAtMs: Long = 0L,
+    val idleShutdownMinutes: Int = 0
 )

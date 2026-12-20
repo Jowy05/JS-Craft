@@ -146,6 +146,17 @@ class AppSettingsActivity : Activity() {
         ) { app.prefs.autoResumeOnPowerOrWifi = it })
         body.addView(Ui.divider(this))
 
+        val nStart = String.format(java.util.Locale.US, "%02d:00", app.prefs.nightModeStartHour)
+        val nEnd = String.format(java.util.Locale.US, "%02d:00", app.prefs.nightModeEndHour)
+        body.addView(Ui.switchRow(
+            this, R.drawable.ic_moon,
+            "Modo Noche / Ahorro silencioso",
+            "De $nStart a $nEnd si está vacío · vuelve a normal si entra alguien",
+            "Desactivado",
+            app.prefs.nightModeEnabled
+        ) { app.prefs.nightModeEnabled = it; render() })
+        body.addView(Ui.divider(this))
+
         body.addView(Ui.switchRow(
             this, R.drawable.ic_warning,
             "Protección batería baja (< 10 %)",

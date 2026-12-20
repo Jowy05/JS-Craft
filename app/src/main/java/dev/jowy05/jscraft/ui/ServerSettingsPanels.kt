@@ -189,6 +189,16 @@ class ServerSettingsPanels(
             })
             list.addView(Ui.divider(activity))
 
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_users,
+                "Compartir invitación (WhatsApp / Discord)",
+                "Envía tarjeta lista con dirección, versión y packs instalados"
+            ) {
+                activity.shareServerInvite()
+            })
+            list.addView(Ui.divider(activity))
+
             list.addView(Ui.switchRow(activity, R.drawable.ic_gamepad, "Bedrock", "Activado", "Desactivado", draft.bedrockEnabled) {
                 draft = draft.copy(bedrockEnabled = it); rebuild()
             })
@@ -1076,6 +1086,61 @@ class ServerSettingsPanels(
                 }
             })
             list.addView(Ui.divider(activity))
+
+            // Saludo de bienvenida (solo saludo, sin kit)
+            list.addView(Ui.switchRow(
+                activity,
+                R.drawable.ic_terminal,
+                "Saludo de bienvenida",
+                if (draft.welcomeGreetingEveryJoin) "Se muestra en cada entrada" else "Se muestra la 1.ª vez que entra al mundo",
+                "Desactivado",
+                draft.welcomeGreetingEnabled
+            ) {
+                draft = draft.copy(welcomeGreetingEnabled = it)
+                rebuild()
+            })
+            list.addView(Ui.divider(activity))
+            if (draft.welcomeGreetingEnabled) {
+                list.addView(Ui.switchRow(
+                    activity,
+                    R.drawable.ic_users,
+                    "Repetir saludo en cada entrada",
+                    "Mostrar cada vez que se conecte un jugador",
+                    "Solo la primera vez que entre al mundo",
+                    draft.welcomeGreetingEveryJoin
+                ) {
+                    draft = draft.copy(welcomeGreetingEveryJoin = it)
+                    rebuild()
+                })
+                list.addView(Ui.divider(activity))
+                list.addView(Ui.navRow(
+                    activity,
+                    R.drawable.ic_terminal,
+                    "Mensaje de bienvenida",
+                    draft.welcomeGreetingText
+                ) {
+                    editTextDialog("Mensaje de bienvenida", draft.welcomeGreetingText) { v ->
+                        draft = draft.copy(welcomeGreetingText = v.ifEmpty { ServerConfig.DEFAULT_WELCOME_GREETING })
+                        rebuild()
+                    }
+                })
+                list.addView(Ui.divider(activity))
+                if (state.status == ServerStatus.ONLINE) {
+                    list.addView(Ui.navRow(
+                        activity,
+                        R.drawable.ic_play,
+                        "Probar saludo ahora",
+                        "Envía el título y sonido a todos los conectados"
+                    ) {
+                        activity.updateServerConfig(draft)
+                        app.serverManager.sendWelcomeGreeting(draft.id, "@a") { _, msg ->
+                            Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    })
+                    list.addView(Ui.divider(activity))
+                }
+            }
+
             list.addView(bottomSaveButton("Guardar") {
                 activity.updateServerConfig(draft)
                 Toast.makeText(activity, "Ajustes de acceso guardados", Toast.LENGTH_SHORT).show()
@@ -1121,6 +1186,67 @@ class ServerSettingsPanels(
 
         app.serverManager.queryGamerules(cfg.id) { map ->
             list.removeAllViews()
+
+            // #2: 1-player sleep quick selector (players_sleeping_percentage)
+            var currentSleepPct = map["players_sleeping_percentage"]?.toIntOrNull() ?: 100
+            val sleepCard = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bg_btn_secondary)
+                val pad = Ui.dp(activity, 14)
+                setPadding(pad, pad, pad, pad)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    val m = Ui.dp(activity, 16)
+                    setMargins(m, Ui.dp(activity, 14), m, Ui.dp(activity, 12))
+                }
+            }
+            fun rebuildSleepCard() {
+                sleepCard.removeAllViews()
+                sleepCard.addView(TextView(activity).apply {
+                    text = "Dormir para pasar la noche"
+                    setTextColor(activity.getColor(R.color.text_primary))
+                    textSize = 15f
+                    setTypeface(null, Typeface.BOLD)
+                })
+                sleepCard.addView(TextView(activity).apply {
+                    text = "players_sleeping_percentage = $currentSleepPct %"
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    textSize = 12f
+                    typeface = Typeface.MONOSPACE
+                    setPadding(0, Ui.dp(activity, 2), 0, Ui.dp(activity, 10))
+                })
+                val row = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+                val opts = listOf("1 jugador" to 1, "Mitad (50%)" to 50, "Todos (100%)" to 100)
+                for ((idx, pair) in opts.withIndex()) {
+                    val active = (pair.second == 1 && currentSleepPct in 0..1) || currentSleepPct == pair.second
+                    row.addView(TextView(activity).apply {
+                        text = pair.first
+                        setTextColor(activity.getColor(if (active) R.color.text_on_accent else R.color.text_primary))
+                        textSize = 12.5f
+                        if (active) setTypeface(null, Typeface.BOLD)
+                        gravity = Gravity.CENTER
+                        setBackgroundResource(if (active) R.drawable.bg_btn_primary else R.drawable.bg_input)
+                        val pv = Ui.dp(activity, 9)
+                        setPadding(Ui.dp(activity, 6), pv, Ui.dp(activity, 6), pv)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (idx > 0) marginStart = Ui.dp(activity, 6)
+                        }
+                        setOnClickListener {
+                            val cmd = "gamerule players_sleeping_percentage ${pair.second}"
+                            app.serverManager.runCommand(cfg.id, cmd) { fb ->
+                                currentSleepPct = pair.second
+                                rebuildSleepCard()
+                                val (_, msg) = dev.jowy05.jscraft.core.ServerManager.translateCommandFeedback(cmd, fb)
+                                Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    })
+                }
+                sleepCard.addView(row)
+            }
+            rebuildSleepCard()
+            list.addView(sleepCard)
+            list.addView(Ui.divider(activity))
+
             for ((key, title, defVal) in rulesMeta) {
                 val cur = map[key]?.equals("true", true) ?: defVal
                 list.addView(Ui.switchRow(activity, R.drawable.ic_sliders, title, "Activado ($key)", "Desactivado ($key)", cur) { on ->
@@ -1445,6 +1571,54 @@ class ServerSettingsPanels(
             app.prefs.autoResumeOnPowerOrWifi = it
         })
         list.addView(Ui.divider(activity))
+
+        // #9: Modo Noche / Ahorro silencioso por horario
+        val nightStart = String.format(Locale.US, "%02d:00", app.prefs.nightModeStartHour)
+        val nightEnd = String.format(Locale.US, "%02d:00", app.prefs.nightModeEndHour)
+        list.addView(Ui.switchRow(
+            activity,
+            R.drawable.ic_moon,
+            "Modo Noche / Ahorro silencioso",
+            "De $nightStart a $nightEnd sin jugadores (vuelve a normal si entra alguien)",
+            "Desactivado",
+            app.prefs.nightModeEnabled
+        ) {
+            app.prefs.nightModeEnabled = it
+            activity.refreshCurrentView()
+        })
+        list.addView(Ui.divider(activity))
+        if (app.prefs.nightModeEnabled) {
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_clock,
+                "Franja del modo noche",
+                "Al entrar un jugador se restaura la distancia de visión al instante",
+                trailingText = "$nightStart–$nightEnd"
+            ) {
+                val opts = arrayOf("00:00 – 08:00", "01:00 – 09:00", "02:00 – 10:00 (recomendado)", "03:00 – 11:00", "23:00 – 07:00")
+                val starts = intArrayOf(0, 1, 2, 3, 23)
+                val ends = intArrayOf(8, 9, 10, 11, 7)
+                AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Horario de ahorro nocturno")
+                    .setItems(opts) { _, i ->
+                        app.prefs.nightModeStartHour = starts[i]
+                        app.prefs.nightModeEndHour = ends[i]
+                        activity.refreshCurrentView()
+                    }.show()
+            })
+            list.addView(Ui.divider(activity))
+            list.addView(Ui.switchRow(
+                activity,
+                R.drawable.ic_monitor,
+                "Atenuar pantalla en modo noche",
+                "Activa pantalla oscura si no hay nadie; se quita si entra alguien",
+                "Solo bajar distancia de visión",
+                app.prefs.nightModeDimScreen
+            ) {
+                app.prefs.nightModeDimScreen = it
+            })
+            list.addView(Ui.divider(activity))
+        }
 
         list.addView(Ui.navRow(
             activity, R.drawable.ic_battery,

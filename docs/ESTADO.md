@@ -1,9 +1,31 @@
-# Estado de JS-Craft (`v0.3.0`)
+# Estado de JS-Craft (`v0.4.0`)
 
 - **Última actualización**: 20-12-2026
 - **Proyecto**: `js-craft`
-- **APK Release**: `apk/JS-Craft-0.3.0.apk` (`versionCode = 5`, `26,82 MB`, SHA-256 `0d56f73410b6b08e36e906da4659a36ed6333cc7f290bd6401dd45221c8e8a72`; copiada y verificada en `/sdcard/Download/JS-Craft-0.3.0.apk` del Redmi Note 8T `<serie>`; actualiza en caliente sin perder mundos ni caché Vanilla)
-- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, licencia Apache-2.0) **intacto** (100 % compatible con futuras actualizaciones del core; todas las mejoras de `v0.2.0` y `v0.3.0` son externas vía socket de control, comandos Vanilla/Soulshale, `world/datapacks/` y APIs de Android).
+- **APK Release**: `apk/JS-Craft-0.4.0.apk` (`versionCode = 6`, `26,89 MB`, SHA-256 `8d08bdf7e5baf7e539e02802316ea227c7db61e4e8e7671bd487a73338bf48da`; copiada y verificada en `/sdcard/Download/JS-Craft-0.4.0.apk` del Redmi Note 8T `<serie>`; actualiza en caliente sin perder mundos ni caché Vanilla)
+- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, licencia Apache-2.0) **intacto** (100 % compatible con futuras actualizaciones del core; todas las mejoras de `v0.2.0`–`v0.4.0` son externas vía socket de control, comandos Vanilla/Soulshale, archivos de `world/` y APIs de Android).
+
+## Novedades de `v0.4.0`
+- **Salón de la Fama (ranking de jugadores sin plugins)** ([WorldStatsReader.kt](../app/src/main/java/dev/jowy05/jscraft/core/WorldStatsReader.kt)):
+  - Lee directamente `world/players/stats/<uuid>.json` y `world/stats/<uuid>.json` (más `usercache.json`, `ops.json`, `whitelist.json` y `known_players.json`) sin consumir RAM del servidor.
+  - Ordenable por **Tiempo jugado**, **Bloques picados**, **Diamantes**, **Mobs derrotados** y **Distancia recorrida**, visible tanto en la app (**Ajustes → Salón de la Fama** / chip **Fama**) como en el **Panel Web Local** (`GET /api/stats`).
+- **Dormir 1 solo jugador (`players_sleeping_percentage`)** ([ServerSettingsPanels.kt](../app/src/main/java/dev/jowy05/jscraft/ui/ServerSettingsPanels.kt)):
+  - Selector directo en **Ajustes → Reglas** con **`1 jugador (1 %)`**, **`Mitad (50 %)`** y **`Todos (100 %)`** aplicado en vivo sin reiniciar.
+- **Gestor de Waypoints / Puntos de interés + pines en el Radar 2D** ([ServerAdminPanels.kt](../app/src/main/java/dev/jowy05/jscraft/ui/ServerAdminPanels.kt), [LocalWebPanelServer.kt](../app/src/main/java/dev/jowy05/jscraft/core/LocalWebPanelServer.kt)):
+  - Captura en 1 toque la posición `(X, Y, Z)` y dimensión actual de cualquier jugador conectado (o añade coordenadas manuales) en `waypoints.json`, teletransporte cruzado entre dimensiones (`execute in minecraft:<dim> run tp`), y renderizado con marcadores `◆` + botón `TP @a` en el **Radar 2D** del Panel Web.
+- **Saludo automático de bienvenida (sin kit)** ([ServerManager.kt](../app/src/main/java/dev/jowy05/jscraft/core/ServerManager.kt)):
+  - Mensaje por defecto **`"Bienvenido al server gracias por confiar en JS-Servers"`** con `/title`, chat dorado `/tellraw` y sonido `/playsound` (configurable en **Ajustes → Acceso**: 1.ª entrada o cada entrada, texto editable y botón **Probar saludo ahora**).
+- **Transferencia de archivos sin cables en el Panel Web Local** ([LocalWebPanelServer.kt](../app/src/main/java/dev/jowy05/jscraft/core/LocalWebPanelServer.kt)):
+  - Descarga directa en streaming de `latest.log`, copias de seguridad (`.zip`) y el mundo completo (`.zip`), más subida por streaming (~16 KB RAM) de **datapacks `.zip`** (hasta 64 MB, con `/reload` automático si está en línea) y **mundos `.zip`** (hasta 256 MB, con anti-Zip-Slip y respaldo previo `world_prev_*`).
+- **Invitación lista para WhatsApp / Discord** ([ServerRepository.kt](../app/src/main/java/dev/jowy05/jscraft/core/ServerRepository.kt)):
+  - Tarjeta formateada con dirección del túnel, puerto Bedrock si está activo, versiones (`Java 1.20 – 26.4.1`), modo/dificultad y packs activos; accesible desde **Actividad → Invitar**, **Conexión → Compartir invitación** y el botón **Copiar invitación** del Panel Web.
+- **Temporizador de apagado y apagado por inactividad (desactivados por defecto)** ([ServerManager.kt](../app/src/main/java/dev/jowy05/jscraft/core/ServerManager.kt), [ServerAdminPanels.kt](../app/src/main/java/dev/jowy05/jscraft/ui/ServerAdminPanels.kt)):
+  - Activables bajo demanda en **Mantenimiento y Pánico** (`30m / 1h / 2h / 3h / Off` con avisos en chat a `15 / 5 / 1 min`, más *«Apagar cuando se vayan todos»* `15 / 30 / 60 min / Off`, siempre `Off` por defecto).
+- **Modo Noche / Ahorro silencioso por horario** ([ServerManager.kt](../app/src/main/java/dev/jowy05/jscraft/core/ServerManager.kt), [ServerSettingsPanels.kt](../app/src/main/java/dev/jowy05/jscraft/ui/ServerSettingsPanels.kt)):
+  - Configurable en **Modo kiosco** y **Ajustes de JS-Craft** (ej. `02:00 – 10:00`): cuando no hay nadie conectado reduce la distancia de visión/simulación y atenúa la pantalla; **en el instante en que entra cualquier jugador restaura todo a la normalidad**.
+- **Histórico 24 h / 7 días con batería y consumo eléctrico** ([TelemetryHistoryStore.kt](../app/src/main/java/dev/jowy05/jscraft/core/TelemetryHistoryStore.kt), [HistoryChartView.kt](../app/src/main/java/dev/jowy05/jscraft/ui/views/HistoryChartView.kt)):
+  - Registra cada 5 min en `telemetry_history.csv` (máx. 7 días) TPS, RAM, jugadores, temperatura, batería `%`, estado enchufado, corriente `mA` y potencia real en enchufe `W`, con gráficas nativas en Android y en el Panel Web (`GET /api/history`) más energía (`Wh`) y coste estimado (`€`) del período.
+- **Pruebas**: **20/20 tests unitarios** (`CoreLogicTest`), **10/10 pruebas HTTP reales** contra el Panel Web (incluyendo subida real de datapack `.zip`, descarga de `latest.log` y backup `.zip`, `/api/radar` con waypoints, `/api/stats`, `/api/history` y `/api/invite`) y **2 pasadas visuales** en Android 10 (0 crashes).
 
 ## Novedades de `v0.3.0`
 - **Red externa activada por defecto en todos los servidores**:

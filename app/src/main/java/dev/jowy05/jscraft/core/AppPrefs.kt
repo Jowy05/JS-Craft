@@ -85,6 +85,22 @@ class AppPrefs(context: Context) {
         get() = sp.getBoolean("watchdog_auto_restart", true)
         set(value) = sp.edit().putBoolean("watchdog_auto_restart", value).apply()
 
+    var nightModeEnabled: Boolean
+        get() = sp.getBoolean("night_mode_enabled", false)
+        set(value) = sp.edit().putBoolean("night_mode_enabled", value).apply()
+
+    var nightModeStartHour: Int
+        get() = sp.getInt("night_mode_start_hour", 2)
+        set(value) = sp.edit().putInt("night_mode_start_hour", value.coerceIn(0, 23)).apply()
+
+    var nightModeEndHour: Int
+        get() = sp.getInt("night_mode_end_hour", 10)
+        set(value) = sp.edit().putInt("night_mode_end_hour", value.coerceIn(0, 23)).apply()
+
+    var nightModeDimScreen: Boolean
+        get() = sp.getBoolean("night_mode_dim_screen", true)
+        set(value) = sp.edit().putBoolean("night_mode_dim_screen", value).apply()
+
     var webPanelEnabled: Boolean
         get() = sp.getBoolean("web_panel_enabled", false)
         set(value) = sp.edit().putBoolean("web_panel_enabled", value).apply()
