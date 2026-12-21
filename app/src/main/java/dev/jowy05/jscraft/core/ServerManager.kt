@@ -2261,7 +2261,7 @@ class ServerManager(
                 if (clean.isEmpty() || clean.startsWith("Players online", true) || clean.startsWith("Nobody", true)) continue
                 val parts = clean.split("·", "|").map { it.trim() }.filter { it.isNotEmpty() }
                 if (parts.size >= 2) {
-                    val name = parts[0].substringBefore(" ").trim()
+                    val name = parts[0].replace(Regex("""\s*(?:\[OP]|\(OP\))$""", RegexOption.IGNORE_CASE), "").trim()
                     if (!name.matches(Regex("^[A-Za-z0-9_.]{1,32}$"))) continue
                     val ping = pingRx.find(parts[1])?.groupValues?.getOrNull(1)?.toIntOrNull() ?: -1
                     val ver = parts.getOrNull(2) ?: ""

@@ -66,11 +66,11 @@ class HistoryChartView @JvmOverloads constructor(
         minOverride: Float? = null,
         maxOverride: Float? = null
     ) {
-        points = samples
+        points = samples.filter { it.second.isFinite() }
         lineColor = color
         unitSuffix = unit
-        fixedMin = minOverride
-        fixedMax = maxOverride
+        fixedMin = minOverride?.takeIf { it.isFinite() }
+        fixedMax = maxOverride?.takeIf { it.isFinite() }
         linePaint.color = color
         updateFillShader()
         invalidate()

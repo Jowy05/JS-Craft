@@ -11,8 +11,10 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.OutputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URI
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
@@ -63,8 +65,9 @@ class LocalWebPanelServer(
         if (running.get() && boundPort == port) return true
         stop()
         return try {
-            val ss = ServerSocket(port, 64, InetAddress.getByName("0.0.0.0"))
+            val ss = ServerSocket()
             ss.reuseAddress = true
+            ss.bind(InetSocketAddress(InetAddress.getByName("0.0.0.0"), port), 64)
             serverSocket = ss
             boundPort = ss.localPort
             lastError = null
@@ -168,6 +171,12 @@ class LocalWebPanelServer(
                     0L
                 }
                 val clientIp = s.inetAddress?.hostAddress ?: "unknown"
+
+                // CSRF / DNS-rebinding defense: if Origin is sent on state-changing POST, it must match Host
+                if (method == "POST" && !isOriginAllowed(headers)) {
+                    writeJson(out, 403, JSONObject().put("ok", false).put("error", "Origen HTTP no autorizado"))
+                    return
+                }
 
                 // Large binary uploads stream directly to disk (constant ~16 KB RAM)
                 if (method == "POST" && (path == "/api/files/upload-datapack" || path == "/api/files/upload-world")) {
@@ -308,7 +317,7 @@ class LocalWebPanelServer(
             }
             method == "POST" && path == "/api/server/start" -> {
                 val id = parseJsonField(bodyText, "serverId")
-                if (id.isEmpty() || repository.loadServer(id) == null) {
+                if (!ServerRepository.isValidServerId(id) || repository.loadServer(id) == null) {
                     writeJson(out, 404, JSONObject().put("ok", false).put("error", "Servidor no encontrado"))
                 } else {
                     serverManager.startServer(id)
@@ -317,8 +326,8 @@ class LocalWebPanelServer(
             }
             method == "POST" && path == "/api/server/stop" -> {
                 val id = parseJsonField(bodyText, "serverId")
-                if (id.isEmpty()) {
-                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "Falta serverId"))
+                if (!ServerRepository.isValidServerId(id) || repository.loadServer(id) == null) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "serverId inválido"))
                 } else {
                     serverManager.stopServer(id)
                     writeJson(out, 200, JSONObject().put("ok", true).put("message", "Guardando y deteniendo…"))
@@ -326,6 +335,10 @@ class LocalWebPanelServer(
             }
             method == "POST" && path == "/api/server/save" -> {
                 val id = parseJsonField(bodyText, "serverId")
+                if (!ServerRepository.isValidServerId(id) || repository.loadServer(id) == null) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "serverId inválido"))
+                    return
+                }
                 val latch = CountDownLatch(1)
                 var resOk = false
                 var resMsg = "Timeout"
@@ -337,6 +350,10 @@ class LocalWebPanelServer(
             }
             method == "POST" && path == "/api/server/backup" -> {
                 val id = parseJsonField(bodyText, "serverId")
+                if (!ServerRepository.isValidServerId(id) || repository.loadServer(id) == null) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "serverId inválido"))
+                    return
+                }
                 val latch = CountDownLatch(1)
                 var resOk = false
                 var resMsg = "Timeout"
@@ -703,17 +720,21 @@ class LocalWebPanelServer(
         }
         when (action) {
             "add" -> {
-                val name = j.optString("name", "").trim()
+                val name = ServerRepository.sanitizeSingleLine(j.optString("name", ""))
                 if (name.isEmpty()) {
                     writeJson(out, 400, JSONObject().put("ok", false).put("error", "Falta nombre del waypoint"))
+                    return
+                }
+                if (repository.listWaypoints(id).size >= ServerRepository.MAX_WAYPOINTS_PER_SERVER) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "Límite máximo de ${ServerRepository.MAX_WAYPOINTS_PER_SERVER} waypoints alcanzado"))
                     return
                 }
                 val wp = Waypoint(
                     id = UUID.randomUUID().toString().take(8),
                     name = name.take(36),
-                    x = j.optInt("x", 0),
-                    y = j.optInt("y", 64),
-                    z = j.optInt("z", 0),
+                    x = j.optInt("x", 0).coerceIn(-30_000_000, 30_000_000),
+                    y = j.optInt("y", 64).coerceIn(-64, 320),
+                    z = j.optInt("z", 0).coerceIn(-30_000_000, 30_000_000),
                     dimension = ServerManager.normalizeDimension(j.optString("dimension", "overworld"))
                 )
                 repository.saveWaypoint(id, wp)
@@ -721,12 +742,20 @@ class LocalWebPanelServer(
             }
             "delete" -> {
                 val wpId = j.optString("waypointId", "").trim()
+                if (wpId.isEmpty()) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "Falta waypointId"))
+                    return
+                }
                 repository.deleteWaypoint(id, wpId)
                 writeJson(out, 200, JSONObject().put("ok", true).put("message", "Waypoint eliminado"))
             }
             "tp" -> {
                 val wpId = j.optString("waypointId", "").trim()
                 val target = j.optString("target", "@a").trim().ifEmpty { "@a" }
+                if (target !in setOf("@a", "@p", "@r", "@s") && !ServerManager.isValidCommandTarget(target)) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "Objetivo de teletransporte inválido"))
+                    return
+                }
                 val wp = repository.listWaypoints(id).firstOrNull { it.id == wpId }
                 if (wp == null) {
                     writeJson(out, 404, JSONObject().put("ok", false).put("error", "Waypoint no encontrado"))
@@ -951,7 +980,10 @@ class LocalWebPanelServer(
 
             if (path.endsWith("upload-datapack")) {
                 val rawFn = query["filename"]?.ifBlank { "datapack.zip" } ?: "datapack.zip"
-                val safeName = rawFn.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                val safeName = File(rawFn).name
+                    .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    .trimStart('.')
+                    .ifBlank { "datapack" }
                     .let { if (it.endsWith(".zip", true)) it else "$it.zip" }
                 val dpDir = File(dir, "world/datapacks").apply { mkdirs() }
                 val dest = File(dpDir, safeName)
@@ -991,6 +1023,8 @@ class LocalWebPanelServer(
         sb.append("Content-Type: ").append(contentType).append("\r\n")
         sb.append("Content-Length: ").append(file.length()).append("\r\n")
         sb.append("Content-Disposition: attachment; filename=\"").append(safeDl).append("\"\r\n")
+        sb.append("X-Content-Type-Options: nosniff\r\n")
+        sb.append("X-Frame-Options: DENY\r\n")
         sb.append("Cache-Control: no-store\r\n")
         sb.append("Connection: close\r\n\r\n")
         out.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
@@ -1075,6 +1109,13 @@ class LocalWebPanelServer(
         return HeaderReadResult.TooLarge
     }
 
+    private fun isOriginAllowed(headers: Map<String, String>): Boolean {
+        val origin = headers["origin"]?.trim() ?: return true
+        if (origin.isEmpty() || origin.equals("null", true)) return false
+        val hostHeader = headers["host"]?.trim()?.lowercase(Locale.ROOT) ?: return false
+        return isOriginMatchingHost(origin, hostHeader)
+    }
+
     private fun safeFinite(v: Double): Double = if (v.isFinite()) v else 0.0
 
     private fun readExact(input: BufferedInputStream, len: Int): ByteArray {
@@ -1115,6 +1156,8 @@ class LocalWebPanelServer(
         sb.append("HTTP/1.1 ").append(status).append(' ').append(statusText).append("\r\n")
         sb.append("Content-Type: ").append(contentType).append("\r\n")
         sb.append("Content-Length: ").append(body.size).append("\r\n")
+        sb.append("X-Content-Type-Options: nosniff\r\n")
+        sb.append("X-Frame-Options: DENY\r\n")
         sb.append("Cache-Control: no-store\r\n")
         sb.append("Connection: close\r\n")
         for (h in extraHeaders) sb.append(h).append("\r\n")
@@ -1132,6 +1175,18 @@ class LocalWebPanelServer(
         private const val SESSION_TTL_MS = 12 * 60 * 60 * 1000L
         private const val MAX_SESSIONS = 64
         private const val MAX_FAIL_TRACKERS = 256
+
+        fun isOriginMatchingHost(origin: String, hostHeader: String): Boolean {
+            return try {
+                val uri = URI(origin)
+                val originHost = uri.host?.lowercase(Locale.ROOT) ?: return false
+                val originAuthority = if (uri.port > 0) "$originHost:${uri.port}" else originHost
+                val cleanHost = hostHeader.trim().lowercase(Locale.ROOT)
+                originAuthority == cleanHost || originHost == cleanHost.substringBefore(":")
+            } catch (_: Exception) {
+                false
+            }
+        }
 
         private val PANEL_HTML = """
 <!doctype html>

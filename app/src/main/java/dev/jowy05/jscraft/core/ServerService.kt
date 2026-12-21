@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -28,7 +30,12 @@ class ServerService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val name = intent?.getStringExtra(EXTRA_SERVER_NAME) ?: "Servidor activo"
         val text = intent?.getStringExtra(EXTRA_STATUS_TEXT) ?: "Ejecutando Soulshale…"
-        startForeground(NOTIF_ID, buildNotification(this, name, text))
+        val notif = buildNotification(this, name, text)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIF_ID, notif)
+        }
         return START_STICKY
     }
 
@@ -97,6 +104,20 @@ class ServerService : Service() {
         const val EXTRA_SERVER_NAME = "server_name"
         const val EXTRA_STATUS_TEXT = "status_text"
 
+        @Volatile
+        private var cachedLargeIcon: Bitmap? = null
+
+        private fun largeIcon(context: Context): Bitmap? {
+            cachedLargeIcon?.takeIf { !it.isRecycled }?.let { return it }
+            return try {
+                BitmapFactory.decodeResource(context.resources, R.drawable.ic_app_logo)?.also {
+                    cachedLargeIcon = it
+                }
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
         fun updateNotification(context: Context, title: String, text: String) {
             try {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -121,12 +142,7 @@ class ServerService : Service() {
                 .setContentText(text)
                 .setOngoing(true)
                 .setContentIntent(pi)
-            try {
-                BitmapFactory.decodeResource(context.resources, R.drawable.ic_app_logo)?.let {
-                    builder.setLargeIcon(it)
-                }
-            } catch (_: Throwable) {
-            }
+            largeIcon(context)?.let { builder.setLargeIcon(it) }
             return builder.build()
         }
     }

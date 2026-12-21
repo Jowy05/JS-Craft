@@ -1592,6 +1592,24 @@ class ServerSettingsPanels(
             })
             list.addView(Ui.divider(activity))
 
+            val expectedLocalUrl = if (draft.resourcePackLocalFile.isNotBlank()) {
+                "http://${tel.localIp}:${app.webPanel.currentPort()}/rp/${cfg.id}/${draft.resourcePackLocalFile}"
+            } else ""
+            if (isLocalHosted && expectedLocalUrl.isNotEmpty() && draft.resourcePackUrl != expectedLocalUrl) {
+                list.addView(Ui.navRow(
+                    activity,
+                    R.drawable.ic_wifi,
+                    "Actualizar URL a la IP actual (${tel.localIp})",
+                    "Útil tras migrar de móvil o si tu router cambió la IP",
+                    trailingText = "Sync"
+                ) {
+                    draft = draft.copy(resourcePackUrl = expectedLocalUrl)
+                    Toast.makeText(activity, "URL actualizada a ${tel.localIp}", Toast.LENGTH_SHORT).show()
+                    rebuild()
+                })
+                list.addView(Ui.divider(activity))
+            }
+
             list.addView(Ui.navRow(
                 activity,
                 R.drawable.ic_shield,

@@ -633,11 +633,24 @@ class ServerRepository(private val context: Context) {
                 }
             }
 
-            // Load parsed config, resolve any port collision on the target phone, and rewrite soulshale.toml / server.properties
+            // Load parsed config, resolve any port collision on the target phone, fix local RP slug, and rewrite configs
             val usedPorts = listServers().filter { it.id != newId }.map { it.javaPort }.toSet()
             val loaded = loadServer(newId) ?: ServerConfig(id = newId, name = origName)
             val finalPort = if (loaded.javaPort in usedPorts) nextFreePort() else loaded.javaPort
-            val finalCfg = loaded.copy(id = newId, javaPort = finalPort)
+            val localRpFile = loaded.resourcePackLocalFile
+            val migratedRpUrl = rewriteMigratedLocalPackUrl(loaded.resourcePackUrl, newId, localRpFile)
+            val migratedRpSha = if (localRpFile.isNotBlank() && loaded.resourcePackSha1.isBlank()) {
+                val f = File(resourcePacksDir(newId), localRpFile)
+                if (f.exists() && f.isFile) computeSha1Hex(f) else ""
+            } else {
+                loaded.resourcePackSha1
+            }
+            val finalCfg = loaded.copy(
+                id = newId,
+                javaPort = finalPort,
+                resourcePackUrl = migratedRpUrl,
+                resourcePackSha1 = migratedRpSha
+            )
             saveServer(finalCfg)
 
             finalCfg to "Servidor «${finalCfg.name}» importado ($extracted archivos · puerto ${finalCfg.javaPort})"
@@ -818,7 +831,8 @@ class ServerRepository(private val context: Context) {
     }
 
     fun saveWaypoint(serverId: String, wp: Waypoint): List<Waypoint> {
-        val list = listWaypoints(serverId).filterNot { it.id == wp.id } + wp
+        val existing = listWaypoints(serverId).filterNot { it.id == wp.id }
+        val list = (existing + wp).takeLast(MAX_WAYPOINTS_PER_SERVER)
         writeWaypoints(serverId, list)
         return list
     }
@@ -938,7 +952,14 @@ class ServerRepository(private val context: Context) {
         const val MAX_EXTRACT_FILES = 25_000
         const val MAX_EXTRACT_BYTES = 768L * 1024L * 1024L // 768 MB max uncompressed (stops ZIP bombs)
         const val MAX_RESOURCE_PACK_BYTES = 150L * 1024L * 1024L
+        const val MAX_WAYPOINTS_PER_SERVER = 100
         private val serverIdRegex = Regex("^[a-z0-9][a-z0-9_-]{0,40}$")
+        private val localRpPathRegex = Regex("""/rp/[^/]+/[^/?#]+""")
+
+        fun rewriteMigratedLocalPackUrl(url: String, newServerId: String, localFile: String): String {
+            if (localFile.isBlank() || !url.contains("/rp/")) return url
+            return localRpPathRegex.replaceFirst(url, "/rp/$newServerId/$localFile")
+        }
 
         fun isValidServerId(id: String): Boolean = serverIdRegex.matches(id)
 

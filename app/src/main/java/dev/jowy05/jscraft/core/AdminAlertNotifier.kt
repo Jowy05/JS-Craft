@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import dev.jowy05.jscraft.R
@@ -24,6 +25,8 @@ class AdminAlertNotifier(
     private val lastLowTpsAlertMs = ConcurrentHashMap<String, Long>()
     private val lastHighTempAlertMs = ConcurrentHashMap<String, Long>()
     private val lastWhitelistAlertMs = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var cachedLogo: Bitmap? = null
 
     init {
         ensureChannel()
@@ -155,12 +158,12 @@ class AdminAlertNotifier(
                 .setStyle(Notification.BigTextStyle().bigText(body))
                 .setAutoCancel(true)
             if (pi != null) builder.setContentIntent(pi)
-            try {
-                BitmapFactory.decodeResource(context.resources, R.drawable.ic_app_logo)?.let {
-                    builder.setLargeIcon(it)
-                }
+            val logo = cachedLogo?.takeIf { !it.isRecycled } ?: try {
+                BitmapFactory.decodeResource(context.resources, R.drawable.ic_app_logo)?.also { cachedLogo = it }
             } catch (_: Throwable) {
+                null
             }
+            logo?.let { builder.setLargeIcon(it) }
             nm.notify(notifId, builder.build())
         } catch (_: Exception) {
         }

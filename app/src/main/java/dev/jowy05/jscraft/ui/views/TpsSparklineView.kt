@@ -52,7 +52,7 @@ class TpsSparklineView @JvmOverloads constructor(
     }
 
     fun setSamples(values: List<Float>) {
-        samples = values
+        samples = values.map { if (it.isFinite()) it.coerceIn(0f, 20f) else 0f }
         invalidate()
     }
 

@@ -8,6 +8,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
 import dev.jowy05.jscraft.core.AdminAlertNotifier
 import dev.jowy05.jscraft.core.AppPrefs
 import dev.jowy05.jscraft.core.LocalWebPanelServer
@@ -53,7 +54,12 @@ class JsCraftApp : Application() {
 
     private fun registerAutoResumeHooks() {
         try {
-            registerReceiver(PowerAndNetworkReceiver(), IntentFilter(Intent.ACTION_POWER_CONNECTED))
+            val filter = IntentFilter(Intent.ACTION_POWER_CONNECTED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(PowerAndNetworkReceiver(), filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(PowerAndNetworkReceiver(), filter)
+            }
         } catch (_: Throwable) {
         }
         try {

@@ -1,15 +1,14 @@
 package dev.jowy05.jscraft.ui.views
 
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
-import android.view.animation.AccelerateDecelerateInterpolator
 
 class HoldToConfirmButton @JvmOverloads constructor(
     context: Context,
@@ -21,9 +20,42 @@ class HoldToConfirmButton @JvmOverloads constructor(
     var onConfirmed: (() -> Unit)? = null
 
     private var progress = 0f
-    private var animator: ValueAnimator? = null
     private var completed = false
+    private var holding = false
+    private var animStartMs = 0L
+    private var animStartProgress = 0f
+    private var animDurationMs = 3000L
     private val density = resources.displayMetrics.density
+
+    private val frameTick = object : Runnable {
+        override fun run() {
+            val elapsed = (SystemClock.uptimeMillis() - animStartMs).coerceAtLeast(0L)
+            val t = (elapsed.toFloat() / animDurationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+            // Smooth ease-in-out curve even when system ANIMATOR_DURATION_SCALE == 0
+            val eased = t * t * (3f - 2f * t)
+            if (holding) {
+                progress = animStartProgress + (1f - animStartProgress) * eased
+                invalidate()
+                if (t >= 1f && !completed) {
+                    completed = true
+                    holding = false
+                    performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    onConfirmed?.invoke()
+                } else if (holding) {
+                    postOnAnimation(this)
+                }
+            } else {
+                progress = animStartProgress * (1f - eased)
+                invalidate()
+                if (t < 1f && progress > 0.001f) {
+                    postOnAnimation(this)
+                } else {
+                    progress = 0f
+                    invalidate()
+                }
+            }
+        }
+    }
 
     private val bgRect = RectF()
     private val ringRect = RectF()
@@ -79,44 +111,36 @@ class HoldToConfirmButton @JvmOverloads constructor(
     }
 
     private fun startHold() {
-        animator?.cancel()
+        removeCallbacks(frameTick)
         val reduced = try {
             Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
         } catch (_: Exception) {
             false
         }
-        val duration = if (reduced) 1200L else holdDurationMs
-        animator = ValueAnimator.ofFloat(progress, 1f).apply {
-            this.duration = duration
-            interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener {
-                progress = it.animatedValue as Float
-                invalidate()
-                if (progress >= 0.999f && !completed) {
-                    completed = true
-                    performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-                    onConfirmed?.invoke()
-                }
-            }
-            start()
-        }
+        holding = true
+        animStartMs = SystemClock.uptimeMillis()
+        animStartProgress = progress
+        animDurationMs = if (reduced) 1200L else holdDurationMs
+        postOnAnimation(frameTick)
     }
 
     private fun cancelHold() {
-        animator?.cancel()
-        animator = ValueAnimator.ofFloat(progress, 0f).apply {
-            duration = 200L
-            interpolator = AccelerateDecelerateInterpolator()
-            addUpdateListener {
-                progress = it.animatedValue as Float
-                invalidate()
-            }
-            start()
+        removeCallbacks(frameTick)
+        holding = false
+        if (progress <= 0.001f) {
+            progress = 0f
+            invalidate()
+            return
         }
+        animStartMs = SystemClock.uptimeMillis()
+        animStartProgress = progress
+        animDurationMs = 200L
+        postOnAnimation(frameTick)
     }
 
     override fun onDetachedFromWindow() {
-        animator?.cancel()
+        holding = false
+        removeCallbacks(frameTick)
         super.onDetachedFromWindow()
     }
 

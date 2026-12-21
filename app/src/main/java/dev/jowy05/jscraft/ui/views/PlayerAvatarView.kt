@@ -8,7 +8,6 @@ import android.graphics.Rect
 import android.util.AttributeSet
 import android.view.View
 import dev.jowy05.jscraft.core.SkinAvatarCache
-import kotlin.math.abs
 
 class PlayerAvatarView @JvmOverloads constructor(
     context: Context,
@@ -78,7 +77,7 @@ class PlayerAvatarView @JvmOverloads constructor(
         // Procedural fallback while skin loads or if offline/unknown account
         val sz = size.toFloat()
         val cell = sz / 8f
-        val hash = abs(playerName.lowercase().hashCode())
+        val hash = safeAvatarHash(playerName)
 
         val skin = skinTones[hash % skinTones.size]
         val hair = hairColors[(hash / 7) % hairColors.size]
@@ -107,5 +106,9 @@ class PlayerAvatarView @JvmOverloads constructor(
 
         paint.color = mouth
         canvas.drawRect(cell * 3f, cell * 6f, cell * 5f, cell * 7f, paint)
+    }
+
+    companion object {
+        fun safeAvatarHash(name: String): Int = name.lowercase().hashCode() and 0x7FFFFFFF
     }
 }

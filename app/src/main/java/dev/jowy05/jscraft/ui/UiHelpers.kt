@@ -196,6 +196,10 @@ object Ui {
                 onChange(isChecked)
             }
             addView(sw)
+            setBackgroundResource(R.drawable.bg_row_ripple)
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { sw.toggle() }
         }
     }
 

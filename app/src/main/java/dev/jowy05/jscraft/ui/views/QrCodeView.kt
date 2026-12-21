@@ -49,7 +49,7 @@ class QrCodeView @JvmOverloads constructor(
     }
 }
 
-private object SimpleQrEncoder {
+internal object SimpleQrEncoder {
     // Version 1..10 ECC-L parameters: [totalCodewords, ecCodewordsPerBlock, numBlocks]
     private val VERSION_PARAMS = arrayOf(
         intArrayOf(0, 0, 0),
