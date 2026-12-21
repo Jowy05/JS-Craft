@@ -215,6 +215,69 @@ class AppSettingsActivity : Activity() {
         })
         body.addView(Ui.divider(this))
 
+        // #9: Full server migration import (e.g. Redmi Note 8T -> 11 Pro 5G)
+        body.addView(Ui.navRow(
+            this, R.drawable.ic_server_stack,
+            "Importar servidor completo (.zip)",
+            "Restaura un paquete exportado desde otro móvil (mundo + config + datapacks + waypoints + ops)"
+        ) {
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_IMPORT_FULL_BUNDLE)
+        })
+        body.addView(Ui.divider(this))
+
+        // #10: Smart admin notifications
+        body.addView(Ui.switchRow(
+            this, R.drawable.ic_users,
+            "Alertas: entrada y salida de jugadores",
+            "Notifica en Android cuando entra o sale alguien",
+            "Desactivado",
+            app.prefs.alertOnPlayerJoinLeave
+        ) { app.prefs.alertOnPlayerJoinLeave = it })
+        body.addView(Ui.divider(this))
+
+        body.addView(Ui.switchRow(
+            this, R.drawable.ic_sliders,
+            "Alertas: TPS bajos (< 15 TPS)",
+            "Notifica si cae el rendimiento del servidor",
+            "Desactivado",
+            app.prefs.alertOnLowTps
+        ) { app.prefs.alertOnLowTps = it })
+        body.addView(Ui.divider(this))
+
+        body.addView(Ui.switchRow(
+            this, R.drawable.ic_thermometer,
+            "Alertas: temperatura alta (>= 42 °C)",
+            "Avisa si el teléfono se calienta demasiado",
+            "Desactivado",
+            app.prefs.alertOnHighTemp
+        ) { app.prefs.alertOnHighTemp = it })
+        body.addView(Ui.divider(this))
+
+        body.addView(Ui.switchRow(
+            this, R.drawable.ic_shield,
+            "Alertas: bloqueados por whitelist",
+            "Avisa si alguien intenta entrar sin permiso",
+            "Desactivado",
+            app.prefs.alertOnWhitelistBlocked
+        ) { app.prefs.alertOnWhitelistBlocked = it })
+        body.addView(Ui.divider(this))
+
+        body.addView(Ui.navRow(
+            this, R.drawable.ic_warning,
+            "Probar notificación de alerta",
+            "Envía una alerta de prueba a la barra de Android"
+        ) {
+            app.adminAlerts.sendTestNotification(app.prefs.lastActiveServerId, "JS-Craft")
+            Toast.makeText(this, "Notificación enviada", Toast.LENGTH_SHORT).show()
+        })
+        body.addView(Ui.divider(this))
+
         body.addView(Ui.navRow(
             this, R.drawable.ic_server_stack,
             "Motor Soulshale (ARM64 Android)",
@@ -259,5 +322,25 @@ class AppSettingsActivity : Activity() {
             .setMessage(text)
             .setPositiveButton("Cerrar", null)
             .show()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_IMPORT_FULL_BUNDLE && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            Toast.makeText(this, "Importando servidor completo…", Toast.LENGTH_SHORT).show()
+            Thread {
+                val (cfg, msg) = app.repository.importFullServerBundle(uri)
+                runOnUiThread {
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    if (cfg != null) finish()
+                }
+            }.start()
+        }
+    }
+
+    companion object {
+        private const val REQ_IMPORT_FULL_BUNDLE = 501
     }
 }

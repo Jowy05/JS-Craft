@@ -1,5 +1,6 @@
 package dev.jowy05.jscraft
 
+import dev.jowy05.jscraft.core.AdminAlertNotifier
 import dev.jowy05.jscraft.core.ModrinthCatalog
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.core.ServerRepository
@@ -8,6 +9,7 @@ import dev.jowy05.jscraft.core.WorldStatsReader
 import dev.jowy05.jscraft.model.HealthStatus
 import dev.jowy05.jscraft.model.ServerConfig
 import dev.jowy05.jscraft.model.TelemetrySample
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -341,5 +343,48 @@ class CoreLogicTest {
         assertTrue(invite.contains("19132"))
         assertTrue(invite.contains("towns-and-towers"))
         assertTrue(invite.contains("3/8"))
+    }
+
+    @Test
+    fun adminAlertNotifierRespectsThresholdsGracePeriodsAndCooldowns() {
+        val t0 = 10_000_000L
+        // Low TPS ignores startup warmup (< 30s) and healthy TPS (>= 15)
+        assertFalse(AdminAlertNotifier.shouldTriggerLowTpsAlert(true, 12.0, 10_000L, t0, 0L))
+        assertFalse(AdminAlertNotifier.shouldTriggerLowTpsAlert(true, 16.5, 60_000L, t0, 0L))
+        assertTrue(AdminAlertNotifier.shouldTriggerLowTpsAlert(true, 13.2, 60_000L, t0, 0L))
+        // Cooldown of 5 min prevents spam
+        assertFalse(AdminAlertNotifier.shouldTriggerLowTpsAlert(true, 12.0, 90_000L, t0 + 60_000L, t0))
+        assertTrue(AdminAlertNotifier.shouldTriggerLowTpsAlert(true, 12.0, 400_000L, t0 + 5 * 60_000L, t0))
+
+        // High temp (>= 42 C) with 10 min cooldown
+        assertFalse(AdminAlertNotifier.shouldTriggerHighTempAlert(true, 41.5f, t0, 0L))
+        assertTrue(AdminAlertNotifier.shouldTriggerHighTempAlert(true, 42.3f, t0, 0L))
+        assertFalse(AdminAlertNotifier.shouldTriggerHighTempAlert(true, 43.0f, t0 + 2 * 60_000L, t0))
+        assertTrue(AdminAlertNotifier.shouldTriggerHighTempAlert(true, 43.0f, t0 + 10 * 60_000L, t0))
+
+        // Whitelist block extraction
+        assertEquals(
+            "TrollPlayer",
+            AdminAlertNotifier.extractWhitelistBlockedName("Disconnecting TrollPlayer (/1.2.3.4:55123): You are not whitelisted on this server!")
+        )
+        assertNull(AdminAlertNotifier.extractWhitelistBlockedName("JugaDor05 joined the game"))
+    }
+
+    @Test
+    fun resourcePackEscapingSha1AndBanIpFeedbackWork() {
+        assertEquals("https\\://example.com/pack.zip", ServerRepository.escapePropertiesValue("https://example.com/pack.zip"))
+        val tmp = File.createTempFile("jscraft_sha1_", ".tmp")
+        try {
+            tmp.writeText("abc")
+            assertEquals("a9993e364706816aba3e25717850c26c9cd0d89d", ServerRepository.computeSha1Hex(tmp))
+        } finally {
+            tmp.delete()
+        }
+        val (okBan, msgBan) = ServerManager.translateCommandFeedback("ban-ip 1.2.3.4", listOf("Banned IP 1.2.3.4: grief"))
+        assertTrue(okBan)
+        assertTrue(msgBan.contains("baneada"))
+        val (okPardon, msgPardon) = ServerManager.translateCommandFeedback("pardon-ip 1.2.3.4", listOf("Unbanned IP 1.2.3.4"))
+        assertTrue(okPardon)
+        assertTrue(msgPardon.contains("desbaneada"))
     }
 }

@@ -10,6 +10,7 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import dev.jowy05.jscraft.JsCraftApp
@@ -51,6 +52,10 @@ class ServerAdminPanels(
     private var hofSortMode = "time" // time | blocks | diamonds | mobs | dist
     private var historyHours = 24
     private var historyMetric = "tps" // tps | temp | ram | batt | ma | w
+    private var bossBarDraftTitle = ""
+    private var bossBarDraftColor = "purple"
+    private var bossBarDraftStyle = "progress"
+    private var bossBarDraftProgress = 100
 
     private fun wrapScroll(content: LinearLayout): View {
         return ScrollView(activity).apply {
@@ -1653,6 +1658,291 @@ class ServerAdminPanels(
         }
 
         rebuild()
+        return wrapScroll(list)
+    }
+
+    // -------------------------------------------------------------------------
+    // 11. BARRA SUPERIOR EN PANTALLA (/bossbar — #6)
+    // -------------------------------------------------------------------------
+    fun buildBossBar(cfg: ServerConfig, state: ServerRuntimeState): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val online = state.status == ServerStatus.ONLINE
+        if (bossBarDraftTitle.isEmpty() && state.activeBossBar.active) {
+            bossBarDraftTitle = state.activeBossBar.title
+            bossBarDraftColor = state.activeBossBar.color
+            bossBarDraftStyle = state.activeBossBar.style
+            bossBarDraftProgress = state.activeBossBar.progressPct
+        }
+
+        fun rebuild() {
+            list.removeAllViews()
+            val cur = app.serverManager.getState(cfg.id).activeBossBar
+
+            // Status card
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bg_btn_secondary)
+                val pad = Ui.dp(activity, 14)
+                setPadding(pad, pad, pad, pad)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    val m = Ui.dp(activity, 16)
+                    setMargins(m, m, m, Ui.dp(activity, 10))
+                }
+                addView(TextView(activity).apply {
+                    text = if (cur.active) "Barra activa en pantalla" else "Sin barra superior activa"
+                    setTextColor(activity.getColor(if (cur.active) R.color.status_online else R.color.text_secondary))
+                    textSize = 13f
+                    setTypeface(null, Typeface.BOLD)
+                })
+                addView(TextView(activity).apply {
+                    text = if (cur.active) {
+                        "«${cur.title}» (${cur.progressPct} %)"
+                    } else {
+                        "Muestra un anuncio fijo arriba en la pantalla de todos los jugadores (incluso a los nuevos que entren)."
+                    }
+                    setTextColor(activity.getColor(R.color.text_primary))
+                    textSize = 13.5f
+                    setPadding(0, Ui.dp(activity, 4), 0, 0)
+                })
+            })
+
+            val form = LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                val m = Ui.dp(activity, 16)
+                setPadding(m, Ui.dp(activity, 4), m, Ui.dp(activity, 16))
+            }
+
+            form.addView(TextView(activity).apply {
+                text = "Texto del anuncio"
+                setTextColor(activity.getColor(R.color.text_secondary))
+                textSize = 13f
+                setPadding(0, 0, 0, Ui.dp(activity, 6))
+            })
+            val etTitle = EditText(activity).apply {
+                setText(bossBarDraftTitle)
+                hint = "Ej. Evento dragón hoy a las 22:00"
+                setTextColor(activity.getColor(R.color.text_primary))
+                setHintTextColor(activity.getColor(R.color.text_tertiary))
+                textSize = 14.5f
+                setBackgroundResource(R.drawable.bg_input)
+                val p = Ui.dp(activity, 12); setPadding(p, p, p, p)
+            }
+            form.addView(etTitle)
+
+            // Quick presets
+            val presetsRow = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = Ui.dp(activity, 8)
+                }
+            }
+            val presets = listOf(
+                "Evento" to "Evento especial en curso",
+                "Mantenim." to "Mantenimiento en 10 minutos",
+                "JS-Servers" to "Jugando en JS-Servers"
+            )
+            for ((idx, pair) in presets.withIndex()) {
+                presetsRow.addView(actionBtn(pair.first) {
+                    bossBarDraftTitle = pair.second
+                    etTitle.setText(pair.second)
+                }.apply {
+                    textSize = 12f
+                    val pv = Ui.dp(activity, 7)
+                    setPadding(Ui.dp(activity, 6), pv, Ui.dp(activity, 6), pv)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (idx > 0) marginStart = Ui.dp(activity, 6)
+                    }
+                })
+            }
+            form.addView(presetsRow)
+
+            // Color chips (2 neat rows of 3)
+            form.addView(TextView(activity).apply {
+                text = "Color de la barra"
+                setTextColor(activity.getColor(R.color.text_secondary))
+                textSize = 13f
+                setPadding(0, Ui.dp(activity, 14), 0, Ui.dp(activity, 6))
+            })
+            val colorRows = listOf(
+                listOf("purple" to "Morado", "green" to "Verde", "yellow" to "Dorado"),
+                listOf("red" to "Rojo", "blue" to "Azul", "white" to "Blanco")
+            )
+            for (rColors in colorRows) {
+                val row = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        bottomMargin = Ui.dp(activity, 6)
+                    }
+                }
+                for ((idx, pair) in rColors.withIndex()) {
+                    row.addView(actionBtn(pair.second, primary = bossBarDraftColor == pair.first) {
+                        bossBarDraftTitle = etTitle.text.toString()
+                        bossBarDraftColor = pair.first
+                        rebuild()
+                    }.apply {
+                        textSize = 12.5f
+                        val pv = Ui.dp(activity, 8)
+                        setPadding(Ui.dp(activity, 4), pv, Ui.dp(activity, 4), pv)
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            if (idx > 0) marginStart = Ui.dp(activity, 6)
+                        }
+                    })
+                }
+                form.addView(row)
+            }
+
+            // Style chips
+            form.addView(TextView(activity).apply {
+                text = "Estilo"
+                setTextColor(activity.getColor(R.color.text_secondary))
+                textSize = 13f
+                setPadding(0, Ui.dp(activity, 10), 0, Ui.dp(activity, 6))
+            })
+            val styleRow = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            val styles = listOf("progress" to "Continua", "notched_6" to "6", "notched_10" to "10", "notched_20" to "20")
+            for ((idx, pair) in styles.withIndex()) {
+                styleRow.addView(actionBtn(pair.second, primary = bossBarDraftStyle == pair.first) {
+                    bossBarDraftTitle = etTitle.text.toString()
+                    bossBarDraftStyle = pair.first
+                    rebuild()
+                }.apply {
+                    textSize = 12f
+                    val pv = Ui.dp(activity, 8)
+                    setPadding(Ui.dp(activity, 4), pv, Ui.dp(activity, 4), pv)
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (idx > 0) marginStart = Ui.dp(activity, 6)
+                    }
+                })
+            }
+            form.addView(styleRow)
+
+            // Progress slider
+            val tvProg = TextView(activity).apply {
+                text = "Progreso de barra: $bossBarDraftProgress %"
+                setTextColor(activity.getColor(R.color.text_secondary))
+                textSize = 13f
+                setPadding(0, Ui.dp(activity, 14), 0, Ui.dp(activity, 4))
+            }
+            form.addView(tvProg)
+            form.addView(SeekBar(activity).apply {
+                max = 100
+                progress = bossBarDraftProgress
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                        bossBarDraftProgress = p
+                        tvProg.text = "Progreso de barra: $p %"
+                    }
+                    override fun onStartTrackingTouch(sb: SeekBar?) {}
+                    override fun onStopTrackingTouch(sb: SeekBar?) {}
+                })
+            })
+
+            // Action buttons
+            form.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = Ui.dp(activity, 16)
+                }
+                addView(actionBtn(if (cur.active) "Actualizar barra" else "Mostrar barra", primary = true) {
+                    if (!online) {
+                        Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+                        return@actionBtn
+                    }
+                    bossBarDraftTitle = etTitle.text.toString().trim()
+                    app.serverManager.showAnnouncementBossBar(
+                        cfg.id,
+                        bossBarDraftTitle,
+                        bossBarDraftColor,
+                        bossBarDraftStyle,
+                        bossBarDraftProgress
+                    ) { _, msg ->
+                        Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                        rebuild()
+                    }
+                }.apply { layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f) })
+                addView(actionBtn("Quitar barra") {
+                    app.serverManager.hideAnnouncementBossBar(cfg.id) { _, msg ->
+                        Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
+                        rebuild()
+                    }
+                }.apply {
+                    setTextColor(activity.getColor(R.color.status_danger))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = Ui.dp(activity, 8)
+                    }
+                })
+            })
+
+            list.addView(form)
+        }
+
+        rebuild()
+        return wrapScroll(list)
+    }
+
+    // -------------------------------------------------------------------------
+    // 12. NOTIFICACIONES INTELIGENTES DE ADMINISTRADOR (#10)
+    // -------------------------------------------------------------------------
+    fun buildAlerts(cfg: ServerConfig): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        list.addView(TextView(activity).apply {
+            text = "Avisos en la barra de notificaciones de Android (canal independiente del servicio en segundo plano)."
+            setTextColor(activity.getColor(R.color.text_secondary))
+            textSize = 13f
+            setPadding(Ui.dp(activity, 16), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 8))
+        })
+        list.addView(Ui.divider(activity))
+
+        list.addView(Ui.switchRow(
+            activity,
+            R.drawable.ic_users,
+            "Entrada y salida de jugadores",
+            "Notifica quién se conecta o sale del servidor",
+            "Desactivado",
+            app.prefs.alertOnPlayerJoinLeave
+        ) { app.prefs.alertOnPlayerJoinLeave = it })
+        list.addView(Ui.divider(activity))
+
+        list.addView(Ui.switchRow(
+            activity,
+            R.drawable.ic_sliders,
+            "Aviso de TPS bajos (< 15 TPS)",
+            "Avisa si el rendimiento cae (tras los 30 s iniciales, máx. 1 cada 5 min)",
+            "Desactivado",
+            app.prefs.alertOnLowTps
+        ) { app.prefs.alertOnLowTps = it })
+        list.addView(Ui.divider(activity))
+
+        list.addView(Ui.switchRow(
+            activity,
+            R.drawable.ic_thermometer,
+            "Aviso de temperatura alta (>= 42 °C)",
+            "Avisa antes de llegar al límite térmico de 44 °C (máx. 1 cada 10 min)",
+            "Desactivado",
+            app.prefs.alertOnHighTemp
+        ) { app.prefs.alertOnHighTemp = it })
+        list.addView(Ui.divider(activity))
+
+        list.addView(Ui.switchRow(
+            activity,
+            R.drawable.ic_shield,
+            "Bloqueados por lista blanca",
+            "Avisa si alguien intenta entrar sin estar en la whitelist",
+            "Desactivado",
+            app.prefs.alertOnWhitelistBlocked
+        ) { app.prefs.alertOnWhitelistBlocked = it })
+        list.addView(Ui.divider(activity))
+
+        list.addView(LinearLayout(activity).apply {
+            val m = Ui.dp(activity, 16)
+            setPadding(m, Ui.dp(activity, 18), m, Ui.dp(activity, 18))
+            addView(actionBtn("Enviar notificación de prueba", primary = true) {
+                app.adminAlerts.sendTestNotification(cfg.id, cfg.name)
+                Toast.makeText(activity, "Notificación de prueba enviada", Toast.LENGTH_SHORT).show()
+            }.apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) })
+        })
+
         return wrapScroll(list)
     }
 }

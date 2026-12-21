@@ -8,6 +8,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import dev.jowy05.jscraft.core.AdminAlertNotifier
 import dev.jowy05.jscraft.core.AppPrefs
 import dev.jowy05.jscraft.core.LocalWebPanelServer
 import dev.jowy05.jscraft.core.ServerManager
@@ -24,6 +25,8 @@ class JsCraftApp : Application() {
         private set
     lateinit var historyStore: TelemetryHistoryStore
         private set
+    lateinit var adminAlerts: AdminAlertNotifier
+        private set
     lateinit var serverManager: ServerManager
         private set
     lateinit var kioskManager: KioskManager
@@ -38,8 +41,9 @@ class JsCraftApp : Application() {
         repository = ServerRepository(this)
         repository.migrateEnableTunnelByDefault(prefs)
         historyStore = TelemetryHistoryStore(File(filesDir, "telemetry_history.csv"))
+        adminAlerts = AdminAlertNotifier(this, prefs)
         kioskManager = KioskManager(this, prefs)
-        serverManager = ServerManager(this, repository, prefs, historyStore)
+        serverManager = ServerManager(this, repository, prefs, historyStore, adminAlerts)
         webPanel = LocalWebPanelServer(repository, serverManager, prefs, historyStore)
         if (prefs.webPanelEnabled) {
             webPanel.start(prefs.webPanelPort)

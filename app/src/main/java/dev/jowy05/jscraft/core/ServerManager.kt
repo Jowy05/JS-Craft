@@ -13,10 +13,12 @@ import android.os.Looper
 import android.os.PowerManager
 import android.os.StatFs
 import dev.jowy05.jscraft.model.ActivityEvent
+import dev.jowy05.jscraft.model.BossBarState
 import dev.jowy05.jscraft.model.ConsoleLine
 import dev.jowy05.jscraft.model.DeviceTelemetry
 import dev.jowy05.jscraft.model.HealthCheckItem
 import dev.jowy05.jscraft.model.HealthStatus
+import dev.jowy05.jscraft.model.IpBanRecord
 import dev.jowy05.jscraft.model.PlayerPosition
 import dev.jowy05.jscraft.model.PlayerRecord
 import dev.jowy05.jscraft.model.PowerCostEstimate
@@ -52,7 +54,8 @@ class ServerManager(
     private val context: Context,
     private val repository: ServerRepository,
     private val prefs: AppPrefs,
-    private val historyStore: TelemetryHistoryStore
+    private val historyStore: TelemetryHistoryStore,
+    private val adminAlerts: AdminAlertNotifier
 ) {
     interface Listener {
         fun onServerStateChanged(serverId: String, state: ServerRuntimeState)
@@ -292,6 +295,7 @@ class ServerManager(
                     nightModeActive = false,
                     shutdownAtMs = 0L,
                     idleShutdownMinutes = 0,
+                    activeBossBar = BossBarState(),
                     crashRestartCount = if (willWatchdogRestart) recentCrashes else st.crashRestartCount,
                     lastError = if (wasStopping || code == 0 || isScheduledRestart) null else msg,
                     activityEvents = (listOf(ActivityEvent(t, msg, kind = "stop")) + st.activityEvents).take(60),
@@ -367,6 +371,17 @@ class ServerManager(
                     ) + next.activityEvents).take(60)
                 )
                 handlePlayerJoinedGreeting(serverId, joined)
+                val srvName = running[serverId]?.config?.name ?: serverId
+                adminAlerts.notifyPlayerEvent(serverId, srvName, joined, joined = true, players.size, next.maxPlayers)
+                if (next.activeBossBar.active) {
+                    scheduler.schedule({
+                        running[serverId]?.controlClient?.request(
+                            "run",
+                            mapOf("line" to "bossbar set jscraft:announce players @a", "source" to "admin"),
+                            timeoutMs = 3000
+                        )
+                    }, 1500, TimeUnit.MILLISECONDS)
+                }
             }
             if (left != null && next.onlinePlayers.any { it.equals(left, true) }) {
                 val players = next.onlinePlayers.filterNot { it.equals(left, true) }
@@ -377,6 +392,18 @@ class ServerManager(
                     onlineSinceMap = since,
                     activityEvents = (listOf(
                         ActivityEvent(t, "$left ha salido", kind = "leave")
+                    ) + next.activityEvents).take(60)
+                )
+                val srvName = running[serverId]?.config?.name ?: serverId
+                adminAlerts.notifyPlayerEvent(serverId, srvName, left, joined = false, players.size, next.maxPlayers)
+            }
+            val wlBlocked = AdminAlertNotifier.extractWhitelistBlockedName(clean)
+            if (wlBlocked != null) {
+                val srvName = running[serverId]?.config?.name ?: serverId
+                adminAlerts.notifyWhitelistBlocked(serverId, srvName, wlBlocked)
+                next = next.copy(
+                    activityEvents = (listOf(
+                        ActivityEvent(t, "$wlBlocked bloqueado", "No está en la lista blanca", "stop")
                     ) + next.activityEvents).take(60)
                 )
             }
@@ -513,6 +540,15 @@ class ServerManager(
             maybeHandleThermalProtection(serverId, inst, status, players, tel)
             maybeHandleNightMode(serverId, inst, status, players)
             maybeHandleShutdownTimer(serverId, inst, status, players)
+            if (status == ServerStatus.ONLINE) {
+                adminAlerts.checkTpsAndTemp(
+                    serverId = serverId,
+                    serverName = inst.config.name,
+                    tps = tps,
+                    tempC = tel.batteryTempC,
+                    uptimeMs = System.currentTimeMillis() - inst.startedAtMs
+                )
+            }
             recordTelemetrySnapshot(serverId, tps, rssMb, players, tel, force = false)
         } else if (rssMb > 0) {
             updateState(serverId) { st ->
@@ -849,6 +885,122 @@ class ServerManager(
                 inst.controlClient?.request("save", timeoutMs = 10000)
                 stopServer(serverId, clearResumeFlag = true)
             }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // IP Bans (#4 — ban-ip / pardon-ip)
+    // -------------------------------------------------------------------------
+    fun queryBannedIps(serverId: String, callback: (List<IpBanRecord>) -> Unit) {
+        ioExec.execute {
+            val list = repository.loadBannedIps(serverId)
+            mainHandler.post { callback(list) }
+        }
+    }
+
+    fun banIp(serverId: String, targetIpOrPlayer: String, reason: String, callback: (Boolean, String) -> Unit) {
+        val cleanTarget = targetIpOrPlayer.trim()
+        if (cleanTarget.isEmpty()) {
+            mainHandler.post { callback(false, "Introduce una IP o jugador conectado") }
+            return
+        }
+        val cmd = if (reason.isBlank()) "ban-ip $cleanTarget" else "ban-ip $cleanTarget ${reason.trim()}"
+        runCommand(serverId, cmd) { fb ->
+            val (ok, msg) = translateCommandFeedback(cmd, fb)
+            callback(ok, msg)
+        }
+    }
+
+    fun pardonIp(serverId: String, ip: String, callback: (Boolean, String) -> Unit) {
+        val cleanIp = ip.trim()
+        if (cleanIp.isEmpty()) return
+        val cmd = "pardon-ip $cleanIp"
+        runCommand(serverId, cmd) { fb ->
+            val (ok, msg) = translateCommandFeedback(cmd, fb)
+            callback(ok, msg)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Announcement BossBar (#6 — /bossbar jscraft:announce)
+    // -------------------------------------------------------------------------
+    fun showAnnouncementBossBar(
+        serverId: String,
+        title: String,
+        color: String,
+        style: String,
+        progressPct: Int,
+        callback: (Boolean, String) -> Unit
+    ) {
+        val inst = running[serverId]
+        if (inst == null) {
+            mainHandler.post { callback(false, "Inicia el servidor primero") }
+            return
+        }
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) {
+            mainHandler.post { callback(false, "Escribe un texto para la barra") }
+            return
+        }
+        val safeColor = color.lowercase(Locale.ROOT).takeIf {
+            it in setOf("blue", "green", "pink", "purple", "red", "white", "yellow")
+        } ?: "purple"
+        val safeStyle = style.lowercase(Locale.ROOT).takeIf {
+            it in setOf("progress", "notched_6", "notched_10", "notched_12", "notched_20")
+        } ?: "progress"
+        val safePct = progressPct.coerceIn(0, 100)
+        val textColor = when (safeColor) {
+            "red" -> "red"
+            "green" -> "green"
+            "yellow" -> "gold"
+            "blue" -> "aqua"
+            "pink" -> "light_purple"
+            "purple" -> "light_purple"
+            else -> "white"
+        }
+        val nameJson = JSONObject().put("text", cleanTitle).put("color", textColor).put("bold", true).toString()
+
+        ioExec.execute {
+            val client = inst.controlClient
+            client?.request("run", mapOf("line" to "bossbar add jscraft:announce $nameJson", "source" to "admin"), timeoutMs = 3000)
+            client?.request("run", mapOf("line" to "bossbar set jscraft:announce name $nameJson", "source" to "admin"), timeoutMs = 3000)
+            client?.request("run", mapOf("line" to "bossbar set jscraft:announce color $safeColor", "source" to "admin"), timeoutMs = 3000)
+            client?.request("run", mapOf("line" to "bossbar set jscraft:announce style $safeStyle", "source" to "admin"), timeoutMs = 3000)
+            client?.request("run", mapOf("line" to "bossbar set jscraft:announce max 100", "source" to "admin"), timeoutMs = 3000)
+            client?.request("run", mapOf("line" to "bossbar set jscraft:announce value $safePct", "source" to "admin"), timeoutMs = 3000)
+            client?.request("run", mapOf("line" to "bossbar set jscraft:announce players @a", "source" to "admin"), timeoutMs = 3000)
+            client?.request("run", mapOf("line" to "bossbar set jscraft:announce visible true", "source" to "admin"), timeoutMs = 3000)
+
+            val t = nowTime()
+            updateState(serverId) { st ->
+                st.copy(
+                    activeBossBar = BossBarState(true, cleanTitle, safeColor, safeStyle, safePct),
+                    activityEvents = (listOf(
+                        ActivityEvent(t, "Barra superior activa", cleanTitle.take(48), "info")
+                    ) + st.activityEvents).take(60)
+                )
+            }
+            mainHandler.post { callback(true, "Barra superior mostrada: «$cleanTitle»") }
+        }
+    }
+
+    fun hideAnnouncementBossBar(serverId: String, callback: (Boolean, String) -> Unit) {
+        val inst = running[serverId]
+        if (inst == null) {
+            updateState(serverId) { it.copy(activeBossBar = BossBarState()) }
+            mainHandler.post { callback(true, "Barra eliminada") }
+            return
+        }
+        ioExec.execute {
+            inst.controlClient?.request("run", mapOf("line" to "bossbar remove jscraft:announce", "source" to "admin"), timeoutMs = 3000)
+            val t = nowTime()
+            updateState(serverId) { st ->
+                st.copy(
+                    activeBossBar = BossBarState(),
+                    activityEvents = (listOf(ActivityEvent(t, "Barra superior quitada", kind = "info")) + st.activityEvents).take(60)
+                )
+            }
+            mainHandler.post { callback(true, "Barra superior retirada") }
         }
     }
 
@@ -2310,6 +2462,9 @@ class ServerManager(
                     true to if (who.isNotEmpty()) "$who quitado de la lista blanca" else "Quitado de la lista blanca"
                 }
                 lower.contains("already whitelisted") -> true to "Ya estaba en la lista blanca"
+                lower.contains("unbanned ip ") || lower.contains("pardoned ip ") -> true to "IP desbaneada correctamente"
+                lower.contains("banned ip ") -> true to "IP baneada correctamente"
+                lower.contains("invalid ip address or unknown player") -> false to "IP inválida o jugador desconectado"
                 lower.contains("that player does not exist") || lower.contains("no player was found") -> {
                     false to "Jugador no encontrado (revisa el nombre exacto o conéctate primero)"
                 }

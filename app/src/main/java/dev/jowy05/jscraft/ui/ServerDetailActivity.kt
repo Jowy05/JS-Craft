@@ -30,6 +30,7 @@ import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.model.DeviceTelemetry
+import dev.jowy05.jscraft.model.IpBanRecord
 import dev.jowy05.jscraft.model.PlayerRecord
 import dev.jowy05.jscraft.model.ServerConfig
 import dev.jowy05.jscraft.model.ServerRuntimeState
@@ -60,10 +61,13 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         HALL_OF_FAME("Salón de la Fama"),
         WAYPOINTS("Waypoints"),
         HISTORY("Histórico 24h / 7d"),
+        BOSSBAR("Barra superior"),
+        RESOURCE_PACK("Pack de recursos"),
+        ALERTS("Alertas del móvil"),
         RESOURCES("Recursos"),
         MEMORY("Memoria y reposo"),
         RULES("Reglas"),
-        BACKUPS("Copias de seguridad"),
+        BACKUPS("Copias y migración"),
         DATAPACKS("Datapacks"),
         KIOSK("Modo kiosco")
     }
@@ -81,6 +85,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     private var playerDetailParent = SubPage.NONE
     private var selectedPlayer: PlayerRecord? = null
     private var cachedPlayers: List<PlayerRecord> = emptyList()
+    private var cachedIpBans: List<IpBanRecord> = emptyList()
     private var lastRenderedOnlinePlayers: List<String> = emptyList()
     private var lastTelemetry = DeviceTelemetry()
     private var kioskEngaged = false
@@ -484,6 +489,9 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             SubPage.HALL_OF_FAME -> adminPanels.buildHallOfFame(config)
             SubPage.WAYPOINTS -> adminPanels.buildWaypoints(config, state)
             SubPage.HISTORY -> adminPanels.buildHistory(config)
+            SubPage.BOSSBAR -> adminPanels.buildBossBar(config, state)
+            SubPage.RESOURCE_PACK -> panels.buildResourcePack(config, state, lastTelemetry)
+            SubPage.ALERTS -> adminPanels.buildAlerts(config)
             SubPage.RESOURCES -> panels.buildResources(config)
             SubPage.MEMORY -> panels.buildMemory(config)
             SubPage.RULES -> panels.buildRules(config, state)
@@ -747,6 +755,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                     }
                 }
                 quickChip("Waypoints") { openSubPage(SubPage.WAYPOINTS) }
+                quickChip("BossBar") { openSubPage(SubPage.BOSSBAR) }
                 quickChip("Fama") { openSubPage(SubPage.HALL_OF_FAME) }
                 quickChip("Histórico") { openSubPage(SubPage.HISTORY) }
                 quickChip("Anuncio") { promptBroadcastTitle() }
@@ -1013,12 +1022,82 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                 setBackgroundResource(R.drawable.bg_row_ripple)
                 setPadding(Ui.dp(this@ServerDetailActivity, 20), Ui.dp(this@ServerDetailActivity, 15), Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 15))
                 addView(TextView(this@ServerDetailActivity).apply {
-                    text = "+   Añadir jugador"
+                    text = if (playerListTab == 2) "+   Banear jugador" else "+   Añadir jugador"
                     setTextColor(getColor(R.color.text_primary))
                     textSize = 15f
                 })
                 setOnClickListener { promptAddPlayer() }
             })
+
+            // #4: IP Bans section inside Baneados tab
+            if (playerListTab == 2) {
+                itemsBox.addView(Ui.divider(this))
+                val filteredIps = cachedIpBans.filter { query.isEmpty() || it.ip.contains(query, true) || it.reason.contains(query, true) }
+                itemsBox.addView(TextView(this).apply {
+                    text = "IPs baneadas (${filteredIps.size})"
+                    setTextColor(getColor(R.color.text_secondary))
+                    textSize = 13f
+                    setPadding(Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 14), Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 6))
+                })
+                for (ipRec in filteredIps) {
+                    itemsBox.addView(LinearLayout(this).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        gravity = Gravity.CENTER_VERTICAL
+                        setPadding(Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 10), Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 10))
+                        addView(ImageView(this@ServerDetailActivity).apply {
+                            setImageResource(R.drawable.ic_ban)
+                            layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 20), Ui.dp(this@ServerDetailActivity, 20)).apply {
+                                marginEnd = Ui.dp(this@ServerDetailActivity, 12)
+                            }
+                        })
+                        addView(LinearLayout(this@ServerDetailActivity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                            addView(TextView(this@ServerDetailActivity).apply {
+                                text = ipRec.ip
+                                setTextColor(getColor(R.color.text_primary))
+                                textSize = 14.5f
+                                typeface = Typeface.MONOSPACE
+                            })
+                            if (ipRec.reason.isNotBlank()) {
+                                addView(TextView(this@ServerDetailActivity).apply {
+                                    text = ipRec.reason
+                                    setTextColor(getColor(R.color.text_secondary))
+                                    textSize = 12f
+                                })
+                            }
+                        })
+                        addView(ImageButton(this@ServerDetailActivity).apply {
+                            setImageResource(R.drawable.ic_close)
+                            setBackgroundResource(R.drawable.bg_row_ripple)
+                            val pad = Ui.dp(this@ServerDetailActivity, 8)
+                            setPadding(pad, pad, pad, pad)
+                            setOnClickListener {
+                                if (app.serverManager.getState(serverId).status != ServerStatus.ONLINE) {
+                                    Toast.makeText(this@ServerDetailActivity, "Inicia el servidor para desbanear IPs", Toast.LENGTH_SHORT).show()
+                                    return@setOnClickListener
+                                }
+                                app.serverManager.pardonIp(serverId, ipRec.ip) { _, msg ->
+                                    Toast.makeText(this@ServerDetailActivity, msg, Toast.LENGTH_SHORT).show()
+                                    refreshPlayersList()
+                                }
+                            }
+                        })
+                    })
+                }
+                itemsBox.addView(LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(R.drawable.bg_row_ripple)
+                    setPadding(Ui.dp(this@ServerDetailActivity, 20), Ui.dp(this@ServerDetailActivity, 14), Ui.dp(this@ServerDetailActivity, 16), Ui.dp(this@ServerDetailActivity, 16))
+                    addView(TextView(this@ServerDetailActivity).apply {
+                        text = "+   Banear IP (o jugador conectado)"
+                        setTextColor(getColor(R.color.status_danger))
+                        textSize = 14.5f
+                    })
+                    setOnClickListener { promptBanIp() }
+                })
+            }
         }
 
         val searchRow = LinearLayout(this).apply {
@@ -1294,7 +1373,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             })
         })
 
-        // Expulsar | Banear
+        // Expulsar | Banear | Ban IP
         box.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@ServerDetailActivity, 44)).apply {
@@ -1303,11 +1382,11 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             addView(TextView(this@ServerDetailActivity).apply {
                 text = "Expulsar"
                 setTextColor(getColor(R.color.text_primary))
-                textSize = 14f
+                textSize = 13.5f
                 gravity = Gravity.CENTER
                 setBackgroundResource(R.drawable.bg_btn_secondary)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                    marginEnd = Ui.dp(this@ServerDetailActivity, 8)
+                    marginEnd = Ui.dp(this@ServerDetailActivity, 6)
                 }
                 setOnClickListener {
                     val reason = etReason.text.toString().trim()
@@ -1322,11 +1401,11 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             addView(TextView(this@ServerDetailActivity).apply {
                 text = "Banear"
                 setTextColor(getColor(R.color.text_primary))
-                textSize = 14f
+                textSize = 13.5f
                 gravity = Gravity.CENTER
                 setBackgroundResource(R.drawable.bg_btn_secondary)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
-                    marginStart = Ui.dp(this@ServerDetailActivity, 8)
+                    marginEnd = Ui.dp(this@ServerDetailActivity, 6)
                 }
                 setOnClickListener {
                     val reason = etReason.text.toString().trim()
@@ -1336,6 +1415,26 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                         Toast.makeText(this@ServerDetailActivity, msg, Toast.LENGTH_SHORT).show()
                         refreshPlayersList()
                         popSubPage()
+                    }
+                }
+            })
+            addView(TextView(this@ServerDetailActivity).apply {
+                text = "Ban IP"
+                setTextColor(getColor(R.color.status_danger))
+                textSize = 13.5f
+                gravity = Gravity.CENTER
+                setBackgroundResource(R.drawable.bg_btn_secondary)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                setOnClickListener {
+                    if (app.serverManager.getState(serverId).status != ServerStatus.ONLINE) {
+                        Toast.makeText(this@ServerDetailActivity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                    val reason = etReason.text.toString().trim()
+                    app.serverManager.banIp(serverId, currentPlayer.name, reason) { ok, msg ->
+                        Toast.makeText(this@ServerDetailActivity, msg, Toast.LENGTH_LONG).show()
+                        refreshPlayersList()
+                        if (ok) popSubPage()
                     }
                 }
             })
@@ -1400,9 +1499,11 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             Triple(R.drawable.ic_wifi, "Conexión", SubPage.CONNECTION),
             Triple(R.drawable.ic_users, "Salón de la Fama", SubPage.HALL_OF_FAME),
             Triple(R.drawable.ic_globe, "Waypoints", SubPage.WAYPOINTS),
+            Triple(R.drawable.ic_terminal, "Barra superior (BossBar)", SubPage.BOSSBAR),
             Triple(R.drawable.ic_clock, "Histórico 24h / 7d", SubPage.HISTORY),
             Triple(R.drawable.ic_shield, "Mantenimiento y Pánico", SubPage.MAINTENANCE),
             Triple(R.drawable.ic_cpu, "Test de salud", SubPage.HEALTH_CHECK),
+            Triple(R.drawable.ic_warning, "Alertas del móvil", SubPage.ALERTS),
             Triple(R.drawable.ic_monitor, "Panel web local", SubPage.WEB_PANEL),
             Triple(R.drawable.ic_cpu, "Rendimiento", SubPage.PERFORMANCE),
             Triple(R.drawable.ic_sliders, "Detector de lag", SubPage.LAG_DETECTOR),
@@ -1410,9 +1511,10 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             Triple(R.drawable.ic_globe, "Pregenerar mundo", SubPage.PREGEN),
             Triple(R.drawable.ic_clock, "Tareas programadas", SubPage.SCHEDULES),
             Triple(R.drawable.ic_sliders, "Reglas", SubPage.RULES),
-            Triple(R.drawable.ic_database, "Copias de seguridad", SubPage.BACKUPS),
+            Triple(R.drawable.ic_database, "Copias y migración", SubPage.BACKUPS),
             Triple(R.drawable.ic_database, "Almacenamiento", SubPage.STORAGE),
             Triple(R.drawable.ic_puzzle, "Datapacks", SubPage.DATAPACKS),
+            Triple(R.drawable.ic_puzzle, "Pack de recursos", SubPage.RESOURCE_PACK),
             Triple(R.drawable.ic_monitor, "Modo kiosco", SubPage.KIOSK)
         )
         for ((icon, title, page) in rows) {
@@ -1421,9 +1523,12 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                 SubPage.WEB_PANEL -> webSub
                 SubPage.HALL_OF_FAME -> "Ranking de horas, bloques, diamantes y mobs"
                 SubPage.WAYPOINTS -> "Puntos de interés con TP rápido y pines en Radar 2D"
+                SubPage.BOSSBAR -> "Anuncio fijo arriba en pantalla para todos (/bossbar)"
                 SubPage.HISTORY -> "Gráficas de TPS, temp, RAM, batería y consumo"
                 SubPage.MAINTENANCE -> "Pánico, limpieza, WorldBorder y temporizador"
                 SubPage.HEALTH_CHECK -> "Semáforo de Wi-Fi, ping, túnel, RAM y batería"
+                SubPage.ALERTS -> "Notificaciones de jugadores, TPS bajos, calor y whitelist"
+                SubPage.RESOURCE_PACK -> if (config.resourcePackUrl.isNotBlank()) "Configurado · ${config.resourcePackLocalFile.ifBlank { "URL externa" }}" else "Texturas automáticas al entrar (URL o .zip local)"
                 else -> null
             }
             list.addView(Ui.navRow(this, icon, title, subtitle = sub) { openSubPage(page) })
@@ -1680,10 +1785,52 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     private fun refreshPlayersList() {
         app.serverManager.queryPlayersAndLists(serverId) { list ->
             cachedPlayers = list
-            if (currentTab == 1 || currentSubPage == SubPage.PLAYER_LIST) {
-                renderContent(animate = false)
+            app.serverManager.queryBannedIps(serverId) { ips ->
+                cachedIpBans = ips
+                if (currentTab == 1 || currentSubPage == SubPage.PLAYER_LIST) {
+                    renderContent(animate = false)
+                }
             }
         }
+    }
+
+    private fun promptBanIp() {
+        if (app.serverManager.getState(serverId).status != ServerStatus.ONLINE) {
+            Toast.makeText(this, "Inicia el servidor primero para banear IPs", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val etTarget = EditText(this).apply {
+            hint = "IP (ej. 192.168.1.45) o jugador conectado"
+            setTextColor(getColor(R.color.text_primary))
+            setBackgroundResource(R.drawable.bg_input)
+            val p = Ui.dp(this@ServerDetailActivity, 12); setPadding(p, p, p, p)
+        }
+        val etReason = EditText(this).apply {
+            hint = "Motivo (opcional)"
+            setTextColor(getColor(R.color.text_primary))
+            setBackgroundResource(R.drawable.bg_input)
+            val p = Ui.dp(this@ServerDetailActivity, 12); setPadding(p, p, p, p)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(Ui.dp(this@ServerDetailActivity, 20), Ui.dp(this@ServerDetailActivity, 12), Ui.dp(this@ServerDetailActivity, 20), 0)
+            addView(etTarget)
+            addView(etReason.apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    topMargin = Ui.dp(this@ServerDetailActivity, 10)
+                }
+            })
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Banear por IP")
+            .setView(box)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton("Banear IP") { _, _ ->
+                app.serverManager.banIp(serverId, etTarget.text.toString(), etReason.text.toString()) { _, msg ->
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    refreshPlayersList()
+                }
+            }.show()
     }
 
     private fun promptAddPlayer() {
@@ -1917,7 +2064,8 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     fun launchDatapackPicker() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/zip"
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
         }
         @Suppress("DEPRECATION")
         startActivityForResult(i, REQ_PICK_DATAPACK)
@@ -1926,7 +2074,8 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     fun launchWorldZipImport() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/zip"
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
         }
         @Suppress("DEPRECATION")
         startActivityForResult(i, REQ_IMPORT_WORLD_ZIP)
@@ -1939,6 +2088,16 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         }
         @Suppress("DEPRECATION")
         startActivityForResult(i, REQ_PICK_SERVER_ICON)
+    }
+
+    fun launchResourcePackPicker() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(i, REQ_PICK_RESOURCE_PACK)
     }
 
     @Deprecated("Deprecated in Java")
@@ -1981,6 +2140,39 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                 ).show()
                 renderContent(animate = false)
             }
+            REQ_PICK_RESOURCE_PACK -> {
+                var name = "resourcepack.zip"
+                contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0 && c.moveToFirst()) name = c.getString(idx) ?: name
+                }
+                Toast.makeText(this, "Procesando Resource Pack y calculando SHA-1…", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val res = app.repository.importResourcePackZip(serverId, uri, name)
+                    runOnUiThread {
+                        if (res == null) {
+                            Toast.makeText(this, "Archivo inválido (debe ser un .zip válido)", Toast.LENGTH_LONG).show()
+                        } else {
+                            val (file, sha1) = res
+                            if (!app.webPanel.isRunning()) {
+                                app.prefs.webPanelEnabled = true
+                                app.webPanel.start(app.prefs.webPanelPort)
+                            }
+                            val port = app.webPanel.currentPort()
+                            val url = "http://${lastTelemetry.localIp}:$port/rp/$serverId/${file.name}"
+                            updateServerConfig(
+                                config.copy(
+                                    resourcePackUrl = url,
+                                    resourcePackSha1 = sha1,
+                                    resourcePackLocalFile = file.name
+                                )
+                            )
+                            Toast.makeText(this, "Resource Pack listo (SHA-1 calculado). Reinicia el servidor para aplicarlo.", Toast.LENGTH_LONG).show()
+                            renderContent(animate = false)
+                        }
+                    }
+                }.start()
+            }
         }
     }
 
@@ -1996,5 +2188,6 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         private const val REQ_PICK_DATAPACK = 401
         private const val REQ_IMPORT_WORLD_ZIP = 402
         private const val REQ_PICK_SERVER_ICON = 403
+        private const val REQ_PICK_RESOURCE_PACK = 404
     }
 }

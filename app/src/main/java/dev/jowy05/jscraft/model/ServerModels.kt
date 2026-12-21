@@ -58,7 +58,12 @@ data class ServerConfig(
     val backupFormat: String = "incremental",
     val welcomeGreetingEnabled: Boolean = true,
     val welcomeGreetingEveryJoin: Boolean = false,
-    val welcomeGreetingText: String = DEFAULT_WELCOME_GREETING
+    val welcomeGreetingText: String = DEFAULT_WELCOME_GREETING,
+    val resourcePackUrl: String = "",
+    val resourcePackSha1: String = "",
+    val resourcePackRequired: Boolean = false,
+    val resourcePackPrompt: String = "",
+    val resourcePackLocalFile: String = ""
 ) {
     companion object {
         const val DEFAULT_WELCOME_GREETING = "Bienvenido al server gracias por confiar en JS-Servers"
@@ -229,6 +234,21 @@ data class Waypoint(
     val dimension: String = "overworld"
 )
 
+data class IpBanRecord(
+    val ip: String,
+    val reason: String = "",
+    val created: String = "",
+    val source: String = ""
+)
+
+data class BossBarState(
+    val active: Boolean = false,
+    val title: String = "",
+    val color: String = "purple",
+    val style: String = "progress",
+    val progressPct: Int = 100
+)
+
 data class PlayerStatsEntry(
     val uuid: String,
     val name: String,
@@ -299,5 +319,6 @@ data class ServerRuntimeState(
     val panicModeActive: Boolean = false,
     val nightModeActive: Boolean = false,
     val shutdownAtMs: Long = 0L,
-    val idleShutdownMinutes: Int = 0
+    val idleShutdownMinutes: Int = 0,
+    val activeBossBar: BossBarState = BossBarState()
 )

@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.StatFs
 import android.system.Os
 import dev.jowy05.jscraft.model.DeviceTelemetry
+import dev.jowy05.jscraft.model.IpBanRecord
 import dev.jowy05.jscraft.model.PlayerRecord
 import dev.jowy05.jscraft.model.ServerConfig
 import dev.jowy05.jscraft.model.ServerProfile
@@ -22,6 +23,9 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipEntry
@@ -111,7 +115,12 @@ class ServerRepository(private val context: Context) {
                 backupFormat = j.optString("backupFormat", "incremental"),
                 welcomeGreetingEnabled = j.optBoolean("welcomeGreetingEnabled", true),
                 welcomeGreetingEveryJoin = j.optBoolean("welcomeGreetingEveryJoin", false),
-                welcomeGreetingText = j.optString("welcomeGreetingText", ServerConfig.DEFAULT_WELCOME_GREETING)
+                welcomeGreetingText = j.optString("welcomeGreetingText", ServerConfig.DEFAULT_WELCOME_GREETING),
+                resourcePackUrl = j.optString("resourcePackUrl", ""),
+                resourcePackSha1 = j.optString("resourcePackSha1", ""),
+                resourcePackRequired = j.optBoolean("resourcePackRequired", false),
+                resourcePackPrompt = j.optString("resourcePackPrompt", ""),
+                resourcePackLocalFile = j.optString("resourcePackLocalFile", "")
             )
         } catch (_: Exception) {
             null
@@ -182,6 +191,11 @@ class ServerRepository(private val context: Context) {
             put("welcomeGreetingEnabled", config.welcomeGreetingEnabled)
             put("welcomeGreetingEveryJoin", config.welcomeGreetingEveryJoin)
             put("welcomeGreetingText", config.welcomeGreetingText)
+            put("resourcePackUrl", config.resourcePackUrl)
+            put("resourcePackSha1", config.resourcePackSha1)
+            put("resourcePackRequired", config.resourcePackRequired)
+            put("resourcePackPrompt", config.resourcePackPrompt)
+            put("resourcePackLocalFile", config.resourcePackLocalFile)
         }
         File(dir, "jscraft.json").writeText(j.toString(2))
         writeEula(dir)
@@ -235,6 +249,15 @@ class ServerRepository(private val context: Context) {
         sb.appendLine("function-permission-level=2")
         sb.appendLine("enable-status=true")
         sb.appendLine("sync-chunk-writes=true")
+        sb.appendLine("resource-pack=${escapePropertiesValue(c.resourcePackUrl.trim())}")
+        sb.appendLine("resource-pack-sha1=${c.resourcePackSha1.trim().lowercase(Locale.ROOT)}")
+        sb.appendLine("require-resource-pack=${c.resourcePackRequired}")
+        if (c.resourcePackPrompt.isNotBlank()) {
+            val promptJson = JSONObject().put("text", c.resourcePackPrompt.trim()).toString()
+            sb.appendLine("resource-pack-prompt=${escapePropertiesValue(promptJson)}")
+        } else {
+            sb.appendLine("resource-pack-prompt=")
+        }
         File(dir, "server.properties").writeText(sb.toString())
     }
 
@@ -384,6 +407,248 @@ class ServerRepository(private val context: Context) {
             }
         }
         return map.values.sortedBy { it.name.lowercase(Locale.ROOT) }
+    }
+
+    fun loadBannedIps(id: String): List<IpBanRecord> {
+        val f = File(serverDir(id), "banned-ips.json")
+        if (!f.exists()) return emptyList()
+        return try {
+            val arr = JSONArray(f.readText())
+            val out = ArrayList<IpBanRecord>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val ip = o.optString("ip").trim()
+                if (ip.isNotEmpty()) {
+                    out.add(
+                        IpBanRecord(
+                            ip = ip,
+                            reason = o.optString("reason", ""),
+                            created = o.optString("created", ""),
+                            source = o.optString("source", "")
+                        )
+                    )
+                }
+            }
+            out.sortedBy { it.ip }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Resource Pack local hosting + SHA-1 computation (#8)
+    // -------------------------------------------------------------------------
+    fun resourcePacksDir(id: String): File = File(serverDir(id), "resourcepacks").apply { mkdirs() }
+
+    fun importResourcePackZip(id: String, uri: Uri, displayName: String): Pair<File, String>? {
+        val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .let { if (it.endsWith(".zip", true)) it else "$it.zip" }
+        val rpDir = resourcePacksDir(id)
+        val target = File(rpDir, safeName)
+        val temp = File(rpDir, ".$safeName.part")
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { rawIn ->
+                BufferedInputStream(rawIn).use { input ->
+                    val magic = ByteArray(4)
+                    val first = input.read(magic)
+                    val isZip = first == 4 && magic[0] == 0x50.toByte() && magic[1] == 0x4B.toByte() &&
+                        (magic[2] == 0x03.toByte() || magic[2] == 0x05.toByte())
+                    if (!isZip) return null
+                    FileOutputStream(temp).use { fos ->
+                        fos.write(magic, 0, first)
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            fos.write(buf, 0, n)
+                        }
+                    }
+                }
+            } ?: return null
+            if (target.exists()) target.delete()
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
+            target to computeSha1Hex(target)
+        } catch (_: Exception) {
+            temp.delete()
+            null
+        }
+    }
+
+    fun computeSha1FromRemoteUrl(urlStr: String): Pair<Boolean, String> {
+        return try {
+            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                connectTimeout = 8000
+                readTimeout = 25000
+                setRequestProperty("User-Agent", "Jowy05/JS-Craft/0.5.0")
+            }
+            if (conn.responseCode !in 200..299) {
+                conn.disconnect()
+                return false to "HTTP ${conn.responseCode}"
+            }
+            val md = MessageDigest.getInstance("SHA-1")
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            conn.inputStream.use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                    total += n
+                    if (total > 150L * 1024L * 1024L) {
+                        conn.disconnect()
+                        return false to "Archivo demasiado grande (> 150 MB)"
+                    }
+                }
+            }
+            conn.disconnect()
+            val hex = md.digest().joinToString("") { "%02x".format(it) }
+            true to hex
+        } catch (e: Exception) {
+            false to (e.message ?: "Error al descargar pack")
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Full Server Bundle Migration (#9 — 1-file export/import across phones)
+    // -------------------------------------------------------------------------
+    fun exportFullServerBundle(serverId: String, destZip: File): Pair<Boolean, String> {
+        val cfg = loadServer(serverId) ?: return false to "Servidor no encontrado"
+        val srcDir = serverDir(serverId)
+        return try {
+            destZip.parentFile?.mkdirs()
+            val manifest = JSONObject()
+                .put("bundleVersion", 1)
+                .put("appVersion", "0.5.0")
+                .put("serverId", cfg.id)
+                .put("serverName", cfg.name)
+                .put("exportedAtMs", System.currentTimeMillis())
+                .toString(2)
+
+            var fileCount = 0
+            FileOutputStream(destZip).use { fos ->
+                ZipOutputStream(fos).use { zos ->
+                    zos.putNextEntry(ZipEntry("jscraft-bundle.json"))
+                    zos.write(manifest.toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+
+                    val basePath = srcDir.canonicalPath
+                    val buf = ByteArray(16 * 1024)
+                    val skipTopDirs = setOf("cache", "logs", "backups")
+                    srcDir.walkTopDown()
+                        .onEnter { dir ->
+                            if (dir == srcDir) return@onEnter true
+                            val rel = dir.canonicalPath.removePrefix(basePath).trimStart(File.separatorChar, '/')
+                            val top = rel.substringBefore(File.separatorChar).substringBefore('/')
+                            !top.startsWith(".") && !skipTopDirs.contains(top.lowercase(Locale.ROOT))
+                        }
+                        .filter { it.isFile && !it.name.startsWith(".tmp") && !it.name.startsWith(".web_upload") }
+                        .forEach { f ->
+                            val rel = f.canonicalPath.removePrefix(basePath)
+                                .trimStart(File.separatorChar, '/')
+                                .replace('\\', '/')
+                            if (rel.isNotEmpty() && rel != "jscraft-bundle.json") {
+                                zos.putNextEntry(ZipEntry(rel))
+                                FileInputStream(f).use { fis ->
+                                    while (true) {
+                                        val n = fis.read(buf)
+                                        if (n <= 0) break
+                                        zos.write(buf, 0, n)
+                                    }
+                                }
+                                zos.closeEntry()
+                                fileCount++
+                            }
+                        }
+                }
+            }
+            val sizeMb = String.format(Locale.US, "%.1f MB", destZip.length() / (1024.0 * 1024.0))
+            true to "Servidor «${cfg.name}» empaquetado ($fileCount archivos · $sizeMb)"
+        } catch (e: Exception) {
+            destZip.delete()
+            false to "Error al exportar servidor: ${e.message}"
+        }
+    }
+
+    fun importFullServerBundle(uri: Uri): Pair<ServerConfig?, String> {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { rawIn ->
+                importFullServerBundleFromStream(rawIn)
+            } ?: (null to "No se pudo abrir el archivo ZIP")
+        } catch (e: Exception) {
+            null to "Error al importar servidor: ${e.message}"
+        }
+    }
+
+    fun importFullServerBundleFromStream(rawIn: InputStream): Pair<ServerConfig?, String> {
+        val stageDir = File(serversRoot, ".bundle_import_${System.currentTimeMillis()}").apply { mkdirs() }
+        return try {
+            val canonicalStage = stageDir.canonicalPath + File.separator
+            var extracted = 0
+            ZipInputStream(BufferedInputStream(rawIn)).use { zis ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val outFile = File(stageDir, entry.name)
+                    if (!outFile.canonicalPath.startsWith(canonicalStage)) {
+                        throw SecurityException("Entrada ZIP insegura: ${entry.name}")
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos ->
+                            while (true) {
+                                val n = zis.read(buf)
+                                if (n <= 0) break
+                                fos.write(buf, 0, n)
+                            }
+                        }
+                        extracted++
+                    }
+                    zis.closeEntry()
+                }
+            }
+            if (extracted == 0) return null to "El archivo ZIP está vacío"
+
+            val metaFile = stageDir.walkTopDown().maxDepth(3)
+                .firstOrNull { it.isFile && it.name == "jscraft.json" }
+                ?: return null to "No es un paquete completo de JS-Craft (falta jscraft.json)"
+
+            val bundleRoot = metaFile.parentFile ?: stageDir
+            val rawJson = JSONObject(metaFile.readText())
+            val origName = rawJson.optString("name", "Servidor importado").trim().ifEmpty { "Servidor importado" }
+            val newId = slugify(origName)
+            val destDir = serverDir(newId).apply { mkdirs() }
+
+            // Copy all files from bundleRoot except cache symlink & temporary files
+            bundleRoot.listFiles()?.forEach { child ->
+                if (child.name == "cache" || child.name == "jscraft-bundle.json") return@forEach
+                val target = File(destDir, child.name)
+                if (child.isDirectory) {
+                    child.copyRecursively(target, overwrite = true)
+                } else {
+                    child.copyTo(target, overwrite = true)
+                }
+            }
+
+            // Load parsed config, resolve any port collision on the target phone, and rewrite soulshale.toml / server.properties
+            val usedPorts = listServers().filter { it.id != newId }.map { it.javaPort }.toSet()
+            val loaded = loadServer(newId) ?: ServerConfig(id = newId, name = origName)
+            val finalPort = if (loaded.javaPort in usedPorts) nextFreePort() else loaded.javaPort
+            val finalCfg = loaded.copy(id = newId, javaPort = finalPort)
+            saveServer(finalCfg)
+
+            finalCfg to "Servidor «${finalCfg.name}» importado ($extracted archivos · puerto ${finalCfg.javaPort})"
+        } catch (e: Exception) {
+            null to "Error al importar servidor completo: ${e.message}"
+        } finally {
+            stageDir.deleteRecursively()
+        }
     }
 
     fun worldSizeBytes(id: String): Long = dirSizeBytes(File(serverDir(id), "world"))
@@ -698,6 +963,34 @@ class ServerRepository(private val context: Context) {
     }
 
     companion object {
+        fun computeSha1Hex(file: File): String {
+            val md = MessageDigest.getInstance("SHA-1")
+            val buf = ByteArray(16 * 1024)
+            FileInputStream(file).use { fis ->
+                while (true) {
+                    val n = fis.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            return md.digest().joinToString("") { "%02x".format(it) }
+        }
+
+        fun escapePropertiesValue(value: String): String {
+            if (value.isEmpty()) return ""
+            val sb = StringBuilder(value.length + 8)
+            for ((i, c) in value.withIndex()) {
+                when (c) {
+                    ' ' -> sb.append(if (i == 0) "\\ " else " ")
+                    '\\', ':', '=', '#', '!' -> sb.append('\\').append(c)
+                    '\n' -> sb.append("\\n")
+                    '\r' -> sb.append("\\r")
+                    else -> sb.append(c)
+                }
+            }
+            return sb.toString()
+        }
+
         fun formatServerInvite(
             cfg: ServerConfig,
             tunnelAddress: String,

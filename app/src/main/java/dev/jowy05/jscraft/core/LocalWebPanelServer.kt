@@ -147,6 +147,9 @@ class LocalWebPanelServer(
                     method == "GET" && (path == "/" || path == "/index.html") -> {
                         writeResponse(out, 200, "text/html; charset=utf-8", PANEL_HTML.toByteArray(Charsets.UTF_8))
                     }
+                    method == "GET" && path.startsWith("/rp/") -> {
+                        handlePublicResourcePack(out, path)
+                    }
                     method == "POST" && path == "/api/login" -> handleLogin(out, bodyText, clientIp)
                     method == "POST" && path == "/api/logout" -> handleLogout(out, headers)
                     path.startsWith("/api/") -> {
@@ -236,6 +239,9 @@ class LocalWebPanelServer(
             }
             method == "POST" && path == "/api/waypoints" -> {
                 handleWaypointsApi(out, bodyText)
+            }
+            method == "POST" && path == "/api/bossbar" -> {
+                handleBossBarApi(out, bodyText)
             }
             method == "GET" && path == "/api/files/list" -> {
                 val id = resolveServerId(query["serverId"] ?: "")
@@ -363,6 +369,7 @@ class LocalWebPanelServer(
                     "creative" -> if (target.isNotEmpty()) "gamemode creative $target" else ""
                     "survival" -> if (target.isNotEmpty()) "gamemode survival $target" else ""
                     "kick" -> if (target.isNotEmpty()) "kick $target Expulsado desde panel web" else ""
+                    "ban_ip" -> if (target.isNotEmpty()) "ban-ip $target Baneado por IP desde panel web" else ""
                     else -> ""
                 }
                 if (cmd.isEmpty()) {
@@ -750,8 +757,73 @@ class LocalWebPanelServer(
                     tmpZip.delete()
                 }
             }
+            "bundle" -> {
+                val tmpZip = File(dir, ".tmp_dl_bundle_${System.currentTimeMillis()}.zip")
+                try {
+                    val (ok, msg) = repository.exportFullServerBundle(id, tmpZip)
+                    if (!ok) {
+                        writeJson(out, 500, JSONObject().put("ok", false).put("error", msg))
+                        return
+                    }
+                    streamFileDownload(out, tmpZip, "application/zip", "$id-servidor-completo.zip")
+                } finally {
+                    tmpZip.delete()
+                }
+            }
             else -> writeJson(out, 400, JSONObject().put("ok", false).put("error", "Tipo de descarga no válido"))
         }
+    }
+
+    private fun handlePublicResourcePack(out: OutputStream, path: String) {
+        // Strictly matches /rp/<serverId>/<exactConfiguredLocalFile> — zero path traversal
+        val segments = path.removePrefix("/rp/").split("/")
+        if (segments.size != 2) {
+            writeResponse(out, 404, "text/plain; charset=utf-8", "Not found".toByteArray())
+            return
+        }
+        val serverId = File(segments[0]).name
+        val reqFile = java.net.URLDecoder.decode(segments[1], "UTF-8")
+        val safeFile = File(reqFile).name
+        if (serverId != segments[0] || safeFile != reqFile || safeFile.isEmpty() || safeFile.contains("..")) {
+            writeResponse(out, 400, "text/plain; charset=utf-8", "Bad request".toByteArray())
+            return
+        }
+        val cfg = repository.loadServer(serverId)
+        if (cfg == null || cfg.resourcePackLocalFile != safeFile) {
+            writeResponse(out, 404, "text/plain; charset=utf-8", "Pack not configured".toByteArray())
+            return
+        }
+        val file = File(repository.resourcePacksDir(serverId), safeFile)
+        if (!file.exists() || !file.isFile) {
+            writeResponse(out, 404, "text/plain; charset=utf-8", "File not found".toByteArray())
+            return
+        }
+        streamFileDownload(out, file, "application/zip", safeFile)
+    }
+
+    private fun handleBossBarApi(out: OutputStream, bodyText: String) {
+        val j = try { JSONObject(bodyText) } catch (_: Exception) { JSONObject() }
+        val id = resolveServerId(j.optString("serverId", ""))
+        val action = j.optString("action", "show")
+        if (id.isEmpty()) {
+            writeJson(out, 400, JSONObject().put("ok", false).put("error", "Falta serverId"))
+            return
+        }
+        val latch = CountDownLatch(1)
+        var ok = false; var msg = "Timeout"
+        if (action == "hide") {
+            serverManager.hideAnnouncementBossBar(id) { o, m -> ok = o; msg = m; latch.countDown() }
+        } else {
+            serverManager.showAnnouncementBossBar(
+                serverId = id,
+                title = j.optString("title", ""),
+                color = j.optString("color", "purple"),
+                style = j.optString("style", "progress"),
+                progressPct = j.optInt("progress", 100)
+            ) { o, m -> ok = o; msg = m; latch.countDown() }
+        }
+        latch.await(8, TimeUnit.SECONDS)
+        writeJson(out, 200, JSONObject().put("ok", ok).put("message", msg))
     }
 
     private fun handleBinaryUpload(
@@ -1110,10 +1182,11 @@ button.panic-on{background:#4a1c26;border-color:var(--err);color:#ffd5db;font-we
 
     <div class="card">
       <div class="row" style="justify-content:space-between;margin-bottom:10px">
-        <div style="font-weight:600">Archivos y copias (sin cables)</div>
+        <div style="font-weight:600">Archivos y migración (sin cables)</div>
         <div class="row">
-          <button onclick="dlFile('log','')">Descargar latest.log</button>
-          <button onclick="dlFile('world','')">Descargar mundo (.zip)</button>
+          <button onclick="dlFile('log','')">latest.log</button>
+          <button onclick="dlFile('world','')">Mundo (.zip)</button>
+          <button class="primary" onclick="dlFile('bundle','')">Servidor completo (.zip)</button>
         </div>
       </div>
       <div class="row" style="margin-bottom:10px">
@@ -1121,6 +1194,22 @@ button.panic-on{background:#4a1c26;border-color:var(--err);color:#ffd5db;font-we
         <label class="pill" style="cursor:pointer">Subir mundo (.zip, detenido): <input id="upWorld" type="file" accept=".zip" style="border:none;padding:2px"></label>
       </div>
       <div id="filesBox" class="sub">Cargando archivos…</div>
+    </div>
+
+    <div class="card">
+      <div style="font-weight:600;margin-bottom:8px">Barra superior en pantalla (BossBar)</div>
+      <div class="row">
+        <input id="bbTitle" placeholder="Ej. Evento dragón a las 22:00" style="flex:1">
+        <select id="bbColor">
+          <option value="purple">Morado</option>
+          <option value="green">Verde</option>
+          <option value="yellow">Dorado</option>
+          <option value="red">Rojo</option>
+          <option value="blue">Azul</option>
+        </select>
+        <button class="primary" onclick="sendBossBar('show')">Mostrar</button>
+        <button class="danger" onclick="sendBossBar('hide')">Quitar</button>
+      </div>
     </div>
 
     <div class="card">
@@ -1322,6 +1411,12 @@ async function tpWp(wpId){
   const r = await api('/api/waypoints', {serverId:selectedId, action:'tp', waypointId:wpId, target:'@a'});
   if (r) toast(r.message || r.error || 'Hecho');
 }
+async function sendBossBar(action){
+  const title = document.getElementById('bbTitle').value.trim();
+  const color = document.getElementById('bbColor').value;
+  const r = await api('/api/bossbar', {serverId:selectedId, action, title, color, style:'progress', progress:100});
+  if (r) { toast(r.message || r.error || 'Hecho'); refresh(); }
+}
 async function copyInvite(){
   const r = await api('/api/invite?serverId='+encodeURIComponent(selectedId));
   if (!r || !r.ok) return;
@@ -1470,7 +1565,7 @@ async function refresh(){
   if (!d.players || d.players.length===0) {
     pb.innerHTML = '<span class="sub">Ningún jugador conectado ahora mismo.</span>';
   } else {
-    pb.innerHTML = d.players.map(p=>'<div class="player"><div class="pinfo"><img class="avatar" src="https://mc-heads.net/avatar/'+encodeURIComponent(p.name)+'/32" alt=""><div><div><b>'+esc(p.name)+'</b>'+(p.isOp?' <span class="pill" style="padding:2px 7px;color:var(--acc)">OP</span>':'')+'</div><div class="sub mono">'+(p.pingMs>=0?(p.pingMs+' ms · '):'')+(p.dimension||'overworld')+(p.since?(' · desde '+p.since):'')+'</div></div></div><div class="row"><button onclick="quick(\''+(p.isOp?'deop':'op')+'\',\''+esc(p.name)+'\')">'+(p.isOp?'Quitar OP':'Hacer OP')+'</button><button onclick="quick(\'creative\',\''+esc(p.name)+'\')">Creativo</button><button onclick="quick(\'survival\',\''+esc(p.name)+'\')">Survival</button><button class="danger" onclick="quick(\'kick\',\''+esc(p.name)+'\')">Expulsar</button></div></div>').join('');
+    pb.innerHTML = d.players.map(p=>'<div class="player"><div class="pinfo"><img class="avatar" src="https://mc-heads.net/avatar/'+encodeURIComponent(p.name)+'/32" alt=""><div><div><b>'+esc(p.name)+'</b>'+(p.isOp?' <span class="pill" style="padding:2px 7px;color:var(--acc)">OP</span>':'')+'</div><div class="sub mono">'+(p.pingMs>=0?(p.pingMs+' ms · '):'')+(p.dimension||'overworld')+(p.since?(' · desde '+p.since):'')+'</div></div></div><div class="row"><button onclick="quick(\''+(p.isOp?'deop':'op')+'\',\''+esc(p.name)+'\')">'+(p.isOp?'Quitar OP':'Hacer OP')+'</button><button onclick="quick(\'creative\',\''+esc(p.name)+'\')">Creativo</button><button onclick="quick(\'survival\',\''+esc(p.name)+'\')">Survival</button><button class="danger" onclick="quick(\'kick\',\''+esc(p.name)+'\')">Expulsar</button><button class="danger" onclick="quick(\'ban_ip\',\''+esc(p.name)+'\')">Ban IP</button></div></div>').join('');
   }
   const cb = document.getElementById('consoleBox');
   const nearBottom = (cb.scrollHeight - cb.scrollTop - cb.clientHeight) < 40;

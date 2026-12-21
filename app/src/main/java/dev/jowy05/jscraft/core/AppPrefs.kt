@@ -101,6 +101,22 @@ class AppPrefs(context: Context) {
         get() = sp.getBoolean("night_mode_dim_screen", true)
         set(value) = sp.edit().putBoolean("night_mode_dim_screen", value).apply()
 
+    var alertOnPlayerJoinLeave: Boolean
+        get() = sp.getBoolean("alert_player_join_leave", true)
+        set(value) = sp.edit().putBoolean("alert_player_join_leave", value).apply()
+
+    var alertOnLowTps: Boolean
+        get() = sp.getBoolean("alert_low_tps", true)
+        set(value) = sp.edit().putBoolean("alert_low_tps", value).apply()
+
+    var alertOnHighTemp: Boolean
+        get() = sp.getBoolean("alert_high_temp", true)
+        set(value) = sp.edit().putBoolean("alert_high_temp", value).apply()
+
+    var alertOnWhitelistBlocked: Boolean
+        get() = sp.getBoolean("alert_whitelist_blocked", true)
+        set(value) = sp.edit().putBoolean("alert_whitelist_blocked", value).apply()
+
     var webPanelEnabled: Boolean
         get() = sp.getBoolean("web_panel_enabled", false)
         set(value) = sp.edit().putBoolean("web_panel_enabled", value).apply()

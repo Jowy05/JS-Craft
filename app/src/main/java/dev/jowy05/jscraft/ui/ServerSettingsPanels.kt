@@ -1277,6 +1277,38 @@ class ServerSettingsPanels(
             })
             list.addView(Ui.divider(activity))
 
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_server_stack,
+                "Exportar servidor completo (.zip)",
+                "Para migrar al 11 Pro 5G u otro móvil (mundo + config + datapacks + waypoints + ops + icono)"
+            ) {
+                if (state.status == ServerStatus.ONLINE) {
+                    Toast.makeText(activity, "Detén el servidor primero para exportar una migración limpia", Toast.LENGTH_LONG).show()
+                    return@navRow
+                }
+                val outDir = File(activity.getExternalFilesDir(null) ?: activity.filesDir, "exports").apply { mkdirs() }
+                val dest = File(outDir, "${cfg.id}-completo-${System.currentTimeMillis() / 1000}.zip")
+                Toast.makeText(activity, "Empaquetando servidor completo…", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val (ok, msg) = app.repository.exportFullServerBundle(cfg.id, dest)
+                    activity.runOnUiThread {
+                        if (ok) {
+                            AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                                .setTitle("Paquete de migración listo")
+                                .setMessage("$msg\n\nArchivo:\n${dest.absolutePath}\n\nTambién puedes descargarlo sin cables desde el Panel Web Local → «Servidor completo (.zip)».")
+                                .setNegativeButton("Cerrar", null)
+                                .setPositiveButton("Copiar ruta") { _, _ ->
+                                    Ui.copyToClipboard(activity, "Ruta paquete", dest.absolutePath)
+                                }.show()
+                        } else {
+                            Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }.start()
+            })
+            list.addView(Ui.divider(activity))
+
             list.addView(Ui.navRow(activity, R.drawable.ic_database, "Exportar mundo a Vanilla (.zip)", "Formato Anvil compatible con PC / oficial") {
                 val outDir = File(activity.getExternalFilesDir(null) ?: activity.filesDir, "exports").apply { mkdirs() }
                 val dest = File(outDir, "${cfg.id}-vanilla-${System.currentTimeMillis() / 1000}.zip")
@@ -1483,6 +1515,194 @@ class ServerSettingsPanels(
                     }
                 }.start()
             }.show()
+    }
+
+    // -------------------------------------------------------------------------
+    // RESOURCE PACK DEL SERVIDOR (#8)
+    // -------------------------------------------------------------------------
+    fun buildResourcePack(cfg: ServerConfig, state: ServerRuntimeState, tel: DeviceTelemetry): View {
+        var draft = cfg
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        fun rebuild() {
+            list.removeAllViews()
+            val hasPack = draft.resourcePackUrl.isNotBlank()
+            val isLocalHosted = draft.resourcePackLocalFile.isNotBlank() && draft.resourcePackUrl.contains("/rp/")
+
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundResource(R.drawable.bg_btn_secondary)
+                val pad = Ui.dp(activity, 14)
+                setPadding(pad, pad, pad, pad)
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    val m = Ui.dp(activity, 16)
+                    setMargins(m, m, m, Ui.dp(activity, 12))
+                }
+                addView(TextView(activity).apply {
+                    text = when {
+                        isLocalHosted -> "Pack servido localmente desde este teléfono"
+                        hasPack -> "Pack de recursos remoto configurado"
+                        else -> "Sin Resource Pack configurado"
+                    }
+                    setTextColor(activity.getColor(if (hasPack) R.color.status_online else R.color.text_secondary))
+                    textSize = 14f
+                    setTypeface(null, Typeface.BOLD)
+                })
+                addView(TextView(activity).apply {
+                    text = if (hasPack) {
+                        draft.resourcePackUrl
+                    } else {
+                        "Pega una URL directa de descarga (.zip) o sube un archivo .zip local para que Minecraft lo descargue al entrar."
+                    }
+                    setTextColor(activity.getColor(R.color.text_primary))
+                    textSize = 12.5f
+                    typeface = if (hasPack) Typeface.MONOSPACE else Typeface.DEFAULT
+                    setPadding(0, Ui.dp(activity, 4), 0, 0)
+                })
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_link,
+                "URL del Resource Pack (.zip)",
+                draft.resourcePackUrl.ifBlank { "Toca para pegar enlace HTTPS (Modrinth, Dropbox, GitHub…)" },
+                monoSubtitle = draft.resourcePackUrl.isNotBlank()
+            ) {
+                editTextDialog("URL directa al archivo .zip", draft.resourcePackUrl) { v ->
+                    val clean = v.trim()
+                    draft = draft.copy(
+                        resourcePackUrl = clean,
+                        resourcePackLocalFile = if (clean.contains("/rp/")) draft.resourcePackLocalFile else ""
+                    )
+                    rebuild()
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_puzzle,
+                "Subir .zip local (servir desde este móvil)",
+                if (draft.resourcePackLocalFile.isNotBlank()) "Archivo local: ${draft.resourcePackLocalFile}"
+                else "Calcula SHA-1 automático y lo sirve por HTTP en tu Wi-Fi"
+            ) {
+                activity.launchResourcePackPicker()
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_shield,
+                "Hash SHA-1",
+                draft.resourcePackSha1.ifBlank { "Opcional · toca para calcular desde URL o escribirlo" },
+                trailingText = if (draft.resourcePackSha1.isNotBlank()) "OK" else "Calc.",
+                monoSubtitle = draft.resourcePackSha1.isNotBlank()
+            ) {
+                val opts = if (draft.resourcePackUrl.startsWith("http")) {
+                    arrayOf("Calcular SHA-1 automáticamente desde la URL", "Escribir SHA-1 manualmente", "Borrar SHA-1")
+                } else {
+                    arrayOf("Escribir SHA-1 manualmente", "Borrar SHA-1")
+                }
+                AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Hash SHA-1 del pack")
+                    .setItems(opts) { _, i ->
+                        if (draft.resourcePackUrl.startsWith("http") && i == 0) {
+                            Toast.makeText(activity, "Descargando pack para calcular SHA-1…", Toast.LENGTH_SHORT).show()
+                            Thread {
+                                val (ok, res) = app.repository.computeSha1FromRemoteUrl(draft.resourcePackUrl)
+                                activity.runOnUiThread {
+                                    if (ok) {
+                                        draft = draft.copy(resourcePackSha1 = res)
+                                        Toast.makeText(activity, "SHA-1 calculado correctamente", Toast.LENGTH_SHORT).show()
+                                        rebuild()
+                                    } else {
+                                        Toast.makeText(activity, "Error: $res", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }.start()
+                        } else if ((draft.resourcePackUrl.startsWith("http") && i == 1) || (!draft.resourcePackUrl.startsWith("http") && i == 0)) {
+                            editTextDialog("SHA-1 (40 caracteres hex)", draft.resourcePackSha1) { v ->
+                                draft = draft.copy(resourcePackSha1 = v.lowercase(Locale.ROOT).replace(Regex("[^0-9a-f]"), "").take(40))
+                                rebuild()
+                            }
+                        } else {
+                            draft = draft.copy(resourcePackSha1 = "")
+                            rebuild()
+                        }
+                    }.show()
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.switchRow(
+                activity,
+                R.drawable.ic_lock,
+                "Obligatorio al entrar",
+                "Si el jugador lo rechaza, no podrá entrar",
+                "Opcional (el jugador decide si descargarlo)",
+                draft.resourcePackRequired
+            ) { draft = draft.copy(resourcePackRequired = it) })
+            list.addView(Ui.divider(activity))
+
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_terminal,
+                "Mensaje al jugador",
+                draft.resourcePackPrompt.ifBlank { "Opcional · ej. «Acepta el pack para ver las texturas del server»" }
+            ) {
+                editTextDialog("Mensaje de aviso al entrar", draft.resourcePackPrompt) { v ->
+                    draft = draft.copy(resourcePackPrompt = v)
+                    rebuild()
+                }
+            })
+            list.addView(Ui.divider(activity))
+
+            list.addView(LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 12), Ui.dp(activity, 16), Ui.dp(activity, 4))
+                addView(ImageView(activity).apply {
+                    setImageResource(R.drawable.ic_warning)
+                    layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 18), Ui.dp(activity, 18)).apply {
+                        marginEnd = Ui.dp(activity, 10)
+                    }
+                })
+                addView(TextView(activity).apply {
+                    text = "Un .zip servido desde el móvil funciona directo en tu Wi-Fi (${tel.localIp}:${app.webPanel.currentPort()}). Si entran amigos por el túnel externo, usa una URL pública HTTPS."
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    textSize = 12f
+                })
+            })
+
+            list.addView(bottomSaveButton("Guardar (reinicia para aplicar)") {
+                activity.updateServerConfig(draft)
+                if (draft.resourcePackLocalFile.isNotBlank() && !app.webPanel.isRunning()) {
+                    app.prefs.webPanelEnabled = true
+                    app.webPanel.start(app.prefs.webPanelPort)
+                }
+                Toast.makeText(activity, "Pack de recursos guardado en server.properties", Toast.LENGTH_LONG).show()
+            })
+
+            if (hasPack) {
+                list.addView(bottomSaveButton("Quitar Resource Pack") {
+                    draft = draft.copy(
+                        resourcePackUrl = "",
+                        resourcePackSha1 = "",
+                        resourcePackRequired = false,
+                        resourcePackPrompt = "",
+                        resourcePackLocalFile = ""
+                    )
+                    activity.updateServerConfig(draft)
+                    Toast.makeText(activity, "Resource Pack eliminado", Toast.LENGTH_SHORT).show()
+                    rebuild()
+                }.apply {
+                    ((this as LinearLayout).getChildAt(0) as TextView).setTextColor(activity.getColor(R.color.status_danger))
+                })
+            }
+        }
+
+        rebuild()
+        return wrapScroll(list)
     }
 
     fun buildKiosk(): View {
