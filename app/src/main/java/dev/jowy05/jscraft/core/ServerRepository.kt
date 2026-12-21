@@ -39,10 +39,13 @@ class ServerRepository(private val context: Context) {
     val sharedCacheDir: File
         get() = File(context.filesDir, "shared_cache").apply { mkdirs() }
 
-    fun serverDir(id: String): File = File(serversRoot, id)
+    fun serverDir(id: String): File {
+        require(isValidServerId(id)) { "ID de servidor inválido: $id" }
+        return File(serversRoot, id)
+    }
 
     fun listServers(): List<ServerConfig> {
-        val dirs = serversRoot.listFiles { f -> f.isDirectory && File(f, "jscraft.json").exists() }
+        val dirs = serversRoot.listFiles { f -> f.isDirectory && isValidServerId(f.name) && File(f, "jscraft.json").exists() }
             ?: return emptyList()
         return dirs.mapNotNull { loadServer(it.name) }.sortedBy { it.name.lowercase(Locale.ROOT) }
     }
@@ -70,57 +73,62 @@ class ServerRepository(private val context: Context) {
     }
 
     fun loadServer(id: String): ServerConfig? {
+        if (!isValidServerId(id)) return null
         val dir = serverDir(id)
         val metaFile = File(dir, "jscraft.json")
         if (!metaFile.exists()) return null
         return try {
             val j = JSONObject(metaFile.readText())
+            val rawGm = j.optString("gamemode", "survival").lowercase(Locale.ROOT)
+            val safeGm = if (rawGm in setOf("survival", "creative", "adventure", "spectator")) rawGm else "survival"
+            val rawDiff = j.optString("difficulty", "normal").lowercase(Locale.ROOT)
+            val safeDiff = if (rawDiff in setOf("peaceful", "easy", "normal", "hard")) rawDiff else "normal"
             ServerConfig(
                 id = id,
-                name = j.optString("name", id),
-                motd = j.optString("motd", "Servidor JS-Craft"),
-                gamemode = j.optString("gamemode", "survival"),
-                difficulty = j.optString("difficulty", "normal"),
+                name = sanitizeSingleLine(j.optString("name", id)).ifEmpty { id }.take(64),
+                motd = sanitizeSingleLine(j.optString("motd", "Servidor JS-Craft")).ifEmpty { "Servidor JS-Craft" }.take(160),
+                gamemode = safeGm,
+                difficulty = safeDiff,
                 hardcore = j.optBoolean("hardcore", false),
-                seed = j.optString("seed", ""),
-                levelType = j.optString("levelType", "minecraft:normal"),
+                seed = sanitizeSingleLine(j.optString("seed", "")).take(64),
+                levelType = sanitizeSingleLine(j.optString("levelType", "minecraft:normal")).ifEmpty { "minecraft:normal" }.take(64),
                 generateStructures = j.optBoolean("generateStructures", true),
-                maxPlayers = j.optInt("maxPlayers", 8),
+                maxPlayers = j.optInt("maxPlayers", 8).coerceIn(1, 100),
                 onlineMode = j.optBoolean("onlineMode", true),
                 whitelist = j.optBoolean("whitelist", false),
                 enforceWhitelist = j.optBoolean("enforceWhitelist", false),
-                spawnProtection = j.optInt("spawnProtection", 0),
-                multiversion = j.optString("multiversion", "all"),
-                javaPort = j.optInt("javaPort", 25565),
+                spawnProtection = j.optInt("spawnProtection", 0).coerceIn(0, 256),
+                multiversion = sanitizeSingleLine(j.optString("multiversion", "all")).ifEmpty { "all" }.take(48),
+                javaPort = j.optInt("javaPort", 25565).coerceIn(1024, 65535),
                 tunnelEnabled = j.optBoolean("tunnelEnabled", true),
-                tunnelName = j.optString("tunnelName", ""),
+                tunnelName = sanitizeSingleLine(j.optString("tunnelName", "")).take(48),
                 tunnelConfirmOffline = j.optBoolean("tunnelConfirmOffline", false),
                 bedrockEnabled = j.optBoolean("bedrockEnabled", false),
-                bedrockPort = j.optInt("bedrockPort", 19132),
+                bedrockPort = j.optInt("bedrockPort", 19132).coerceIn(1024, 65535),
                 bedrockOnlineMode = j.optBoolean("bedrockOnlineMode", true),
-                bedrockPrefix = j.optString("bedrockPrefix", "."),
+                bedrockPrefix = sanitizeSingleLine(j.optString("bedrockPrefix", ".")).take(8),
                 profile = ServerProfile.entries.firstOrNull { it.key == j.optString("profile") }
                     ?: ServerProfile.BALANCED,
-                viewDistance = j.optInt("viewDistance", 8),
-                simulationDistance = j.optInt("simulationDistance", 6),
-                computeThreads = j.optInt("computeThreads", 3),
+                viewDistance = j.optInt("viewDistance", 8).coerceIn(2, 32),
+                simulationDistance = j.optInt("simulationDistance", 6).coerceIn(2, 32),
+                computeThreads = j.optInt("computeThreads", 3).coerceIn(1, 16),
                 autoMemory = j.optBoolean("autoMemory", true),
-                manualMemoryMb = j.optInt("manualMemoryMb", 768),
-                pauseWhenEmptySec = j.optInt("pauseWhenEmptySec", 60),
+                manualMemoryMb = j.optInt("manualMemoryMb", 768).coerceIn(128, 8192),
+                pauseWhenEmptySec = j.optInt("pauseWhenEmptySec", 60).coerceIn(0, 86400),
                 releaseWhenEmpty = j.optBoolean("releaseWhenEmpty", true),
                 worldFormat = WorldFormat.entries.firstOrNull { it.key == j.optString("worldFormat") }
                     ?: WorldFormat.SOULSHALE,
-                backupIntervalMin = j.optInt("backupIntervalMin", 0),
-                backupKeep = j.optInt("backupKeep", 5),
-                backupFormat = j.optString("backupFormat", "incremental"),
+                backupIntervalMin = j.optInt("backupIntervalMin", 0).coerceIn(0, 10080),
+                backupKeep = j.optInt("backupKeep", 5).coerceIn(1, 50),
+                backupFormat = sanitizeSingleLine(j.optString("backupFormat", "incremental")).ifEmpty { "incremental" }.take(24),
                 welcomeGreetingEnabled = j.optBoolean("welcomeGreetingEnabled", true),
                 welcomeGreetingEveryJoin = j.optBoolean("welcomeGreetingEveryJoin", false),
-                welcomeGreetingText = j.optString("welcomeGreetingText", ServerConfig.DEFAULT_WELCOME_GREETING),
-                resourcePackUrl = j.optString("resourcePackUrl", ""),
-                resourcePackSha1 = j.optString("resourcePackSha1", ""),
+                welcomeGreetingText = sanitizeSingleLine(j.optString("welcomeGreetingText", ServerConfig.DEFAULT_WELCOME_GREETING)).take(180),
+                resourcePackUrl = sanitizeSingleLine(j.optString("resourcePackUrl", "")).take(512),
+                resourcePackSha1 = j.optString("resourcePackSha1", "").lowercase(Locale.ROOT).replace(Regex("[^0-9a-f]"), "").take(40),
                 resourcePackRequired = j.optBoolean("resourcePackRequired", false),
-                resourcePackPrompt = j.optString("resourcePackPrompt", ""),
-                resourcePackLocalFile = j.optString("resourcePackLocalFile", "")
+                resourcePackPrompt = sanitizeSingleLine(j.optString("resourcePackPrompt", "")).take(180),
+                resourcePackLocalFile = File(j.optString("resourcePackLocalFile", "")).name.takeIf { !it.contains("..") } ?: ""
             )
         } catch (_: Exception) {
             null
@@ -204,6 +212,7 @@ class ServerRepository(private val context: Context) {
     }
 
     fun deleteServer(id: String): Boolean {
+        if (!isValidServerId(id)) return false
         return serverDir(id).deleteRecursively()
     }
 
@@ -227,33 +236,34 @@ class ServerRepository(private val context: Context) {
     private fun writeServerProperties(dir: File, c: ServerConfig) {
         val sb = StringBuilder()
         sb.appendLine("# Generated by JS-Craft")
-        sb.appendLine("motd=${c.motd.replace("\n", " ")}")
-        sb.appendLine("gamemode=${c.gamemode}")
-        sb.appendLine("difficulty=${c.difficulty}")
+        sb.appendLine("motd=${sanitizeSingleLine(c.motd)}")
+        sb.appendLine("gamemode=${sanitizeSingleLine(c.gamemode)}")
+        sb.appendLine("difficulty=${sanitizeSingleLine(c.difficulty)}")
         sb.appendLine("hardcore=${c.hardcore}")
         sb.appendLine("level-name=world")
-        sb.appendLine("level-seed=${c.seed}")
-        sb.appendLine("level-type=${c.levelType}")
+        sb.appendLine("level-seed=${sanitizeSingleLine(c.seed)}")
+        sb.appendLine("level-type=${sanitizeSingleLine(c.levelType)}")
         sb.appendLine("generate-structures=${c.generateStructures}")
-        sb.appendLine("max-players=${c.maxPlayers}")
+        sb.appendLine("max-players=${c.maxPlayers.coerceIn(1, 100)}")
         sb.appendLine("online-mode=${c.onlineMode}")
         sb.appendLine("white-list=${c.whitelist}")
         sb.appendLine("enforce-whitelist=${c.enforceWhitelist}")
-        sb.appendLine("spawn-protection=${c.spawnProtection}")
-        sb.appendLine("server-port=${c.javaPort}")
-        sb.appendLine("view-distance=${c.viewDistance}")
-        sb.appendLine("simulation-distance=${c.simulationDistance}")
-        sb.appendLine("pause-when-empty-seconds=${c.pauseWhenEmptySec}")
+        sb.appendLine("spawn-protection=${c.spawnProtection.coerceIn(0, 256)}")
+        sb.appendLine("server-port=${c.javaPort.coerceIn(1024, 65535)}")
+        sb.appendLine("view-distance=${c.viewDistance.coerceIn(2, 32)}")
+        sb.appendLine("simulation-distance=${c.simulationDistance.coerceIn(2, 32)}")
+        sb.appendLine("pause-when-empty-seconds=${c.pauseWhenEmptySec.coerceIn(0, 86400)}")
         sb.appendLine("enforce-secure-profile=${c.onlineMode}")
         sb.appendLine("op-permission-level=4")
         sb.appendLine("function-permission-level=2")
         sb.appendLine("enable-status=true")
         sb.appendLine("sync-chunk-writes=true")
-        sb.appendLine("resource-pack=${escapePropertiesValue(c.resourcePackUrl.trim())}")
-        sb.appendLine("resource-pack-sha1=${c.resourcePackSha1.trim().lowercase(Locale.ROOT)}")
+        sb.appendLine("resource-pack=${escapePropertiesValue(sanitizeSingleLine(c.resourcePackUrl))}")
+        sb.appendLine("resource-pack-sha1=${c.resourcePackSha1.trim().lowercase(Locale.ROOT).replace(Regex("[^0-9a-f]"), "").take(40)}")
         sb.appendLine("require-resource-pack=${c.resourcePackRequired}")
-        if (c.resourcePackPrompt.isNotBlank()) {
-            val promptJson = JSONObject().put("text", c.resourcePackPrompt.trim()).toString()
+        val cleanPrompt = sanitizeSingleLine(c.resourcePackPrompt)
+        if (cleanPrompt.isNotBlank()) {
+            val promptJson = JSONObject().put("text", cleanPrompt).toString()
             sb.appendLine("resource-pack-prompt=${escapePropertiesValue(promptJson)}")
         } else {
             sb.appendLine("resource-pack-prompt=")
@@ -263,9 +273,11 @@ class ServerRepository(private val context: Context) {
 
     private fun writeSoulshaleToml(dir: File, c: ServerConfig) {
         val releaseLine = if (c.releaseWhenEmpty) "60" else "\"disabled\""
-        val backupIntervalLine = if (c.backupIntervalMin > 0) "${c.backupIntervalMin}" else "\"disabled\""
-        val tunnelEscaped = c.tunnelName.trim().lowercase(Locale.ROOT).replace("\"", "")
-        val prefixEscaped = c.bedrockPrefix.replace("\"", "")
+        val backupIntervalLine = if (c.backupIntervalMin > 0) "${c.backupIntervalMin.coerceIn(1, 10080)}" else "\"disabled\""
+        val tunnelEscaped = escapeTomlString(c.tunnelName.trim().lowercase(Locale.ROOT))
+        val prefixEscaped = escapeTomlString(c.bedrockPrefix)
+        val multiEscaped = escapeTomlString(c.multiversion)
+        val fmtEscaped = escapeTomlString(c.backupFormat)
         val tomlFile = File(dir, "soulshale.toml")
         val preservedTail = extractPreservedTomlSections(tomlFile)
         val toml = """
@@ -276,11 +288,11 @@ class ServerRepository(private val context: Context) {
             control-socket = "@jscraft-${c.id}"
 
             [performance.threads]
-            compute = ${c.computeThreads}
+            compute = ${c.computeThreads.coerceIn(1, 16)}
 
             [performance.budget]
-            cpu = ${c.computeThreads}.0
-            memory = ${if (c.autoMemory) 0 else c.manualMemoryMb}
+            cpu = ${c.computeThreads.coerceIn(1, 16)}.0
+            memory = ${if (c.autoMemory) 0 else c.manualMemoryMb.coerceIn(128, 8192)}
 
             [performance.memory]
             release-when-empty = $releaseLine
@@ -293,15 +305,15 @@ class ServerRepository(private val context: Context) {
 
             [backup]
             interval = $backupIntervalLine
-            keep = ${c.backupKeep}
-            format = "${c.backupFormat}"
+            keep = ${c.backupKeep.coerceIn(1, 50)}
+            format = "$fmtEscaped"
 
             [multiversion]
-            versions = "${c.multiversion}"
+            versions = "$multiEscaped"
 
             [bedrock]
             enabled = ${c.bedrockEnabled}
-            port = ${c.bedrockPort}
+            port = ${c.bedrockPort.coerceIn(1024, 65535)}
             online-mode = ${c.bedrockOnlineMode}
             name-prefix = "$prefixEscaped"
 
@@ -457,9 +469,15 @@ class ServerRepository(private val context: Context) {
                     FileOutputStream(temp).use { fos ->
                         fos.write(magic, 0, first)
                         val buf = ByteArray(16 * 1024)
+                        var total = first.toLong()
                         while (true) {
                             val n = input.read(buf)
                             if (n <= 0) break
+                            total += n
+                            if (total > MAX_RESOURCE_PACK_BYTES) {
+                                temp.delete()
+                                return null
+                            }
                             fos.write(buf, 0, n)
                         }
                     }
@@ -478,8 +496,12 @@ class ServerRepository(private val context: Context) {
     }
 
     fun computeSha1FromRemoteUrl(urlStr: String): Pair<Boolean, String> {
+        val cleanUrl = urlStr.trim()
+        if (!cleanUrl.startsWith("https://", true) && !cleanUrl.startsWith("http://", true)) {
+            return false to "Solo se permiten enlaces http:// o https://"
+        }
         return try {
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 instanceFollowRedirects = true
                 connectTimeout = 8000
@@ -585,34 +607,9 @@ class ServerRepository(private val context: Context) {
     }
 
     fun importFullServerBundleFromStream(rawIn: InputStream): Pair<ServerConfig?, String> {
-        val stageDir = File(serversRoot, ".bundle_import_${System.currentTimeMillis()}").apply { mkdirs() }
+        val stageDir = File(serversRoot, ".bundle_import_${UUID.randomUUID().toString().take(8)}").apply { mkdirs() }
         return try {
-            val canonicalStage = stageDir.canonicalPath + File.separator
-            var extracted = 0
-            ZipInputStream(BufferedInputStream(rawIn)).use { zis ->
-                val buf = ByteArray(16 * 1024)
-                while (true) {
-                    val entry = zis.nextEntry ?: break
-                    val outFile = File(stageDir, entry.name)
-                    if (!outFile.canonicalPath.startsWith(canonicalStage)) {
-                        throw SecurityException("Entrada ZIP insegura: ${entry.name}")
-                    }
-                    if (entry.isDirectory) {
-                        outFile.mkdirs()
-                    } else {
-                        outFile.parentFile?.mkdirs()
-                        FileOutputStream(outFile).use { fos ->
-                            while (true) {
-                                val n = zis.read(buf)
-                                if (n <= 0) break
-                                fos.write(buf, 0, n)
-                            }
-                        }
-                        extracted++
-                    }
-                    zis.closeEntry()
-                }
-            }
+            val extracted = extractZipSafely(rawIn, stageDir, maxBytes = MAX_EXTRACT_BYTES, maxFiles = MAX_EXTRACT_FILES)
             if (extracted == 0) return null to "El archivo ZIP está vacío"
 
             val metaFile = stageDir.walkTopDown().maxDepth(3)
@@ -743,36 +740,11 @@ class ServerRepository(private val context: Context) {
     }
 
     fun importWorldZipFromStream(serverId: String, rawIn: InputStream): Pair<Boolean, String> {
+        if (!isValidServerId(serverId)) return false to "ID de servidor inválido"
         val dir = serverDir(serverId)
-        val stageDir = File(dir, ".import_stage_${System.currentTimeMillis()}").apply { mkdirs() }
+        val stageDir = File(dir, ".import_stage_${UUID.randomUUID().toString().take(8)}").apply { mkdirs() }
         return try {
-            val canonicalStage = stageDir.canonicalPath + File.separator
-            var extractedFiles = 0
-            ZipInputStream(BufferedInputStream(rawIn)).use { zis ->
-                val buf = ByteArray(16 * 1024)
-                while (true) {
-                    val entry = zis.nextEntry ?: break
-                    val outFile = File(stageDir, entry.name)
-                    val canonicalOut = outFile.canonicalPath
-                    if (!canonicalOut.startsWith(canonicalStage)) {
-                        throw SecurityException("Entrada ZIP insegura: ${entry.name}")
-                    }
-                    if (entry.isDirectory) {
-                        outFile.mkdirs()
-                    } else {
-                        outFile.parentFile?.mkdirs()
-                        FileOutputStream(outFile).use { fos ->
-                            while (true) {
-                                val n = zis.read(buf)
-                                if (n <= 0) break
-                                fos.write(buf, 0, n)
-                            }
-                        }
-                        extractedFiles++
-                    }
-                    zis.closeEntry()
-                }
-            }
+            val extractedFiles = extractZipSafely(rawIn, stageDir, maxBytes = MAX_EXTRACT_BYTES, maxFiles = MAX_EXTRACT_FILES)
 
             if (extractedFiles == 0) {
                 return false to "El archivo ZIP está vacío"
@@ -963,6 +935,71 @@ class ServerRepository(private val context: Context) {
     }
 
     companion object {
+        const val MAX_EXTRACT_FILES = 25_000
+        const val MAX_EXTRACT_BYTES = 768L * 1024L * 1024L // 768 MB max uncompressed (stops ZIP bombs)
+        const val MAX_RESOURCE_PACK_BYTES = 150L * 1024L * 1024L
+        private val serverIdRegex = Regex("^[a-z0-9][a-z0-9_-]{0,40}$")
+
+        fun isValidServerId(id: String): Boolean = serverIdRegex.matches(id)
+
+        fun sanitizeSingleLine(value: String): String =
+            value.replace("\r", " ").replace("\n", " ").replace("\u0000", "").trim()
+
+        fun escapeTomlString(value: String): String =
+            sanitizeSingleLine(value).replace("\\", "\\\\").replace("\"", "\\\"")
+
+        /**
+         * Safely unpacks a ZIP stream with strict Zip-Slip protection, entry-count cap,
+         * and total uncompressed bytes cap (defeats ZIP bombs before disk fills up).
+         */
+        fun extractZipSafely(
+            rawIn: InputStream,
+            stageDir: File,
+            maxBytes: Long = MAX_EXTRACT_BYTES,
+            maxFiles: Int = MAX_EXTRACT_FILES
+        ): Int {
+            val canonicalStage = stageDir.canonicalPath + File.separator
+            var extractedFiles = 0
+            var totalBytes = 0L
+            ZipInputStream(BufferedInputStream(rawIn)).use { zis ->
+                val buf = ByteArray(16 * 1024)
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val rawName = entry.name.replace('\\', '/')
+                    if (rawName.startsWith("/") || rawName.contains("../") || rawName == "..") {
+                        throw SecurityException("Entrada ZIP insegura: ${entry.name}")
+                    }
+                    val outFile = File(stageDir, rawName)
+                    val canonicalOut = outFile.canonicalPath
+                    if (!canonicalOut.startsWith(canonicalStage)) {
+                        throw SecurityException("Entrada ZIP insegura: ${entry.name}")
+                    }
+                    if (entry.isDirectory) {
+                        outFile.mkdirs()
+                    } else {
+                        extractedFiles++
+                        if (extractedFiles > maxFiles) {
+                            throw SecurityException("ZIP rechazado: demasiados archivos (máx. $maxFiles)")
+                        }
+                        outFile.parentFile?.mkdirs()
+                        FileOutputStream(outFile).use { fos ->
+                            while (true) {
+                                val n = zis.read(buf)
+                                if (n <= 0) break
+                                totalBytes += n
+                                if (totalBytes > maxBytes) {
+                                    throw SecurityException("ZIP rechazado: tamaño descomprimido supera el límite seguro (${maxBytes / (1024 * 1024)} MB)")
+                                }
+                                fos.write(buf, 0, n)
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                }
+            }
+            return extractedFiles
+        }
+
         fun computeSha1Hex(file: File): String {
             val md = MessageDigest.getInstance("SHA-1")
             val buf = ByteArray(16 * 1024)

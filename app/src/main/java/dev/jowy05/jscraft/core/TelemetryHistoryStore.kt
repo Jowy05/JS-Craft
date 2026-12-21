@@ -89,21 +89,24 @@ class TelemetryHistoryStore(private val file: File) {
         private const val MAX_FILE_BYTES = 180 * 1024L
 
         fun formatCsvLine(s: TelemetrySample): String {
-            val cleanId = s.serverId.replace(",", "_")
+            val cleanId = s.serverId.replace(",", "_").replace("\r", "").replace("\n", "")
+            val tps = if (s.tps.isFinite()) s.tps.coerceIn(0f, 100f) else 0f
+            val tempC = if (s.tempC.isFinite()) s.tempC.coerceIn(-40f, 150f) else 0f
+            val wallW = if (s.wallWatts.isFinite()) s.wallWatts.coerceIn(0f, 200f) else 0f
             return String.format(
                 Locale.US,
                 "%d,%s,%.2f,%d,%d,%d,%.1f,%d,%d,%d,%.2f",
                 s.timestampMs,
                 cleanId,
-                s.tps,
-                s.serverRamMb,
-                s.availRamMb,
-                s.players,
-                s.tempC,
-                s.batteryPct,
+                tps,
+                s.serverRamMb.coerceAtLeast(0),
+                s.availRamMb.coerceAtLeast(0),
+                s.players.coerceAtLeast(0),
+                tempC,
+                s.batteryPct.coerceIn(0, 100),
                 if (s.batteryPlugged) 1 else 0,
-                s.drawMa,
-                s.wallWatts
+                s.drawMa.coerceAtLeast(0),
+                wallW
             )
         }
 
@@ -111,18 +114,23 @@ class TelemetryHistoryStore(private val file: File) {
             val parts = line.trim().split(',')
             if (parts.size < 11) return null
             return try {
+                val ts = parts[0].toLong()
+                val tps = parts[2].toFloat()
+                val tempC = parts[6].toFloat()
+                val wallW = parts[10].toFloat()
+                if (ts <= 0L || !tps.isFinite() || !tempC.isFinite() || !wallW.isFinite()) return null
                 TelemetrySample(
-                    timestampMs = parts[0].toLong(),
+                    timestampMs = ts,
                     serverId = parts[1],
-                    tps = parts[2].toFloat(),
-                    serverRamMb = parts[3].toInt(),
-                    availRamMb = parts[4].toInt(),
-                    players = parts[5].toInt(),
-                    tempC = parts[6].toFloat(),
-                    batteryPct = parts[7].toInt(),
+                    tps = tps.coerceIn(0f, 100f),
+                    serverRamMb = parts[3].toInt().coerceAtLeast(0),
+                    availRamMb = parts[4].toInt().coerceAtLeast(0),
+                    players = parts[5].toInt().coerceAtLeast(0),
+                    tempC = tempC.coerceIn(-40f, 150f),
+                    batteryPct = parts[7].toInt().coerceIn(0, 100),
                     batteryPlugged = parts[8] == "1",
-                    drawMa = parts[9].toInt(),
-                    wallWatts = parts[10].toFloat()
+                    drawMa = parts[9].toInt().coerceAtLeast(0),
+                    wallWatts = wallW.coerceIn(0f, 200f)
                 )
             } catch (_: Exception) {
                 null
@@ -159,7 +167,8 @@ class TelemetryHistoryStore(private val file: File) {
                     totalWh += w * dtHours
                 }
             }
-            val estEur = (totalWh / 1000.0) * priceEurKwh.coerceIn(0.0, 5.0)
+            val safePrice = if (priceEurKwh.isFinite()) priceEurKwh.coerceIn(0.0, 5.0) else 0.0
+            val estEur = (totalWh / 1000.0) * safePrice
             return HistorySummary(
                 sampleCount = samples.size,
                 avgTps = avgTps,

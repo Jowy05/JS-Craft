@@ -17,9 +17,11 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -42,7 +44,13 @@ class LocalWebPanelServer(
     var lastError: String? = null
         private set
 
-    private val workerPool = Executors.newFixedThreadPool(4)
+    private val workerPool = ThreadPoolExecutor(
+        16,
+        16,
+        30L,
+        TimeUnit.SECONDS,
+        ArrayBlockingQueue(16)
+    ).apply { allowCoreThreadTimeOut(true) }
     private val sessions = ConcurrentHashMap<String, Long>()
     private val failTracker = ConcurrentHashMap<String, Pair<Int, Long>>()
     private val random = SecureRandom()
@@ -55,7 +63,7 @@ class LocalWebPanelServer(
         if (running.get() && boundPort == port) return true
         stop()
         return try {
-            val ss = ServerSocket(port, 16, InetAddress.getByName("0.0.0.0"))
+            val ss = ServerSocket(port, 64, InetAddress.getByName("0.0.0.0"))
             ss.reuseAddress = true
             serverSocket = ss
             boundPort = ss.localPort
@@ -95,26 +103,49 @@ class LocalWebPanelServer(
                 if (!running.get()) break
                 continue
             }
-            workerPool.execute { handleClient(client) }
+            try {
+                workerPool.execute { handleClient(client) }
+            } catch (_: RejectedExecutionException) {
+                try {
+                    client.use { s ->
+                        writeJson(s.getOutputStream(), 503, JSONObject().put("ok", false).put("error", "Servidor ocupado"))
+                    }
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 
     private fun handleClient(socket: Socket) {
         socket.use { s ->
             try {
-                s.soTimeout = 5000
+                s.soTimeout = 2500
                 val input = BufferedInputStream(s.getInputStream())
                 val out = s.getOutputStream()
 
-                val headerBlock = readHeaders(input) ?: return
+                val headerBlock = when (val hdrRes = readHeaders(input)) {
+                    is HeaderReadResult.Eof -> return
+                    is HeaderReadResult.TooLarge -> {
+                        writeJson(out, 431, JSONObject().put("ok", false).put("error", "Cabeceras HTTP demasiado grandes"))
+                        return
+                    }
+                    is HeaderReadResult.Ok -> hdrRes.raw
+                }
+                s.soTimeout = 5000
                 val lines = headerBlock.split("\r\n")
                 if (lines.isEmpty()) return
                 val reqParts = lines[0].split(" ")
-                if (reqParts.size < 2) return
+                if (reqParts.size < 2) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "Petición HTTP inválida"))
+                    return
+                }
                 val method = reqParts[0].uppercase(Locale.ROOT)
                 val fullPath = reqParts[1]
                 val path = fullPath.substringBefore("?")
-                val query = parseQuery(fullPath.substringAfter("?", ""))
+                val query = parseQuery(fullPath.substringAfter("?", "")) ?: run {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "Parámetros URL inválidos"))
+                    return
+                }
 
                 val headers = HashMap<String, String>()
                 for (i in 1 until lines.size) {
@@ -125,7 +156,17 @@ class LocalWebPanelServer(
                     }
                 }
 
-                val rawContentLen = headers["content-length"]?.toLongOrNull() ?: 0L
+                val rawContentLenHeader = headers["content-length"]
+                val rawContentLen = if (rawContentLenHeader != null) {
+                    val parsed = rawContentLenHeader.toLongOrNull()
+                    if (parsed == null || parsed < 0L) {
+                        writeJson(out, 400, JSONObject().put("ok", false).put("error", "Content-Length inválido"))
+                        return
+                    }
+                    parsed
+                } else {
+                    0L
+                }
                 val clientIp = s.inetAddress?.hostAddress ?: "unknown"
 
                 // Large binary uploads stream directly to disk (constant ~16 KB RAM)
@@ -139,7 +180,11 @@ class LocalWebPanelServer(
                     return
                 }
 
-                val contentLen = rawContentLen.coerceIn(0L, MAX_BODY_BYTES.toLong()).toInt()
+                if (rawContentLen > MAX_BODY_BYTES.toLong()) {
+                    writeJson(out, 413, JSONObject().put("ok", false).put("error", "Cuerpo de petición demasiado grande"))
+                    return
+                }
+                val contentLen = rawContentLen.toInt()
                 val bodyBytes = if (contentLen > 0) readExact(input, contentLen) else ByteArray(0)
                 val bodyText = String(bodyBytes, Charsets.UTF_8)
 
@@ -147,8 +192,8 @@ class LocalWebPanelServer(
                     method == "GET" && (path == "/" || path == "/index.html") -> {
                         writeResponse(out, 200, "text/html; charset=utf-8", PANEL_HTML.toByteArray(Charsets.UTF_8))
                     }
-                    method == "GET" && path.startsWith("/rp/") -> {
-                        handlePublicResourcePack(out, path)
+                    (method == "GET" || method == "HEAD") && path.startsWith("/rp/") -> {
+                        handlePublicResourcePack(out, path, headOnly = (method == "HEAD"))
                     }
                     method == "POST" && path == "/api/login" -> handleLogin(out, bodyText, clientIp)
                     method == "POST" && path == "/api/logout" -> handleLogout(out, headers)
@@ -182,12 +227,23 @@ class LocalWebPanelServer(
         val expected = prefs.webPanelPin
         val ok = pin.isNotEmpty() && MessageDigest.isEqual(pin.toByteArray(), expected.toByteArray())
         if (!ok) {
+            if (failTracker.size >= MAX_FAIL_TRACKERS) {
+                failTracker.entries.removeIf { (now - it.value.second) > 120_000L }
+                if (failTracker.size >= MAX_FAIL_TRACKERS) failTracker.clear()
+            }
             val count = if (fail != null && (now - fail.second) < 120_000L) fail.first + 1 else 1
             failTracker[clientIp] = count to now
             writeJson(out, 403, JSONObject().put("ok", false).put("error", "PIN incorrecto"))
             return
         }
         failTracker.remove(clientIp)
+        if (sessions.size >= MAX_SESSIONS) {
+            sessions.entries.removeIf { (now - it.value) >= SESSION_TTL_MS }
+            while (sessions.size >= MAX_SESSIONS) {
+                val oldest = sessions.entries.minByOrNull { it.value }?.key ?: break
+                sessions.remove(oldest)
+            }
+        }
         val tokenBytes = ByteArray(16)
         random.nextBytes(tokenBytes)
         val token = tokenBytes.joinToString("") { "%02x".format(it) }
@@ -292,10 +348,10 @@ class LocalWebPanelServer(
             }
             method == "POST" && path == "/api/server/command" -> {
                 val json = try { JSONObject(bodyText) } catch (_: Exception) { JSONObject() }
-                val id = json.optString("serverId", "")
+                val id = json.optString("serverId", "").trim()
                 val cmd = json.optString("command", "").trim()
-                if (id.isEmpty() || cmd.isEmpty()) {
-                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "Falta serverId o comando"))
+                if (!ServerRepository.isValidServerId(id) || cmd.isEmpty() || cmd.contains('\n') || cmd.contains('\r')) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "serverId o comando inválido"))
                     return
                 }
                 val (ok, msg, lines) = runCommandSync(id, cmd)
@@ -310,11 +366,15 @@ class LocalWebPanelServer(
             }
             method == "POST" && path == "/api/server/quick" -> {
                 val json = try { JSONObject(bodyText) } catch (_: Exception) { JSONObject() }
-                val id = json.optString("serverId", "")
+                val id = json.optString("serverId", "").trim()
                 val action = json.optString("action", "")
                 val target = json.optString("target", "").trim()
-                if (id.isEmpty()) {
-                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "Falta serverId"))
+                if (!ServerRepository.isValidServerId(id) || repository.loadServer(id) == null) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "serverId inválido"))
+                    return
+                }
+                if (target.isNotEmpty() && !ServerManager.isValidCommandTarget(target)) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "Objetivo inválido"))
                     return
                 }
                 when (action) {
@@ -508,8 +568,11 @@ class LocalWebPanelServer(
 
     private fun resolveServerId(requestedServerId: String): String {
         val servers = repository.listServers()
+        if (requestedServerId.isNotEmpty()) {
+            if (!ServerRepository.isValidServerId(requestedServerId)) return ""
+            return if (servers.any { it.id == requestedServerId }) requestedServerId else ""
+        }
         return when {
-            requestedServerId.isNotEmpty() && servers.any { it.id == requestedServerId } -> requestedServerId
             serverManager.activeServerIds().isNotEmpty() -> serverManager.activeServerIds().first()
             servers.isNotEmpty() -> servers.first().id
             else -> ""
@@ -595,14 +658,14 @@ class LocalWebPanelServer(
             arr.put(
                 JSONObject()
                     .put("t", s.timestampMs)
-                    .put("tps", s.tps)
+                    .put("tps", safeFinite(s.tps.toDouble()))
                     .put("ram", s.serverRamMb)
                     .put("players", s.players)
-                    .put("temp", s.tempC)
+                    .put("temp", safeFinite(s.tempC.toDouble()))
                     .put("batt", s.batteryPct)
                     .put("plugged", s.batteryPlugged)
                     .put("ma", s.drawMa)
-                    .put("w", s.wallWatts)
+                    .put("w", safeFinite(s.wallWatts.toDouble()))
             )
             i += step
         }
@@ -734,7 +797,7 @@ class LocalWebPanelServer(
                 if (target.isFile) {
                     streamFileDownload(out, target, "application/zip", safeName)
                 } else {
-                    val tmpZip = File(dir, ".tmp_dl_backup_${System.currentTimeMillis()}.zip")
+                    val tmpZip = File(dir, ".tmp_dl_backup_${UUID.randomUUID().toString().take(8)}.zip")
                     try {
                         FileOutputStream(tmpZip).use { fos -> repository.zipDirectoryToStream(target, fos) }
                         streamFileDownload(out, tmpZip, "application/zip", "$safeName.zip")
@@ -749,7 +812,7 @@ class LocalWebPanelServer(
                     writeJson(out, 404, JSONObject().put("ok", false).put("error", "El mundo aún no existe"))
                     return
                 }
-                val tmpZip = File(dir, ".tmp_dl_world_${System.currentTimeMillis()}.zip")
+                val tmpZip = File(dir, ".tmp_dl_world_${UUID.randomUUID().toString().take(8)}.zip")
                 try {
                     FileOutputStream(tmpZip).use { fos -> repository.zipDirectoryToStream(worldDir, fos) }
                     streamFileDownload(out, tmpZip, "application/zip", "$id-world.zip")
@@ -758,7 +821,7 @@ class LocalWebPanelServer(
                 }
             }
             "bundle" -> {
-                val tmpZip = File(dir, ".tmp_dl_bundle_${System.currentTimeMillis()}.zip")
+                val tmpZip = File(dir, ".tmp_dl_bundle_${UUID.randomUUID().toString().take(8)}.zip")
                 try {
                     val (ok, msg) = repository.exportFullServerBundle(id, tmpZip)
                     if (!ok) {
@@ -774,17 +837,26 @@ class LocalWebPanelServer(
         }
     }
 
-    private fun handlePublicResourcePack(out: OutputStream, path: String) {
+    private fun handlePublicResourcePack(out: OutputStream, path: String, headOnly: Boolean = false) {
         // Strictly matches /rp/<serverId>/<exactConfiguredLocalFile> — zero path traversal
         val segments = path.removePrefix("/rp/").split("/")
         if (segments.size != 2) {
             writeResponse(out, 404, "text/plain; charset=utf-8", "Not found".toByteArray())
             return
         }
-        val serverId = File(segments[0]).name
-        val reqFile = java.net.URLDecoder.decode(segments[1], "UTF-8")
+        val serverId = segments[0]
+        if (!ServerRepository.isValidServerId(serverId)) {
+            writeResponse(out, 404, "text/plain; charset=utf-8", "Not found".toByteArray())
+            return
+        }
+        val reqFile = try {
+            java.net.URLDecoder.decode(segments[1], "UTF-8")
+        } catch (_: Exception) {
+            writeResponse(out, 400, "text/plain; charset=utf-8", "Bad request".toByteArray())
+            return
+        }
         val safeFile = File(reqFile).name
-        if (serverId != segments[0] || safeFile != reqFile || safeFile.isEmpty() || safeFile.contains("..")) {
+        if (safeFile != reqFile || safeFile.isEmpty() || safeFile.contains("..") || reqFile.contains('\u0000')) {
             writeResponse(out, 400, "text/plain; charset=utf-8", "Bad request".toByteArray())
             return
         }
@@ -798,7 +870,7 @@ class LocalWebPanelServer(
             writeResponse(out, 404, "text/plain; charset=utf-8", "File not found".toByteArray())
             return
         }
-        streamFileDownload(out, file, "application/zip", safeFile)
+        streamFileDownload(out, file, "application/zip", safeFile, headOnly = headOnly)
     }
 
     private fun handleBossBarApi(out: OutputStream, bodyText: String) {
@@ -851,7 +923,7 @@ class LocalWebPanelServer(
             }
         }
         val dir = repository.serverDir(id)
-        val tempFile = File(dir, ".web_upload_${System.currentTimeMillis()}.zip")
+        val tempFile = File(dir, ".web_upload_${UUID.randomUUID().toString().take(8)}.zip")
         try {
             var remaining = contentLen
             val buf = ByteArray(16 * 1024)
@@ -906,7 +978,13 @@ class LocalWebPanelServer(
         }
     }
 
-    private fun streamFileDownload(out: OutputStream, file: File, contentType: String, downloadName: String) {
+    private fun streamFileDownload(
+        out: OutputStream,
+        file: File,
+        contentType: String,
+        downloadName: String,
+        headOnly: Boolean = false
+    ) {
         val safeDl = downloadName.replace("\"", "").replace("\r", "").replace("\n", "")
         val sb = StringBuilder()
         sb.append("HTTP/1.1 200 OK\r\n")
@@ -916,12 +994,14 @@ class LocalWebPanelServer(
         sb.append("Cache-Control: no-store\r\n")
         sb.append("Connection: close\r\n\r\n")
         out.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
-        val buf = ByteArray(16 * 1024)
-        FileInputStream(file).use { fis ->
-            while (true) {
-                val n = fis.read(buf)
-                if (n <= 0) break
-                out.write(buf, 0, n)
+        if (!headOnly) {
+            val buf = ByteArray(16 * 1024)
+            FileInputStream(file).use { fis ->
+                while (true) {
+                    val n = fis.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                }
             }
         }
         out.flush()
@@ -955,24 +1035,34 @@ class LocalWebPanelServer(
         }
     }
 
-    private fun parseQuery(qs: String): Map<String, String> {
+    private fun parseQuery(qs: String): Map<String, String>? {
         if (qs.isEmpty()) return emptyMap()
         val map = HashMap<String, String>()
-        for (part in qs.split("&")) {
-            val idx = part.indexOf('=')
-            if (idx > 0) {
-                map[part.substring(0, idx)] = java.net.URLDecoder.decode(part.substring(idx + 1), "UTF-8")
+        return try {
+            for (part in qs.split("&")) {
+                val idx = part.indexOf('=')
+                if (idx > 0) {
+                    map[part.substring(0, idx)] = java.net.URLDecoder.decode(part.substring(idx + 1), "UTF-8")
+                }
             }
+            map
+        } catch (_: Exception) {
+            null
         }
-        return map
     }
 
-    private fun readHeaders(input: BufferedInputStream): String? {
+    private sealed class HeaderReadResult {
+        object Eof : HeaderReadResult()
+        object TooLarge : HeaderReadResult()
+        class Ok(val raw: String) : HeaderReadResult()
+    }
+
+    private fun readHeaders(input: BufferedInputStream): HeaderReadResult {
         val buf = ByteArrayOutputStream()
         var matched = 0
-        while (buf.size() < 16_384) {
+        while (buf.size() < MAX_HEADER_BYTES) {
             val b = input.read()
-            if (b == -1) return null
+            if (b == -1) return HeaderReadResult.Eof
             buf.write(b)
             matched = when {
                 (matched == 0 || matched == 2) && b == '\r'.code -> matched + 1
@@ -980,10 +1070,12 @@ class LocalWebPanelServer(
                 b == '\r'.code -> 1
                 else -> 0
             }
-            if (matched == 4) break
+            if (matched == 4) return HeaderReadResult.Ok(String(buf.toByteArray(), Charsets.ISO_8859_1))
         }
-        return String(buf.toByteArray(), Charsets.ISO_8859_1)
+        return HeaderReadResult.TooLarge
     }
+
+    private fun safeFinite(v: Double): Double = if (v.isFinite()) v else 0.0
 
     private fun readExact(input: BufferedInputStream, len: Int): ByteArray {
         val out = ByteArray(len)
@@ -1013,7 +1105,10 @@ class LocalWebPanelServer(
             401 -> "Unauthorized"
             403 -> "Forbidden"
             404 -> "Not Found"
+            413 -> "Payload Too Large"
             429 -> "Too Many Requests"
+            431 -> "Request Header Fields Too Large"
+            503 -> "Service Unavailable"
             else -> "Error"
         }
         val sb = StringBuilder()
@@ -1030,10 +1125,13 @@ class LocalWebPanelServer(
     }
 
     companion object {
+        private const val MAX_HEADER_BYTES = 16 * 1024
         private const val MAX_BODY_BYTES = 64 * 1024
         private const val MAX_DATAPACK_UPLOAD_BYTES = 64L * 1024L * 1024L
         private const val MAX_WORLD_UPLOAD_BYTES = 256L * 1024L * 1024L
         private const val SESSION_TTL_MS = 12 * 60 * 60 * 1000L
+        private const val MAX_SESSIONS = 64
+        private const val MAX_FAIL_TRACKERS = 256
 
         private val PANEL_HTML = """
 <!doctype html>
@@ -1404,7 +1502,7 @@ function drawRadar(){
   const wb = document.getElementById('waypointsBar');
   if (wb) {
     if (!wps.length) wb.innerHTML = '';
-    else wb.innerHTML = wps.map(w => '<span class="coord-pill"><span class="dim-dot" style="background:'+dimColor(w.dimension)+'"></span>◆ <b>'+esc(w.name)+'</b> ('+w.x+', '+w.y+', '+w.z+') <button style="padding:2px 7px;font-size:11px" onclick="tpWp(\''+esc(w.id)+'\')">TP @a</button></span>').join('');
+    else wb.innerHTML = wps.map(w => '<span class="coord-pill"><span class="dim-dot" style="background:'+dimColor(w.dimension)+'"></span>◆ <b>'+esc(w.name)+'</b> ('+w.x+', '+w.y+', '+w.z+') <button style="padding:2px 7px;font-size:11px" onclick="tpWp(\''+escJs(w.id)+'\')">TP @a</button></span>').join('');
   }
 }
 async function tpWp(wpId){
@@ -1500,7 +1598,7 @@ async function refreshSecondary(){
   }
   if (fl && fl.ok) {
     const fb = document.getElementById('filesBox');
-    const bHtml = (fl.backups||[]).map(b=>'<div class="player"><span class="mono">'+esc(b.name)+' ('+fmtBytes(b.sizeBytes)+')</span><button onclick="dlFile(\'backup\',\''+esc(b.name)+'\')">Descargar .zip</button></div>').join('');
+    const bHtml = (fl.backups||[]).map(b=>'<div class="player"><span class="mono">'+esc(b.name)+' ('+fmtBytes(b.sizeBytes)+')</span><button onclick="dlFile(\'backup\',\''+escJs(b.name)+'\')">Descargar .zip</button></div>').join('');
     const dHtml = (fl.datapacks||[]).map(d=>'<span class="coord-pill">'+esc(d.name)+' ('+fmtBytes(d.sizeBytes)+')</span>').join('');
     fb.innerHTML = '<div class="sub" style="margin-bottom:6px">Mundo: '+fmtBytes(fl.worldSizeBytes||0)+' · Datapacks ('+(fl.datapacks||[]).length+')</div>'
       + (dHtml ? '<div class="coord-list" style="margin-bottom:10px">'+dHtml+'</div>' : '')
@@ -1527,7 +1625,8 @@ function showApp(){
   clearInterval(timer);
   timer = setInterval(refresh, 2500);
 }
-function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function escJs(s){return esc(String(s).replace(/\\/g,'\\\\').replace(/'/g,"\\'"));}
 async function togglePanic(){
   const act = panicActive ? 'panic_off' : 'panic_on';
   toast(panicActive ? 'Desactivando modo pánico…' : 'Activando modo pánico y copia…');
@@ -1565,7 +1664,7 @@ async function refresh(){
   if (!d.players || d.players.length===0) {
     pb.innerHTML = '<span class="sub">Ningún jugador conectado ahora mismo.</span>';
   } else {
-    pb.innerHTML = d.players.map(p=>'<div class="player"><div class="pinfo"><img class="avatar" src="https://mc-heads.net/avatar/'+encodeURIComponent(p.name)+'/32" alt=""><div><div><b>'+esc(p.name)+'</b>'+(p.isOp?' <span class="pill" style="padding:2px 7px;color:var(--acc)">OP</span>':'')+'</div><div class="sub mono">'+(p.pingMs>=0?(p.pingMs+' ms · '):'')+(p.dimension||'overworld')+(p.since?(' · desde '+p.since):'')+'</div></div></div><div class="row"><button onclick="quick(\''+(p.isOp?'deop':'op')+'\',\''+esc(p.name)+'\')">'+(p.isOp?'Quitar OP':'Hacer OP')+'</button><button onclick="quick(\'creative\',\''+esc(p.name)+'\')">Creativo</button><button onclick="quick(\'survival\',\''+esc(p.name)+'\')">Survival</button><button class="danger" onclick="quick(\'kick\',\''+esc(p.name)+'\')">Expulsar</button><button class="danger" onclick="quick(\'ban_ip\',\''+esc(p.name)+'\')">Ban IP</button></div></div>').join('');
+    pb.innerHTML = d.players.map(p=>'<div class="player"><div class="pinfo"><img class="avatar" src="https://mc-heads.net/avatar/'+encodeURIComponent(p.name)+'/32" alt=""><div><div><b>'+esc(p.name)+'</b>'+(p.isOp?' <span class="pill" style="padding:2px 7px;color:var(--acc)">OP</span>':'')+'</div><div class="sub mono">'+(p.pingMs>=0?(p.pingMs+' ms · '):'')+esc(p.dimension||'overworld')+(p.since?(' · desde '+esc(p.since)):'')+'</div></div></div><div class="row"><button onclick="quick(\''+(p.isOp?'deop':'op')+'\',\''+escJs(p.name)+'\')">'+(p.isOp?'Quitar OP':'Hacer OP')+'</button><button onclick="quick(\'creative\',\''+escJs(p.name)+'\')">Creativo</button><button onclick="quick(\'survival\',\''+escJs(p.name)+'\')">Survival</button><button class="danger" onclick="quick(\'kick\',\''+escJs(p.name)+'\')">Expulsar</button><button class="danger" onclick="quick(\'ban_ip\',\''+escJs(p.name)+'\')">Ban IP</button></div></div>').join('');
   }
   const cb = document.getElementById('consoleBox');
   const nearBottom = (cb.scrollHeight - cb.scrollTop - cb.clientHeight) < 40;

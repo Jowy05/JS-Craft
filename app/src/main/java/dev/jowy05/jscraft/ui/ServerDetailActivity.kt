@@ -245,8 +245,29 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         }
     }
 
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        val nextId = intent?.getStringExtra(EXTRA_SERVER_ID) ?: return
+        if (!::serverId.isInitialized || nextId == serverId) return
+        val nextCfg = app.repository.loadServer(nextId) ?: return
+        setIntent(intent)
+        serverId = nextId
+        config = nextCfg
+        currentSubPage = SubPage.NONE
+        currentTab = 0
+        renderHeaderAndBars(app.serverManager.getState(serverId))
+        renderContent(animate = false)
+    }
+
     override fun onResume() {
         super.onResume()
+        if (isFinishing || isDestroyed || !::serverId.isInitialized || !::config.isInitialized) return
+        val reloaded = app.repository.loadServer(serverId)
+        if (reloaded == null) {
+            finish()
+            return
+        }
+        config = reloaded
         app.serverManager.addListener(this)
         lastTelemetry = app.serverManager.readDeviceTelemetry()
         val st = app.serverManager.getState(serverId)
@@ -301,7 +322,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     }
 
     override fun onServerStateChanged(serverId: String, state: ServerRuntimeState) {
-        if (serverId != this.serverId) return
+        if (isFinishing || isDestroyed || !::serverId.isInitialized || serverId != this.serverId) return
         renderHeaderAndBars(state)
         maybeEngageKiosk(state)
 
@@ -334,6 +355,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     }
 
     override fun onTelemetryUpdated(telemetry: DeviceTelemetry) {
+        if (isFinishing || isDestroyed || !::serverId.isInitialized) return
         lastTelemetry = telemetry
         updateSaverTelemetry(app.serverManager.getState(serverId))
         if (currentSubPage == SubPage.PERFORMANCE || currentSubPage == SubPage.POWER_COST || (currentSubPage == SubPage.NONE && currentTab == 0 && !showLiveConsole)) {

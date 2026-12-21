@@ -107,11 +107,11 @@ class ServerManager(
     var screenSaverActive = false
     private val designCapacityMah: Int by lazy { readDesignCapacityMah() }
 
-    private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-    private val captchaRegex = Regex("""https://[^\s"']+captcha\?[^\s"']+""")
-    private val tunnelHostRegex = Regex("""([a-z0-9][a-z0-9-]*\.tunnel\.[a-z0-9.-]+)""")
-    private val joinedRegex = Regex("""(?:^([A-Za-z0-9_.]{1,32})\[[^\]]+\]\s+logged in|([A-Za-z0-9_.]{1,32})\s+joined the game)""")
-    private val leftRegex = Regex("""(?:^([A-Za-z0-9_.]{1,32})\s+lost connection:|([A-Za-z0-9_.]{1,32})\s+left the game)""")
+    private val timeFmt = ThreadLocal.withInitial { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    private val captchaRegex = Regex("""https://[a-z0-9.-]*soulshale\.org/[^\s"']*captcha\?[^\s"']+""", RegexOption.IGNORE_CASE)
+    private val tunnelHostRegex = Regex("""([a-z0-9][a-z0-9-]*\.tunnel\.soulshale\.org)""", RegexOption.IGNORE_CASE)
+    private val joinedRegex = Regex("""^(?:([A-Za-z0-9_.]{1,32})\[[^\]]+\]\s+logged in|([A-Za-z0-9_.]{1,32})\s+joined the game$)""")
+    private val leftRegex = Regex("""^(?:([A-Za-z0-9_.]{1,32})\s+lost connection:|([A-Za-z0-9_.]{1,32})\s+left the game$)""")
     private val listUuidPairRegex = Regex("""([A-Za-z0-9_.]{1,32})\s*\([0-9a-fA-F-]{32,36}\)""")
     private val relayMsRegex = Regex("""(\d+)\s*ms""")
     private val logPrefixRegex = Regex("""^\[\d{2}:\d{2}:\d{2}\]\s*\[[^\]]+\]:\s*""")
@@ -327,16 +327,17 @@ class ServerManager(
         val clean = raw.replace(logPrefixRegex, "").trim()
         if (clean.isEmpty()) return
         val t = nowTime()
+        val isChat = isPlayerChatLogLine(clean)
 
-        val captcha = captchaRegex.find(clean)?.value
-        val tunnelMatch = tunnelHostRegex.find(clean)?.groupValues?.getOrNull(1)
-        val joinedMatch = joinedRegex.find(clean)
+        val captcha = if (!isChat) captchaRegex.find(clean)?.value else null
+        val tunnelMatch = if (!isChat) tunnelHostRegex.find(clean)?.groupValues?.getOrNull(1) else null
+        val joinedMatch = if (!isChat) joinedRegex.find(clean) else null
         val joined = joinedMatch?.groupValues?.getOrNull(1)?.ifEmpty { null }
             ?: joinedMatch?.groupValues?.getOrNull(2)?.ifEmpty { null }
-        val leftMatch = leftRegex.find(clean)
+        val leftMatch = if (!isChat) leftRegex.find(clean) else null
         val left = leftMatch?.groupValues?.getOrNull(1)?.ifEmpty { null }
             ?: leftMatch?.groupValues?.getOrNull(2)?.ifEmpty { null }
-        val relayMs = if (clean.contains("relay", true) || clean.contains("tunnel", true)) {
+        val relayMs = if (!isChat && (clean.contains("relay", true) || clean.contains("tunnel", true))) {
             relayMsRegex.find(clean)?.groupValues?.getOrNull(1)?.toIntOrNull()
         } else null
 
@@ -397,7 +398,7 @@ class ServerManager(
                 val srvName = running[serverId]?.config?.name ?: serverId
                 adminAlerts.notifyPlayerEvent(serverId, srvName, left, joined = false, players.size, next.maxPlayers)
             }
-            val wlBlocked = AdminAlertNotifier.extractWhitelistBlockedName(clean)
+            val wlBlocked = if (!isChat) AdminAlertNotifier.extractWhitelistBlockedName(clean) else null
             if (wlBlocked != null) {
                 val srvName = running[serverId]?.config?.name ?: serverId
                 adminAlerts.notifyWhitelistBlocked(serverId, srvName, wlBlocked)
@@ -407,7 +408,7 @@ class ServerManager(
                     ) + next.activityEvents).take(60)
                 )
             }
-            if (clean.contains("Done (", ignoreCase = true) || clean.contains("For help, type")) {
+            if (!isChat && (clean.contains("Done (", ignoreCase = true) || clean.contains("For help, type"))) {
                 next = next.copy(
                     status = ServerStatus.ONLINE,
                     startPercent = 100,
@@ -445,14 +446,14 @@ class ServerManager(
                 }
                 next = next.copy(startPercent = pct, startStep = step)
             }
-            if (clean.contains("Saved the game", true)) {
+            if (!isChat && clean.contains("Saved the game", true)) {
                 next = next.copy(
                     activityEvents = (listOf(
                         ActivityEvent(t, "Mundo guardado", kind = "save")
                     ) + next.activityEvents).take(60)
                 )
             }
-            if (clean.contains("Backup", true) && (clean.contains("complete", true) || clean.contains("saved", true))) {
+            if (!isChat && clean.contains("Backup", true) && (clean.contains("complete", true) || clean.contains("saved", true))) {
                 next = next.copy(
                     activityEvents = (listOf(
                         ActivityEvent(t, "Copia completada", clean.take(48), "backup")
@@ -735,15 +736,16 @@ class ServerManager(
     }
 
     private fun sendWelcomeGreetingInternal(inst: RunningInstance, target: String, rawMessage: String) {
-        val msg = rawMessage.trim().ifEmpty { ServerConfig.DEFAULT_WELCOME_GREETING }
+        val safeTarget = if (target == "@a" || isValidCommandTarget(target)) target else "@a"
+        val msg = ServerRepository.sanitizeSingleLine(rawMessage).ifEmpty { ServerConfig.DEFAULT_WELCOME_GREETING }.take(160)
         val titleJson = JSONObject().put("text", "JS-Servers").put("color", "light_purple").put("bold", true).toString()
         val subJson = JSONObject().put("text", msg).put("color", "gold").toString()
         val chatJson = JSONObject().put("text", "[JS-Servers] $msg").put("color", "gold").put("bold", true).toString()
-        inst.controlClient?.request("run", mapOf("line" to "title $target times 10 85 20", "source" to "admin"), timeoutMs = 3000)
-        inst.controlClient?.request("run", mapOf("line" to "title $target subtitle $subJson", "source" to "admin"), timeoutMs = 3000)
-        inst.controlClient?.request("run", mapOf("line" to "title $target title $titleJson", "source" to "admin"), timeoutMs = 3000)
-        inst.controlClient?.request("run", mapOf("line" to "tellraw $target $chatJson", "source" to "admin"), timeoutMs = 3000)
-        inst.controlClient?.request("run", mapOf("line" to "playsound minecraft:entity.player.levelup master $target ~ ~ ~ 0.8 1.0", "source" to "admin"), timeoutMs = 3000)
+        inst.controlClient?.request("run", mapOf("line" to "title $safeTarget times 10 85 20", "source" to "admin"), timeoutMs = 3000)
+        inst.controlClient?.request("run", mapOf("line" to "title $safeTarget subtitle $subJson", "source" to "admin"), timeoutMs = 3000)
+        inst.controlClient?.request("run", mapOf("line" to "title $safeTarget title $titleJson", "source" to "admin"), timeoutMs = 3000)
+        inst.controlClient?.request("run", mapOf("line" to "tellraw $safeTarget $chatJson", "source" to "admin"), timeoutMs = 3000)
+        inst.controlClient?.request("run", mapOf("line" to "playsound minecraft:entity.player.levelup master $safeTarget ~ ~ ~ 0.8 1.0", "source" to "admin"), timeoutMs = 3000)
     }
 
     // -------------------------------------------------------------------------
@@ -900,11 +902,12 @@ class ServerManager(
 
     fun banIp(serverId: String, targetIpOrPlayer: String, reason: String, callback: (Boolean, String) -> Unit) {
         val cleanTarget = targetIpOrPlayer.trim()
-        if (cleanTarget.isEmpty()) {
-            mainHandler.post { callback(false, "Introduce una IP o jugador conectado") }
+        if (cleanTarget.isEmpty() || !isValidCommandTarget(cleanTarget)) {
+            mainHandler.post { callback(false, "IP o jugador inválido (sin espacios ni saltos de línea)") }
             return
         }
-        val cmd = if (reason.isBlank()) "ban-ip $cleanTarget" else "ban-ip $cleanTarget ${reason.trim()}"
+        val cleanReason = ServerRepository.sanitizeSingleLine(reason).take(160)
+        val cmd = if (cleanReason.isEmpty()) "ban-ip $cleanTarget" else "ban-ip $cleanTarget $cleanReason"
         runCommand(serverId, cmd) { fb ->
             val (ok, msg) = translateCommandFeedback(cmd, fb)
             callback(ok, msg)
@@ -913,7 +916,10 @@ class ServerManager(
 
     fun pardonIp(serverId: String, ip: String, callback: (Boolean, String) -> Unit) {
         val cleanIp = ip.trim()
-        if (cleanIp.isEmpty()) return
+        if (cleanIp.isEmpty() || !isValidCommandTarget(cleanIp)) {
+            mainHandler.post { callback(false, "IP inválida") }
+            return
+        }
         val cmd = "pardon-ip $cleanIp"
         runCommand(serverId, cmd) { fb ->
             val (ok, msg) = translateCommandFeedback(cmd, fb)
@@ -937,7 +943,7 @@ class ServerManager(
             mainHandler.post { callback(false, "Inicia el servidor primero") }
             return
         }
-        val cleanTitle = title.trim()
+        val cleanTitle = ServerRepository.sanitizeSingleLine(title).take(160)
         if (cleanTitle.isEmpty()) {
             mainHandler.post { callback(false, "Escribe un texto para la barra") }
             return
@@ -1052,12 +1058,16 @@ class ServerManager(
             mainHandler.post { callback(false, "Inicia el servidor primero") }
             return
         }
+        val safeTarget = target.trim().takeIf { it in setOf("@a", "@p", "@r", "@s") || isValidCommandTarget(it) } ?: run {
+            mainHandler.post { callback(false, "Objetivo de teletransporte inválido") }
+            return
+        }
         val dimId = when (normalizeDimension(wp.dimension)) {
             "the_nether" -> "minecraft:the_nether"
             "the_end" -> "minecraft:the_end"
             else -> "minecraft:overworld"
         }
-        val cmd = "execute in $dimId run tp $target ${wp.x} ${wp.y} ${wp.z}"
+        val cmd = "execute in $dimId run tp $safeTarget ${wp.x} ${wp.y} ${wp.z}"
         runCommand(serverId, cmd) { fb ->
             val (ok, msg) = translateCommandFeedback(cmd, fb)
             callback(ok, if (ok) "Teletransportado a «${wp.name}» (${wp.x}, ${wp.y}, ${wp.z})" else msg)
@@ -1591,7 +1601,7 @@ class ServerManager(
     }
 
     fun runCommand(serverId: String, line: String, callback: (List<String>) -> Unit) {
-        val clean = line.trim().removePrefix("/")
+        val clean = line.replace("\r", "\n").substringBefore("\n").trim().removePrefix("/")
         if (clean.isEmpty()) {
             mainHandler.post { callback(emptyList()) }
             return
@@ -2192,7 +2202,7 @@ class ServerManager(
         }
     }
 
-    private fun nowTime(): String = timeFmt.format(Date())
+    private fun nowTime(): String = timeFmt.get()?.format(Date()) ?: "--:--"
 
     companion object {
         const val LOW_BATTERY_THRESHOLD_PCT = 10
@@ -2200,6 +2210,12 @@ class ServerManager(
         const val SOULSHALE_RESTART_EXIT_CODE = 75
         const val WATCHDOG_MAX_RESTARTS = 3
         const val WATCHDOG_WINDOW_MS = 10 * 60 * 1000L
+        private val validTargetRegex = Regex("^[A-Za-z0-9_.:-]{1,45}$")
+        private val chatLogRegex = Regex("""^(?:<[^>]+>\s|\[[^\]]+\]\s+<[^>]+>\s)""")
+
+        fun isValidCommandTarget(target: String): Boolean = validTargetRegex.matches(target)
+
+        fun isPlayerChatLogLine(cleanLine: String): Boolean = chatLogRegex.containsMatchIn(cleanLine.trim())
 
         fun shouldTriggerCriticalShutdown(
             criticalThresholdPct: Int,
@@ -2217,6 +2233,7 @@ class ServerManager(
             tempC: Float,
             thresholdC: Float
         ): String {
+            if (!tempC.isFinite() || !thresholdC.isFinite()) return "NONE"
             if (!enabled) return if (currentlyThrottled) "RESTORE" else "NONE"
             return when {
                 !currentlyThrottled && tempC >= thresholdC -> "THROTTLE"
@@ -2408,7 +2425,7 @@ class ServerManager(
         ): PowerCostEstimate {
             val safeMa = drawMa.coerceIn(50, 5000)
             val safeHours = hoursPerDay.coerceIn(1, 24)
-            val safePrice = priceEurKwh.coerceIn(0.0, 5.0)
+            val safePrice = if (priceEurKwh.isFinite()) priceEurKwh.coerceIn(0.0, 5.0) else 0.0
             // Nominal Li-Po operating voltage (~4.0 V) and realistic light-load charger efficiency
             // (~80 % at 1.5–3 W on a 67 W GaN/SMPS adapter + ~0.20 W quiescent overhead).
             val phoneWatts = (safeMa / 1000.0) * 4.0

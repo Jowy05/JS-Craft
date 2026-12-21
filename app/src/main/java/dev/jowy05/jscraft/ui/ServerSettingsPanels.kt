@@ -1293,6 +1293,7 @@ class ServerSettingsPanels(
                 Thread {
                     val (ok, msg) = app.repository.exportFullServerBundle(cfg.id, dest)
                     activity.runOnUiThread {
+                        if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                         if (ok) {
                             AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
                                 .setTitle("Paquete de migración listo")
@@ -1612,6 +1613,7 @@ class ServerSettingsPanels(
                             Thread {
                                 val (ok, res) = app.repository.computeSha1FromRemoteUrl(draft.resourcePackUrl)
                                 activity.runOnUiThread {
+                                    if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                                     if (ok) {
                                         draft = draft.copy(resourcePackSha1 = res)
                                         Toast.makeText(activity, "SHA-1 calculado correctamente", Toast.LENGTH_SHORT).show()

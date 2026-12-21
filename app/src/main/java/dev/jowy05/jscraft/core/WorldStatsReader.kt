@@ -46,6 +46,7 @@ object WorldStatsReader {
             if (!dir.exists() || !dir.isDirectory) continue
             val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".json", true) } ?: continue
             for (f in files) {
+                if (f.length() > 4L * 1024L * 1024L) continue
                 val uuid = f.nameWithoutExtension.lowercase(Locale.ROOT)
                 if (byUuid.containsKey(uuid)) continue
                 val displayName = uuidToName[uuid] ?: "Jugador-${uuid.take(6)}"
@@ -73,23 +74,23 @@ object WorldStatsReader {
             if (!jsonText.contains("{")) return null
         }
 
-        val playTicks = custom["minecraft:play_time"]
+        val playTicks = (custom["minecraft:play_time"]
             ?: custom["minecraft:play_one_minute"]
-            ?: 0L
-        val playMinutes = (playTicks / 1200L).toInt().coerceAtLeast(0)
+            ?: 0L).coerceAtLeast(0L)
+        val playMinutes = (playTicks / 1200L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 
         var blocksMined = 0L
         var diamonds = 0L
         for ((k, v) in mined) {
             val safeV = v.coerceAtLeast(0L)
-            blocksMined += safeV
+            blocksMined = safeAddLong(blocksMined, safeV)
             if (k == "minecraft:diamond_ore" || k == "minecraft:deepslate_diamond_ore") {
-                diamonds += safeV
+                diamonds = safeAddLong(diamonds, safeV)
             }
         }
 
         val mobKills = custom["minecraft:mob_kills"]?.coerceAtLeast(0L)
-            ?: killed.values.sumOf { it.coerceAtLeast(0L) }
+            ?: killed.values.fold(0L) { acc, v -> safeAddLong(acc, v.coerceAtLeast(0L)) }
 
         val deaths = (custom["minecraft:deaths"] ?: 0L).coerceAtLeast(0L)
 
@@ -107,7 +108,7 @@ object WorldStatsReader {
         )
         var distCm = 0L
         for (mk in moveKeys) {
-            distCm += (custom[mk] ?: 0L).coerceAtLeast(0L)
+            distCm = safeAddLong(distCm, (custom[mk] ?: 0L).coerceAtLeast(0L))
         }
 
         return PlayerStatsEntry(
@@ -124,6 +125,11 @@ object WorldStatsReader {
 
     private val sectionPairRegex = Regex(""""([^"]+)"\s*:\s*(-?\d+)""")
 
+    private fun safeAddLong(a: Long, b: Long): Long {
+        if (b <= 0L) return a
+        return if (Long.MAX_VALUE - a < b) Long.MAX_VALUE else a + b
+    }
+
     private fun extractSectionNumbers(jsonText: String, sectionKey: String): Map<String, Long> {
         val marker = "\"$sectionKey\""
         val keyIdx = jsonText.indexOf(marker)
@@ -131,9 +137,23 @@ object WorldStatsReader {
         val openBrace = jsonText.indexOf('{', keyIdx + marker.length)
         if (openBrace < 0) return emptyMap()
         var depth = 0
+        var inString = false
+        var escaped = false
         var closeBrace = -1
         for (i in openBrace until jsonText.length) {
-            when (jsonText[i]) {
+            val ch = jsonText[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+                continue
+            }
+            when (ch) {
+                '"' -> inString = true
                 '{' -> depth++
                 '}' -> {
                     depth--

@@ -63,6 +63,9 @@ class AdminAlertNotifier(
         if (!prefs.alertOnWhitelistBlocked) return
         val key = "$serverId:${who.lowercase(Locale.ROOT)}"
         val now = System.currentTimeMillis()
+        if (lastWhitelistAlertMs.size > 128) {
+            lastWhitelistAlertMs.entries.removeIf { now - it.value > 5 * 60_000L }
+        }
         val prev = lastWhitelistAlertMs[key] ?: 0L
         if (now - prev < WHITELIST_COOLDOWN_MS) return
         lastWhitelistAlertMs[key] = now
@@ -179,7 +182,7 @@ class AdminAlertNotifier(
         private const val NOTIF_TEST = 3999
 
         private val wlDisconnectRegex = Regex(
-            """(?:Disconnecting\s+)?([A-Za-z0-9_.]{1,32})(?:\s*\([^)]+\))?\s*(?:\[[^\]]+\])?\s*:.*(?:not\s+white-?listed|whitelist)""",
+            """^(?:Disconnecting\s+)?([A-Za-z0-9_.]{1,32})(?:\s*\([^)]+\))?\s*(?:\[[^\]]+\])?\s*:.*(?:not\s+white-?listed|whitelist)""",
             RegexOption.IGNORE_CASE
         )
 
@@ -191,7 +194,7 @@ class AdminAlertNotifier(
             lastAlertMs: Long
         ): Boolean {
             if (!enabled || uptimeMs < STARTUP_GRACE_MS) return false
-            if (tps <= 0.1 || tps >= LOW_TPS_THRESHOLD) return false
+            if (!tps.isFinite() || tps <= 0.1 || tps >= LOW_TPS_THRESHOLD) return false
             return lastAlertMs == 0L || (nowMs - lastAlertMs) >= LOW_TPS_COOLDOWN_MS
         }
 
@@ -201,15 +204,17 @@ class AdminAlertNotifier(
             nowMs: Long,
             lastAlertMs: Long
         ): Boolean {
-            if (!enabled || tempC < HIGH_TEMP_THRESHOLD_C) return false
+            if (!enabled || !tempC.isFinite() || tempC < HIGH_TEMP_THRESHOLD_C) return false
             return lastAlertMs == 0L || (nowMs - lastAlertMs) >= HIGH_TEMP_COOLDOWN_MS
         }
 
         fun extractWhitelistBlockedName(logLine: String): String? {
-            if (!logLine.contains("whitelist", ignoreCase = true) && !logLine.contains("white-listed", ignoreCase = true)) {
+            val trimmed = logLine.trim()
+            if (trimmed.startsWith("<") || trimmed.contains("> ") && trimmed.startsWith("[")) return null
+            if (!trimmed.contains("whitelist", ignoreCase = true) && !trimmed.contains("white-listed", ignoreCase = true)) {
                 return null
             }
-            val m = wlDisconnectRegex.find(logLine) ?: return null
+            val m = wlDisconnectRegex.find(trimmed) ?: return null
             return m.groupValues[1].takeIf { it.isNotBlank() && !it.equals("Disconnecting", true) }
         }
     }
