@@ -6,6 +6,8 @@ import android.os.Bundle
 import android.util.Log
 import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.core.DeviceTuning
+import dev.jowy05.jscraft.core.ExternalBackups
+import dev.jowy05.jscraft.core.ModrinthCatalog
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.model.ServerConfig
 import dev.jowy05.jscraft.model.ServerStatus
@@ -140,6 +142,8 @@ class EngineLiveRunner : Instrumentation() {
                 "night" -> night()
                 "medir" -> medir()
                 "hung" -> hung()
+                "modrinth" -> modrinth()
+                "external" -> external()
                 "tuning" -> tuning()
                 else -> check("escenario desconocido", false, sc)
             }
@@ -563,6 +567,74 @@ class EngineLiveRunner : Instrumentation() {
     }
 
     private fun enginePid(): Int = File("/proc").listFiles()!!.firstOrNull { f -> try { File(f, "cmdline").readText().contains("libsoulshale") } catch (_: Exception) { false } }?.name?.toInt() ?: -1
+
+    // --- Descarga real de Modrinth con su SHA-512, y arranque con el pack puesto
+    private fun modrinth() {
+        val id = "mod"; mk(id)
+        val dp = File(repo.serverDir(id), "world/datapacks").apply { mkdirs() }
+        val pack = ModrinthCatalog.TOP_10_PACKS.first { it.slug == "structory" }
+        val r = ModrinthCatalog.downloadPack(pack, dp)
+        check("se descarga y supera el SHA-512", r.first, r.second)
+        val before = dp.listFiles()!!.associate { it.name to it.length() }
+        val bad = ModrinthCatalog.PackSource(pack.fallbackUrl, "0".repeat(128))
+        val r2 = ModrinthCatalog.installFirstValid(pack, dp, listOf(bad)) { _, f -> f.writeBytes(ByteArray(2000)) }
+        check("uno alterado se rechaza sin tocar el instalado", !r2.first && dp.listFiles()!!.associate { it.name to it.length() } == before, r2.second)
+        check("arranca con el pack", startAndWait(id))
+        val list = cmd(id, "datapack list enabled").joinToString(" ")
+        check("el motor lo carga", before.keys.any { list.contains(it) }, list)
+    }
+
+    /** Copia externa con el selector de Android de verdad. El guion del PC crea antes Documents/JSCraft-prueba. */
+    private fun external() {
+        val id = "ext"; mk(id)
+        app.getSharedPreferences("jscraft_external_backups", 0).edit().clear().commit()
+        check("arranca y crea mundo", startAndWait(id)); stopAndWait(id); waitFor(3000) { !repo.isServerActive(id) }
+        val act = startActivitySync(android.content.Intent(app, dev.jowy05.jscraft.ui.ServerDetailActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(dev.jowy05.jscraft.ui.ServerDetailActivity.EXTRA_SERVER_ID, id)) as dev.jowy05.jscraft.ui.ServerDetailActivity
+        val ext = ExternalBackups(app, repo)
+        fun row(text: String): Boolean {
+            var ok = false
+            runOnMainSync {
+                val out = ArrayList<android.view.View>()
+                act.window.decorView.findViewsWithText(out, text, android.view.View.FIND_VIEWS_WITH_TEXT)
+                var v: android.view.View? = out.firstOrNull()
+                while (v != null && !v.hasOnClickListeners()) v = v.parent as? android.view.View
+                ok = v?.performClick() == true
+            }
+            return ok
+        }
+        fun tapSystem(vararg texts: String): Boolean = waitFor(8000, 300) {
+            val root = uiAutomation.rootInActiveWindow ?: return@waitFor false
+            if (root.packageName == app.packageName) return@waitFor false
+            var n = texts.asSequence().flatMap { t -> root.findAccessibilityNodeInfosByText(t).filter { it.text?.toString().equals(t, true) } }.firstOrNull()
+            while (n != null && !n.isClickable) n = n.parent
+            n?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
+        }
+        runOnMainSync { act.openSubPage(dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage.BACKUPS) }
+        waitForIdleSync()
+        // El selector se abre ya en la carpeta de prueba: no se recorre nada del dueño del móvil.
+        val start = android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents/JSCraft-prueba")
+        check("se ve el botón", row("Guardar copia fuera de la app").let { waitFor(5000) { uiAutomation.rootInActiveWindow?.packageName?.let { p -> p != app.packageName } == true } })
+        uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK); Thread.sleep(1500)
+        runOnMainSync { act.startActivityForResult(ext.pickFolderIntent().putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, start), 405) }
+        check("selector: usar esta carpeta", tapSystem("Usar esta carpeta", "Use this folder"))
+        check("selector: permitir", tapSystem("Permitir", "Allow"))
+        check("la app se queda con el permiso", waitFor(8000) { ext.hasFolderAccess() }, ext.folderUri?.lastPathSegment ?: "sin carpeta")
+        if (!ext.hasFolderAccess()) { act.finish(); return }
+        waitForIdleSync(); Thread.sleep(1000)
+        check("botón: guarda la copia", row("Guardar copia fuera de la app") && waitFor(60_000, 300) { ext.listBackups(id)?.size == 1 }, "${ext.listBackups(id)?.map { it.file.name }}")
+        ext.keep = 2
+        repeat(2) { Thread.sleep(1100); val r = ext.backupNow(id); check("copia ${it + 2}", r.ok, r.message) }
+        check("conserva solo 2", ext.listBackups(id)?.size == 2)
+        val newest = ext.listBackups(id)!!.first()
+        val (cfg, msg) = repo.importFullServerBundle(android.net.Uri.parse(newest.file.ref))
+        check("la copia se importa", cfg != null, msg)
+        if (cfg != null) { check("y el servidor recuperado arranca", startAndWait(cfg.id)); stopAndWait(cfg.id); waitFor(3000) { !repo.isServerActive(cfg.id) }; if (cfg.id != id) repo.deleteServer(cfg.id) }
+        check("con el servidor en marcha se niega", startAndWait(id) && !ext.backupNow(id).ok)
+        ext.clearFolder(); ext.keep = ExternalBackups.DEFAULT_KEEP
+        act.finish()
+    }
 
     // --- Ajustes → Recursos → «Ajustar a este móvil»
     private fun tuning() {
