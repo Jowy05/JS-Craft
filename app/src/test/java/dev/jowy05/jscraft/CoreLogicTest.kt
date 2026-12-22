@@ -1,6 +1,7 @@
 package dev.jowy05.jscraft
 
 import dev.jowy05.jscraft.core.AdminAlertNotifier
+import dev.jowy05.jscraft.core.DeviceTuning
 import dev.jowy05.jscraft.core.ModrinthCatalog
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.core.ServerRepository
@@ -204,6 +205,54 @@ class CoreLogicTest {
         assertEquals(0.015, sci!!.first, 0.0001)
 
         assertNull(ServerManager.parseEntityPosOutput(listOf("No entity was found")))
+    }
+
+    @Test
+    fun tuningRaisesDistancesOnlyOnHighEndPhonesAndNeverThreads() {
+        val s25 = DeviceTuning.recommend(cores = 8, maxFreqKhz = 4_473_600, totalRamMb = 11_113)
+        assertEquals(DeviceTuning(12, 8, 3), s25)
+        // Redmi Note 8T: 8 núcleos, pero lentos y con 4 GB
+        assertEquals(DeviceTuning.DEFAULT, DeviceTuning.recommend(8, 2_016_000, 3_700))
+        // Sin permiso para leer la frecuencia: lo prudente
+        assertEquals(DeviceTuning.DEFAULT, DeviceTuning.recommend(8, 0, 11_113))
+    }
+
+    @Test
+    fun chipThrottlingReducesDistancesBeforeTheBatteryGetsHot() {
+        assertEquals("NONE", ServerManager.evaluateThermalAction(true, false, 37f, 44f, 2))
+        assertEquals("THROTTLE", ServerManager.evaluateThermalAction(true, false, 37f, 44f, 3))
+        assertEquals("NONE", ServerManager.evaluateThermalAction(true, true, 37f, 44f, 2))
+        assertEquals("RESTORE", ServerManager.evaluateThermalAction(true, true, 37f, 44f, 1))
+        assertEquals("NONE", ServerManager.evaluateThermalAction(false, false, 37f, 44f, 4))
+    }
+
+    @Test
+    fun weakChargerCountsAsBatteryOnlyWhenPercentageReallyDrops() {
+        assertFalse(ServerManager.isDrainingWhilePlugged(true, 5, 5))
+        assertFalse(ServerManager.isDrainingWhilePlugged(true, 5, 4))
+        assertTrue(ServerManager.isDrainingWhilePlugged(true, 6, 4))
+        assertFalse(ServerManager.isDrainingWhilePlugged(false, 6, 4))
+    }
+
+    @Test
+    fun resumeNeedsChargerOrEnoughBattery() {
+        assertFalse(ServerManager.hasBatteryToResume(false, 4, 4))
+        assertFalse(ServerManager.hasBatteryToResume(false, 14, 4))
+        assertTrue(ServerManager.hasBatteryToResume(false, 15, 4))
+        assertFalse(ServerManager.hasBatteryToResume(false, 20, 20))
+        assertTrue(ServerManager.hasBatteryToResume(true, 3, 4))
+    }
+
+    @Test
+    fun hungEngineIsKilledOnlyAfterLongSilenceOnceOnline() {
+        val n = ServerManager.HUNG_ENGINE_POLLS
+        assertFalse(ServerManager.shouldKillHungEngine(n - 1, true, false, true))
+        assertTrue(ServerManager.shouldKillHungEngine(n, true, false, true))
+        assertFalse(ServerManager.shouldKillHungEngine(n, false, false, true))
+        assertFalse(ServerManager.shouldKillHungEngine(n, true, true, true))
+        assertFalse(ServerManager.shouldKillHungEngine(n, true, false, false))
+        assertTrue(ServerManager.exitReason(137, true).contains("dejó de responder"))
+        assertTrue(ServerManager.exitReason(137, false).contains("Android"))
     }
 
     @Test

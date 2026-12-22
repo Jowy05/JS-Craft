@@ -21,6 +21,7 @@ import android.widget.TextView
 import android.widget.Toast
 import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
+import dev.jowy05.jscraft.core.DeviceTuning
 import dev.jowy05.jscraft.core.SafeFiles
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.core.ServerRepository
@@ -823,6 +824,21 @@ class ServerSettingsPanels(
             list.addView(Ui.divider(activity))
             list.addView(sliderRow(R.drawable.ic_cpu, "Hilos de cálculo", 1, 6, draft.computeThreads, "") {
                 draft = draft.copy(computeThreads = it)
+            })
+            list.addView(Ui.divider(activity))
+            val tuning = DeviceTuning.forThisDevice(app.serverManager.readDeviceTelemetry().totalRamMb)
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_cpu,
+                "Ajustar a este móvil",
+                "Visión ${tuning.viewDistance} · simulación ${tuning.simulationDistance} · ${tuning.computeThreads} hilos. Más hilos no va más rápido y calienta más."
+            ) {
+                draft = draft.copy(
+                    viewDistance = tuning.viewDistance,
+                    simulationDistance = tuning.simulationDistance,
+                    computeThreads = tuning.computeThreads
+                )
+                rebuild()
             })
             list.addView(Ui.divider(activity))
             list.addView(Ui.navRow(activity, R.drawable.ic_database, "Memoria y reposo") {

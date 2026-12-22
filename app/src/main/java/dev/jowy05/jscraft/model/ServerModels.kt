@@ -117,7 +117,11 @@ data class DeviceTelemetry(
     val batteryRemainingMin: Int = -1,
     val batteryMeasuredLive: Boolean = false,
     val batteryMethod: String = "",
-    val localIp: String = "127.0.0.1"
+    val localIp: String = "127.0.0.1",
+    /** Estado térmico de Android (0 normal … 3 grave … 6 apagado); mide el chip, no solo la batería. */
+    val thermalStatus: Int = 0,
+    /** Enchufado, pero el cargador no da abasto y el porcentaje sigue bajando. */
+    val batteryDraining: Boolean = false
 ) {
     fun formatRemainingTime(includeTag: Boolean = false): String {
         if (batteryRemainingMin <= 0) return "Calculando…"
