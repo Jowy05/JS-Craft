@@ -56,6 +56,12 @@
             android:exported="false"
             android:screenOrientation="portrait" />
 
+        <activity
+            android:name=".ui.WebhookAlertsActivity"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|fontScale|locale|layoutDirection"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
         <service
             android:name=".core.ServerService"
             android:exported="false"
@@ -64,6 +70,11 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Dedicated local Minecraft server hosting (Soulshale) controlled directly by the device owner" />
         </service>
+
+        <service
+            android:name=".core.AutoBackupJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <receiver
             android:name=".kiosk.JsCraftDeviceAdminReceiver"

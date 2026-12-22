@@ -29,6 +29,9 @@ class AdminAlertNotifier(
     @Volatile
     private var cachedLogo: Bitmap? = null
 
+    /** Los mismos avisos fuera del móvil, si el usuario ha puesto un webhook. */
+    val webhook = WebhookAlerts(context)
+
     init {
         ensureChannel()
     }
@@ -52,6 +55,7 @@ class AdminAlertNotifier(
     }
 
     fun notifyPlayerEvent(serverId: String, serverName: String, playerName: String, joined: Boolean, onlineCount: Int, maxPlayers: Int) {
+        webhook.playerEvent(serverName, playerName, joined, onlineCount, maxPlayers)
         if (!prefs.alertOnPlayerJoinLeave) return
         val title = if (joined) "$playerName entró en $serverName" else "$playerName salió de $serverName"
         val body = "Jugadores en línea: $onlineCount/$maxPlayers"
@@ -70,6 +74,17 @@ class AdminAlertNotifier(
             serverId = serverId,
             title = "«$serverName» no se ha podido reanudar",
             body = "Android no deja iniciar servidores en segundo plano. Toca para abrirlo, o quita el ahorro de batería a JS-Craft."
+        )
+    }
+
+    /** Una copia automática que no se ha podido hacer: nadie está mirando la pantalla para enterarse. */
+    fun notifyBackupFailed(serverId: String, serverName: String, reason: String) {
+        webhook.backupFailed(serverName, reason)
+        post(
+            notifId = NOTIF_BASE_BACKUP + (serverId.hashCode() and 0xFF),
+            serverId = serverId,
+            title = "Copia automática fallida en $serverName",
+            body = "$reason. Las copias anteriores siguen en su sitio."
         )
     }
 
@@ -188,6 +203,7 @@ class AdminAlertNotifier(
         private const val NOTIF_BASE_TPS = 2400
         private const val NOTIF_BASE_TEMP = 2700
         private const val NOTIF_BASE_START = 3000
+        private const val NOTIF_BASE_BACKUP = 3300
         private const val NOTIF_TEST = 3999
 
         fun shouldTriggerLowTpsAlert(
