@@ -83,6 +83,9 @@ class ServerManager(
         var lastLowBatteryAlertMs: Long = 0L,
         @Volatile var manualStop: Boolean = false,
         @Volatile var emergencyStopping: Boolean = false,
+        /** Sondeos seguidos sin respuesta; con el proceso vivo significa que el motor se ha colgado. */
+        var silentPolls: Int = 0,
+        @Volatile var killedAsHung: Boolean = false,
         @Volatile var thermalThrottled: Boolean = false,
         @Volatile var nightModeActive: Boolean = false,
         @Volatile var shutdownAtMs: Long = 0L,
@@ -120,6 +123,7 @@ class ServerManager(
     private var lastChargeCounterMah = 0
     private var lastChargeCounterPct = -1
     private var wasPlugged = false
+    private var pluggedPeakPct = -1
     private var unpluggedAtMs = 0L
     @Volatile
     private var lastAutoResumeAttemptMs = 0L
@@ -381,8 +385,8 @@ class ServerManager(
                     inst.emergencyStopping -> "Apagado de emergencia por batería crítica"
                     wasStopping || code == 0 -> "Servidor detenido"
                     failedStart -> "El motor no pudo arrancar: ${startFailureReason(st.consoleLines, code)}"
-                    willWatchdogRestart -> "Cierre inesperado (código $code) · reiniciando en 5 s ($recentCrashes/$WATCHDOG_MAX_RESTARTS)"
-                    else -> "Proceso cerrado (código $code)"
+                    willWatchdogRestart -> "${exitReason(code, inst.killedAsHung)} · reiniciando en 5 s ($recentCrashes/$WATCHDOG_MAX_RESTARTS)"
+                    else -> exitReason(code, inst.killedAsHung)
                 }
                 val newStatus = when {
                     isScheduledRestart || willWatchdogRestart -> ServerStatus.STARTING
@@ -616,6 +620,7 @@ class ServerManager(
         val uptimeMin = ((System.currentTimeMillis() - inst.startedAtMs) / 60_000L).toInt()
         val resp = inst.controlClient?.request("state", timeoutMs = 2000)
 
+        if (resp != null) inst.silentPolls = 0
         if (resp != null && resp.optBoolean("ok", false)) {
             val stateStr = resp.optString("state", "awake")
             val status = if (inst.manualStop) ServerStatus.STOPPING else when (stateStr) {
@@ -681,11 +686,42 @@ class ServerManager(
             updateState(serverId) { st ->
                 st.copy(serverRamMb = rssMb, uptimeMinutes = uptimeMin)
             }
+            if (resp == null) handleSilentEngine(serverId, inst)
         }
 
         mainHandler.post {
             for (l in listeners) l.onTelemetryUpdated(tel)
         }
+    }
+
+    /**
+     * En Android `destroyForcibly()` manda SIGTERM, igual que `destroy()`: un motor congelado no llega a
+     * atenderlo y no muere nunca. SIGKILL no se puede ignorar.
+     */
+    private fun killEngine(inst: RunningInstance) {
+        if (inst.pid > 0 && inst.process.isAlive) {
+            android.os.Process.sendSignal(inst.pid, android.os.Process.SIGNAL_KILL)
+        } else {
+            inst.process.destroyForcibly()
+        }
+    }
+
+    /** El proceso sigue vivo pero no contesta: sin esto el servidor se quedaba «en línea» y congelado. */
+    private fun handleSilentEngine(serverId: String, inst: RunningInstance) {
+        inst.silentPolls++
+        if (!shouldKillHungEngine(
+                silentPolls = inst.silentPolls,
+                reachedOnline = inst.reachedOnline,
+                stopping = inst.manualStop || inst.emergencyStopping,
+                watchdogEnabled = prefs.watchdogAutoRestart
+            )
+        ) {
+            return
+        }
+        inst.silentPolls = 0
+        inst.killedAsHung = true
+        // El cierre lo recoge readProcessOutput, que ya sabe reiniciarlo con su límite de intentos.
+        killEngine(inst)
     }
 
     private fun maybeHandleLowBattery(
@@ -695,7 +731,8 @@ class ServerManager(
         onlinePlayersCount: Int,
         tel: DeviceTelemetry
     ) {
-        if (tel.batteryPlugged || tel.batteryPct <= 0) {
+        val powered = tel.batteryPlugged && !tel.batteryDraining
+        if (powered || tel.batteryPct <= 0) {
             inst.lastLowBatteryAlertMs = 0L
             return
         }
@@ -703,7 +740,7 @@ class ServerManager(
         if (!inst.emergencyStopping && shouldTriggerCriticalShutdown(
                 criticalThresholdPct = critPct,
                 isOnline = status == ServerStatus.ONLINE,
-                plugged = tel.batteryPlugged,
+                plugged = powered,
                 pct = tel.batteryPct
             )
         ) {
@@ -737,7 +774,7 @@ class ServerManager(
         if (!shouldTriggerLowBatteryGuard(
                 enabled = prefs.lowBatteryAutoSaveAlert,
                 isOnline = status == ServerStatus.ONLINE,
-                plugged = tel.batteryPlugged,
+                plugged = powered,
                 pct = tel.batteryPct,
                 nowMs = nowMs,
                 lastAlertMs = inst.lastLowBatteryAlertMs
@@ -783,7 +820,8 @@ class ServerManager(
             enabled = prefs.thermalProtectionEnabled,
             currentlyThrottled = inst.thermalThrottled,
             tempC = tel.batteryTempC,
-            thresholdC = prefs.thermalThresholdC
+            thresholdC = prefs.thermalThresholdC,
+            thermalStatus = tel.thermalStatus
         )
         if (action == "NONE") return
         val t = nowTime()
@@ -1314,12 +1352,12 @@ class ServerManager(
                 if (!inst.process.waitFor(STOP_GRACE_S, TimeUnit.SECONDS)) {
                     inst.process.destroy()
                     if (!inst.process.waitFor(15, TimeUnit.SECONDS)) {
-                        inst.process.destroyForcibly()
+                        killEngine(inst)
                     }
                 }
             } catch (_: Exception) {
                 try {
-                    inst.process.destroyForcibly()
+                    killEngine(inst)
                 } catch (_: Exception) {
                 }
             } finally {
@@ -1338,6 +1376,9 @@ class ServerManager(
         if (!shouldAutoResumeAfterOutage(prefs.autoResumeOnPowerOrWifi, prevId, hasRunningServers(), exists)) {
             return false
         }
+        // Tras un apagado por batería, volver al Wi-Fi sin cargador lo encendía otra vez hasta agotarla.
+        val tel = readDeviceTelemetry()
+        if (!hasBatteryToResume(tel.batteryPlugged, tel.batteryPct, prefs.criticalBatteryShutdownPct)) return false
         val now = System.currentTimeMillis()
         if (now - lastAutoResumeAttemptMs < 15_000L) return false
         lastAutoResumeAttemptMs = now
@@ -2251,6 +2292,7 @@ class ServerManager(
                 dischargeTrackStartMs = nowMs
             }
             wasPlugged = plugged
+            pluggedPeakPct = if (plugged) maxOf(pluggedPeakPct, pct) else -1
 
             val serverActive = running.isNotEmpty()
             if (!plugged) {
@@ -2354,8 +2396,16 @@ class ServerManager(
             batteryRemainingMin = remainingMin,
             batteryMeasuredLive = measuredLive,
             batteryMethod = methodLabel,
-            localIp = findLocalIp()
+            localIp = findLocalIp(),
+            thermalStatus = readThermalStatus(),
+            batteryDraining = isDrainingWhilePlugged(plugged, pluggedPeakPct, pct)
         )
+    }
+
+    private fun readThermalStatus(): Int = try {
+        (context.getSystemService(Context.POWER_SERVICE) as PowerManager).currentThermalStatus
+    } catch (_: Exception) {
+        0
     }
 
     fun estimateServerPowerCost(
@@ -2458,6 +2508,8 @@ class ServerManager(
 
     companion object {
         const val LOW_BATTERY_THRESHOLD_PCT = 10
+        const val RESUME_MIN_BATTERY_PCT = 15
+        const val HUNG_ENGINE_POLLS = 30
         const val LOW_BATTERY_ALERT_INTERVAL_MS = 10 * 60 * 1000L
         const val SOULSHALE_RESTART_EXIT_CODE = 75
         const val WATCHDOG_MAX_RESTARTS = 3
@@ -2531,17 +2583,38 @@ class ServerManager(
             return pct in 1..criticalThresholdPct
         }
 
+        /** Enchufado y bajando de verdad: un solo punto de diferencia puede ser ruido del medidor. */
+        fun isDrainingWhilePlugged(plugged: Boolean, peakPct: Int, pct: Int): Boolean =
+            plugged && pct > 0 && peakPct - pct >= 2
+
+        fun hasBatteryToResume(plugged: Boolean, pct: Int, criticalThresholdPct: Int): Boolean =
+            plugged || pct <= 0 || pct >= maxOf(RESUME_MIN_BATTERY_PCT, criticalThresholdPct + 5)
+
+        /** Cada sondeo mudo dura entre 2,5 y 4,5 s: 30 seguidos es más de un minuto sin dar señales. */
+        fun shouldKillHungEngine(silentPolls: Int, reachedOnline: Boolean, stopping: Boolean, watchdogEnabled: Boolean): Boolean =
+            watchdogEnabled && reachedOnline && !stopping && silentPolls >= HUNG_ENGINE_POLLS
+
+        fun exitReason(code: Int, killedAsHung: Boolean): String = when {
+            killedAsHung -> "El motor dejó de responder"
+            code == 137 -> "Android cerró el motor (memoria o límite de procesos)"
+            else -> "Cierre inesperado (código $code)"
+        }
+
         fun evaluateThermalAction(
             enabled: Boolean,
             currentlyThrottled: Boolean,
             tempC: Float,
-            thresholdC: Float
+            thresholdC: Float,
+            thermalStatus: Int = PowerManager.THERMAL_STATUS_NONE
         ): String {
             if (!tempC.isFinite() || !thresholdC.isFinite()) return "NONE"
             if (!enabled) return if (currentlyThrottled) "RESTORE" else "NONE"
+            // El chip se calienta mucho antes que la batería: si Android ya frena el móvil, no se espera a los 44 °C.
+            val chipHot = thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
+            val chipCool = thermalStatus <= PowerManager.THERMAL_STATUS_LIGHT
             return when {
-                !currentlyThrottled && tempC >= thresholdC -> "THROTTLE"
-                currentlyThrottled && tempC <= (thresholdC - 4.0f) -> "RESTORE"
+                !currentlyThrottled && (tempC >= thresholdC || chipHot) -> "THROTTLE"
+                currentlyThrottled && chipCool && tempC <= (thresholdC - 4.0f) -> "RESTORE"
                 else -> "NONE"
             }
         }
