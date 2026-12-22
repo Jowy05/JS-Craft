@@ -77,6 +77,17 @@ class AdminAlertNotifier(
         )
     }
 
+    /** Una copia automática que no se ha podido hacer: nadie está mirando la pantalla para enterarse. */
+    fun notifyBackupFailed(serverId: String, serverName: String, reason: String) {
+        webhook.backupFailed(serverName, reason)
+        post(
+            notifId = NOTIF_BASE_BACKUP + (serverId.hashCode() and 0xFF),
+            serverId = serverId,
+            title = "Copia automática fallida en $serverName",
+            body = "$reason. Las copias anteriores siguen en su sitio."
+        )
+    }
+
     /** Si el usuario no ha dado permiso de notificaciones (Android 13+) o las ha apagado. */
     fun canNotify(): Boolean = try {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -192,6 +203,7 @@ class AdminAlertNotifier(
         private const val NOTIF_BASE_TPS = 2400
         private const val NOTIF_BASE_TEMP = 2700
         private const val NOTIF_BASE_START = 3000
+        private const val NOTIF_BASE_BACKUP = 3300
         private const val NOTIF_TEST = 3999
 
         fun shouldTriggerLowTpsAlert(

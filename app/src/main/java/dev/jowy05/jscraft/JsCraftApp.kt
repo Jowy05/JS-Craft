@@ -11,6 +11,7 @@ import android.net.NetworkRequest
 import android.os.Build
 import dev.jowy05.jscraft.core.AdminAlertNotifier
 import dev.jowy05.jscraft.core.AppPrefs
+import dev.jowy05.jscraft.core.AutoExternalBackups
 import dev.jowy05.jscraft.core.LocalWebPanelServer
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.core.ServerRepository
@@ -34,6 +35,8 @@ class JsCraftApp : Application() {
         private set
     lateinit var webPanel: LocalWebPanelServer
         private set
+    lateinit var autoBackups: AutoExternalBackups
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -47,6 +50,7 @@ class JsCraftApp : Application() {
         kioskManager = KioskManager(this, prefs)
         serverManager = ServerManager(this, repository, prefs, historyStore, adminAlerts)
         webPanel = LocalWebPanelServer(repository, serverManager, prefs, historyStore)
+        autoBackups = AutoExternalBackups(this).apply { syncJob() }
         kioskManager.resumeSuspendedApps()
         if (prefs.webPanelEnabled) {
             webPanel.start(prefs.webPanelPort)

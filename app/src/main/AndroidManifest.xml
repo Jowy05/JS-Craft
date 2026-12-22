@@ -71,6 +71,11 @@
                 android:value="Dedicated local Minecraft server hosting (Soulshale) controlled directly by the device owner" />
         </service>
 
+        <service
+            android:name=".core.AutoBackupJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
         <receiver
             android:name=".kiosk.JsCraftDeviceAdminReceiver"
             android:exported="true"

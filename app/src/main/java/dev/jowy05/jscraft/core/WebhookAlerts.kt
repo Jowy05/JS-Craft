@@ -52,7 +52,8 @@ class WebhookAlerts(context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val phone = PhoneAlertState()
     private val announcedStart = ConcurrentHashMap<String, Long>()
-    private val lastStartFailMs = ConcurrentHashMap<String, Long>()
+    /** Parados un momento para copiarlos: su vuelta no es noticia. */
+    private val quietStart = ConcurrentHashMap.newKeySet<String>()
 
     // Al apagarse el servidor el móvil se duerme enseguida: sin esto, justo ese aviso no saldría.
     private val wakeLock = (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
@@ -97,11 +98,30 @@ class WebhookAlerts(context: Context) {
     /** [startedAtMs] distingue cada arranque: el registro del motor y el sondeo avisan los dos. */
     fun serverOnline(serverId: String, serverName: String, startedAtMs: Long) {
         if (announcedStart.put(serverId, startedAtMs) == startedAtMs) return
+        if (sp.contains("start_fail_$serverId")) sp.edit().remove("start_fail_$serverId").apply()
+        if (quietStart.remove(serverId)) return
         send(WebhookEvent.SERVER_ON, "${bold(serverName)} está encendido.")
     }
 
+    fun serverPausedForCopy(serverId: String) {
+        quietStart.add(serverId)
+    }
+
+    /** Se paró para copiarlo y al final no vuelve: ahora sí es un apagado. */
+    fun serverStaysOff(serverId: String, serverName: String) {
+        if (serverId in quietStart) serverClosed(serverId, serverName, planned = true)
+    }
+
     /** [planned]: lo ha pedido alguien o una tarea programada. [reason]: por qué se ha caído, si se ha caído. */
-    fun serverClosed(serverName: String, planned: Boolean, restarting: Boolean, criticalBattery: Boolean, reason: String) {
+    fun serverClosed(
+        serverId: String,
+        serverName: String,
+        planned: Boolean,
+        restarting: Boolean = false,
+        criticalBattery: Boolean = false,
+        reason: String = ""
+    ) {
+        quietStart.remove(serverId)
         val event = when {
             restarting || !planned -> WebhookEvent.CRASH
             criticalBattery && !isOn(WebhookEvent.SERVER_OFF) -> WebhookEvent.BATTERY
@@ -111,11 +131,11 @@ class WebhookAlerts(context: Context) {
     }
 
     fun serverStartFailed(serverId: String, serverName: String) {
-        // Al reanudarse solo puede fallar muchas veces seguidas (Wi-Fi que va y viene).
+        quietStart.remove(serverId)
+        // Al reanudarse solo puede fallar muchas veces seguidas (Wi-Fi que va y viene, app recién revivida).
         val now = System.currentTimeMillis()
-        val last = lastStartFailMs[serverId]
-        if (last != null && now - last in 0 until START_FAIL_COOLDOWN_MS) return
-        lastStartFailMs[serverId] = now
+        if (now - sp.getLong("start_fail_$serverId", 0L) in 0 until START_FAIL_COOLDOWN_MS) return
+        sp.edit().putLong("start_fail_$serverId", now).apply()
         send(WebhookEvent.CRASH, "${bold(serverName)} no ha podido arrancar. Abre JS-Craft para ver el motivo.")
     }
 
@@ -171,7 +191,7 @@ class WebhookAlerts(context: Context) {
 
     companion object {
         private const val WAKE_MS = 60_000L
-        private const val START_FAIL_COOLDOWN_MS = 10 * 60_000L
+        private const val START_FAIL_COOLDOWN_MS = 6 * 3_600_000L
 
         private fun bold(name: String): String = "**${DiscordWebhook.escape(name)}**"
 
