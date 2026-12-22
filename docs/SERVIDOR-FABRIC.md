@@ -1,7 +1,11 @@
 # Servidor Fabric: qué falta para arrancarlo en un móvil
 
 *22-12-2026. Pensado para un Galaxy S25+ (Snapdragon 8 Elite, 11 GB de RAM útiles, Android 17). Las medidas son las de
-[`SOPORTE-MODS.md`](SOPORTE-MODS.md) y [`TRADUCTOR-MODS.md`](TRADUCTOR-MODS.md): Android virtual en un PC. **Nada se ha ejecutado aún en un móvil real.***
+[`SOPORTE-MODS.md`](SOPORTE-MODS.md) y [`TRADUCTOR-MODS.md`](TRADUCTOR-MODS.md): Android virtual en un PC. Lo que sigue se escribió antes de ver la PR #8.***
+
+> **Novedad (PR #8, de Joel):** la vía traducida ya funciona en un móvil real, un Redmi Note 8T con Android 10: 12 mods ligeros y
+> 3 jugadores con 342 MB y 40 ms por ciclo. En Android 16 y posteriores sigue haciendo falta precompilar por `adb`. Java dentro de la
+> app no se ha probado en ningún móvil. Antes de elegir hay que medir las dos en el S25+.
 
 ## En corto
 - **Recomendación para el S25+: Java 25 dentro de la app.** La traducción, después y para móviles con poca RAM.
