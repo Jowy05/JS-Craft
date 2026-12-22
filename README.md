@@ -6,7 +6,17 @@
 
 El servidor es [Soulshale](https://github.com/hthoene/soulshale), escrito en Rust y compatible con Minecraft 26.4.1.
 
-**Estado: beta (0.6.1).** Está probada en un Redmi Note 8T con Android 10 y en emuladores con Android 10 y 16. Todavía no hay APK para descargar: hay que [compilarla](#compilarla).
+**Estado: beta (0.6.2).** Está probada en un Redmi Note 8T con Android 10 y en emuladores con Android 10 y 16.
+
+## Descargarla
+
+**[Descargar la última versión](https://github.com/Jowy05/JS-Craft/releases/latest)** (28 MB). Necesita Android 10 o más nuevo y un móvil ARM de 64 bits.
+
+1. Descarga el archivo `.apk` en el móvil y ábrelo. Si Android pide permiso para instalar apps desde el navegador, acéptalo.
+2. Abre JS-Craft, crea un servidor y enciéndelo.
+3. Pasa a tus amigos la dirección que aparece en pantalla.
+
+También puedes [compilarla tú](#compilarla).
 
 ## Qué rinde
 

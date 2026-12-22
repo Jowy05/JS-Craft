@@ -253,7 +253,14 @@ $env:AR_aarch64_linux_android = Join-Path $ndkBin 'llvm-ar.exe'
 $env:RANLIB_aarch64_linux_android = Join-Path $ndkBin 'llvm-ranlib.exe'
 $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = Join-Path $ndkBin "$clang.cmd"
 $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_AR = Join-Path $ndkBin 'llvm-ar.exe'
-$env:CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS = '-C link-arg=-Wl,-z,max-page-size=16384'
+# Sin esto, Rust deja escritas dentro del motor las carpetas de este PC, con el nombre de usuario.
+# Los argumentos van separados por el carácter 31, para que valgan también las rutas con espacios.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+$env:CARGO_ENCODED_RUSTFLAGS = @(
+    '-C', 'link-arg=-Wl,-z,max-page-size=16384'
+    "--remap-path-prefix=$cargoHome=cargo"
+    "--remap-path-prefix=$soulshaleDir=soulshale"
+) -join [char]31
 $env:CMAKE_GENERATOR = 'Ninja'
 $env:CARGO_PROFILE_RELEASE_LTO = 'thin'
 $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '8'

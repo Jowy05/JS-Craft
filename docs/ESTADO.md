@@ -1,10 +1,14 @@
-# Estado de JS-Craft (`v0.6.1`)
+# Estado de JS-Craft (`v0.6.2`)
 
 - **Última actualización**: 22-12-2026
 - **Repositorio**: https://github.com/Jowy05/JS-Craft (cómo compilarla, en el [README](../README.md))
-- **APK Release**: `apk/JS-Craft-0.6.1.apk` (`versionCode = 13`, `27,27 MB`, `classes.dex` único, `zipalign -P 16` OK, firma `ec5b568e…8320d6`, SHA-256 `06a6b70a3c73fc8c8d25581ae2e9b8f423f293b302dcf644d9352b7440731d3e`). No va en el repositorio. Instalada y probada en un Redmi Note 8T real.
-- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, Apache-2.0) **intacto** (SHA-256 `c44c32ae8f935feff5e258fcece44877d84d45e9ccdfe05d1c138c8178112849`).
+- **APK Release**: [`JS-Craft-0.6.2.apk`](https://github.com/Jowy05/JS-Craft/releases/tag/v0.6.2) (`versionCode = 14`, `27,27 MB`, `classes.dex` único, `zipalign -P 16` OK, firma `ec5b568e…8320d6`, SHA-256 `d4c3715bdc2b9285837f6b536bf5347227a031788751e757d25bbbde6f9e6257`). Es la primera que se puede descargar.
+- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, Apache-2.0) con el parche de `native/` y nada más (SHA-256 `2bb442e3d993a693c77ecba383e755578caa8d2cdc785e167612ba3f602e7fb8`).
 - **Pruebas en vivo**: ver `tools/pruebas-en-vivo/LEEME.md`. **Mods**: ver `docs/SOPORTE-MODS.md` y, sobre todo, `docs/TRADUCTOR-MODS.md` (Fabric sin Java aparte y con la mitad de RAM; prototipo en `native/experimentos/traductor`).
+
+## Novedades de `v0.6.2` (primera versión para descargar)
+- **El motor ya no lleva rutas del PC**: Rust dejaba escritas dentro del archivo las carpetas donde se compila, con el nombre de usuario. `build-soulshale-android.ps1` las cambia por `cargo` y `soulshale`. El código del motor es el mismo.
+- **Pruebas**: 83 JUnit, 0 errores de Lint y la batería en vivo entera en un Redmi Note 8T real con el motor nuevo: 25 escenarios, 222 comprobaciones, sin fallos.
 
 ## Novedades de `v0.6.1` (probada a mano en un móvil real)
 Se ha usado en un Redmi Note 8T tocando la pantalla, con un Minecraft de PC conectado por el Wi-Fi. Salieron tres cosas que las pruebas automáticas no veían:
