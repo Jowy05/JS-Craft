@@ -4,13 +4,25 @@
 
 **Un servidor de Minecraft en un móvil Android.** La app crea el servidor, lo enciende y lo administra. Tus amigos pueden entrar desde fuera de casa sin que abras puertos en el router.
 
-El servidor es [Soulshale](https://github.com/hthoene/soulshale), escrito en Rust y compatible con Minecraft 26.4.1. En un Redmi Note 8T con 4 GB gastó 220 MB de RAM con dos jugadores-bot.
+El servidor es [Soulshale](https://github.com/hthoene/soulshale), escrito en Rust y compatible con Minecraft 26.4.1.
 
-**Estado: beta (0.5.3).** Está probada en emuladores con Android 10 y 16, pero esta versión aún no se ha probado en un móvil real. Todavía no hay APK para descargar: hay que [compilarla](#compilarla).
+**Estado: beta (0.6.0).** Está probada en un Redmi Note 8T con Android 10 y en emuladores con Android 10 y 16. Todavía no hay APK para descargar: hay que [compilarla](#compilarla).
+
+## Qué rinde
+
+En un Redmi Note 8T (4 GB de RAM, Android 10), con jugadores-bot volando sin parar y distancia de visión 8:
+
+| Jugadores | Velocidad del servidor | RAM que gasta |
+|---|---|---|
+| 0 | 20 TPS (el máximo) | 80 MB |
+| 2 | 20 TPS | 289 MB |
+| 4 | 20 TPS | 644 MB |
+
+La batería se quedó en unos 28 °C. Son pruebas de un minuto: con partidas largas gastará más.
 
 ## Qué puedes hacer
 
-- Crear servidores vanilla o con datapacks de Modrinth, clonarlos, importar mundos y hacer copias de seguridad.
+- Crear servidores vanilla o con datapacks de Modrinth, clonarlos, importar mundos y hacer copias de seguridad, también en una carpeta fuera de la app.
 - Administrar jugadores, lista blanca, operadores, baneos y reglas desde la app o desde un panel web en tu Wi-Fi, protegido con PIN.
 - Ver en directo los TPS, la RAM, la temperatura, la batería y el gasto eléctrico.
 - Dejar el móvil encendido día y noche: apagado limpio con poca batería, protección por temperatura, modo noche y modo kiosco.
@@ -23,14 +35,14 @@ Sí. Puedes usar JS-Craft, hacer forks, cambiar el código y compartirlo, **siem
 
 ## Compilarla
 
-Los guiones del motor son para Windows y buscan cada cosa en su carpeta habitual:
+El motor se compila en Windows. El guion busca solo estas herramientas y, si falta alguna, dice cuál es y cómo instalarla:
 
 | Qué | Cuál |
 |---|---|
-| JDK 21 | En `C:\Program Files\Java\jdk-21` |
-| Android SDK | Plataforma 34, NDK 28.2.13676358 y CMake 4.4.5, en `%LOCALAPPDATA%\Android\Sdk`. Gradle lo encuentra con `ANDROID_HOME` o `local.properties` |
-| Rust | `rustup toolchain install stable-x86_64-pc-windows-gnullvm`<br>`rustup target add aarch64-linux-android --toolchain stable-x86_64-pc-windows-gnullvm` |
-| LLVM-MinGW | `winget install MartinStorsjo.LLVM-MinGW.UCRT` |
+| JDK | 21. El motor también acepta uno más nuevo |
+| Android SDK | Plataforma 34, NDK y CMake, desde el SDK Manager de Android Studio. Probado con NDK 27.2.12479018 y CMake 3.22.1, y con NDK 28.2.13676358 y CMake 4.4.5. Gradle lo encuentra con `ANDROID_HOME` o `local.properties` |
+| Rust estable | Con uno de estos dos enlazadores:<br>**MSVC**: Visual Studio Build Tools, con «Desarrollo para el escritorio con C++», y `rustup toolchain install stable-x86_64-pc-windows-msvc`<br>**LLVM-MinGW**: `winget install MartinStorsjo.LLVM-MinGW.UCRT` y `rustup toolchain install stable-x86_64-pc-windows-gnullvm` |
+| Rust para Android | `rustup target add aarch64-linux-android --toolchain <la toolchain de arriba>` |
 
 ```powershell
 git clone https://github.com/Jowy05/JS-Craft.git
@@ -48,8 +60,12 @@ $env:JAVA_HOME = 'C:\Program Files\Java\jdk-21'
 ```
 
 - Sin el paso 1 la app también compila, pero ningún servidor arranca.
-- La APK se firma con la clave de depuración de tu PC, así que no se puede instalar encima de una compilada en otro.
+- Para ver qué herramientas usaría el guion del motor sin compilar, añade `-Comprobar`. Para elegirlas tú: `-AndroidSdk`, `-Ndk`, `-CMake`, `-JavaHome` y `-RustToolchain`. `-Ndk` y `-CMake` aceptan una versión instalada (`-Ndk 27.2.12479018`) o una carpeta.
+- El guion del emulador (`native/build-soulshale-emulator.ps1`), que solo hace falta para las pruebas en vivo, sigue pidiendo versiones y rutas fijas: NDK 28.2.13676358, CMake 4.4.5, JDK en `C:\Program Files\Java\jdk-21` y Rust con LLVM-MinGW.
+- La APK se firma con tu propia clave: créala una vez siguiendo [docs/FIRMA.md](docs/FIRMA.md). Sin clave sale sin firmar y no se puede instalar; para probar, usa `.\gradlew.bat assembleDebug`.
+- **Si ya tenías la app con otra firma, no la desinstales sin leer antes [cómo salvar tus mundos](docs/FIRMA.md#si-ya-tienes-la-app-instalada).**
 - Las pruebas unitarias se pasan con `.\gradlew.bat testDebugUnitTest`. Las que encienden el motor y meten jugadores-bot están en [tools/pruebas-en-vivo](tools/pruebas-en-vivo/LEEME.md).
+- Cada pull request y cada cambio en `master` pasan solos los tests, Lint y la compilación en GitHub Actions. La APK que sale de ahí va **sin motor**: sirve para comprobar que compila, no para jugar.
 
 ## Qué hay en cada carpeta
 

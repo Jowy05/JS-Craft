@@ -30,6 +30,7 @@ import android.widget.TextView
 import android.widget.Toast
 import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
+import dev.jowy05.jscraft.core.ExternalBackups
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.core.ServerRepository
 import dev.jowy05.jscraft.model.DeviceTelemetry
@@ -1889,7 +1890,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
         lp.screenBrightness = if (enable) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         window.attributes = lp
         if (enable) {
-            // Slight random offset to prevent AMOLED burn-in on Redmi Note 11 Pro 5G
+            // Slight offset to prevent burn-in on AMOLED screens
             val shift = ((System.currentTimeMillis() / 1000) % 24 - 12).toFloat()
             screenSaverContent.translationY = shift * resources.displayMetrics.density
             Ui.fadeSwap(screenSaverOverlay, this)
@@ -2257,6 +2258,10 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
         openExternal(i, REQ_IMPORT_WORLD_ZIP)
     }
 
+    fun launchBackupFolderPicker() {
+        openExternal(ExternalBackups(app, app.repository).pickFolderIntent(), REQ_PICK_BACKUP_FOLDER)
+    }
+
     fun launchServerIconPicker() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -2312,6 +2317,11 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                     if (currentSubPage != SubPage.WORLD) renderContent(animate = false) else panels.refreshIcon?.invoke()
                 }
             }
+            REQ_PICK_BACKUP_FOLDER -> {
+                val ok = ExternalBackups(app, app.repository).setFolder(uri)
+                Ui.toast(this, if (ok) "Carpeta elegida. Pulsa «Guardar copia fuera de la app»" else "Android no ha dado permiso para esa carpeta", long = true)
+                renderContent(animate = false)
+            }
             REQ_PICK_RESOURCE_PACK -> {
                 val id = serverId
                 Ui.work(this, "Preparando pack de recursos", { app.repository.importResourcePackZip(id, uri, displayName(uri, "resourcepack.zip")) }) { res ->
@@ -2359,5 +2369,6 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
         private const val REQ_IMPORT_WORLD_ZIP = 402
         private const val REQ_PICK_SERVER_ICON = 403
         private const val REQ_PICK_RESOURCE_PACK = 404
+        private const val REQ_PICK_BACKUP_FOLDER = 405
     }
 }

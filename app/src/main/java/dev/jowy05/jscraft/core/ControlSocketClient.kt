@@ -2,12 +2,14 @@ package dev.jowy05.jscraft.core
 
 import android.net.LocalSocket
 import android.net.LocalSocketAddress
+import android.system.Os
+import android.system.OsConstants
+import android.system.StructTimeval
 import org.json.JSONObject
 import java.io.BufferedReader
-import java.io.BufferedWriter
 import java.io.File
 import java.io.InputStreamReader
-import java.io.OutputStreamWriter
+import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -20,7 +22,7 @@ class ControlSocketClient(
     private val onDisconnect: () -> Unit
 ) {
     private var socket: LocalSocket? = null
-    private var writer: BufferedWriter? = null
+    private var out: OutputStream? = null
     private var readerThread: Thread? = null
     private val connected = AtomicBoolean(false)
     private val nextId = AtomicInteger(1)
@@ -43,8 +45,12 @@ class ControlSocketClient(
             }
             s.connect(addr)
             s.soTimeout = 0
+            // Solo para escribir: si el motor se congela, el búfer acaba llenándose y write() no volvería nunca.
+            Os.setsockoptTimeval(
+                s.fileDescriptor, OsConstants.SOL_SOCKET, OsConstants.SO_SNDTIMEO, StructTimeval.fromMillis(WRITE_TIMEOUT_MS)
+            )
             socket = s
-            writer = BufferedWriter(OutputStreamWriter(s.outputStream, Charsets.UTF_8))
+            out = s.outputStream
             connected.set(true)
             readerThread = Thread({
                 readLoop(s)
@@ -116,12 +122,14 @@ class ControlSocketClient(
         try {
             try {
                 synchronized(writeLock) {
-                    val w = writer ?: return Reply.NotSent
-                    w.write(payload.toString())
-                    w.newLine()
-                    w.flush()
+                    val o = out ?: return Reply.NotSent
+                    // Sin flush(): en Android 10 el de LocalSocket espera a que el motor lea lo enviado. Con el motor
+                    // congelado se quedaba ahí para siempre, y con él el sondeo, las protecciones y «Detener».
+                    o.write((payload.toString() + "\n").toByteArray(Charsets.UTF_8))
                 }
             } catch (_: Exception) {
+                // Pudo quedar media línea escrita: esa conexión ya no sirve. El siguiente envío abre otra.
+                close()
                 return Reply.NotSent
             }
             latch.await(timeoutMs, TimeUnit.MILLISECONDS)
@@ -140,14 +148,14 @@ class ControlSocketClient(
         }
         pending.clear()
         try {
-            writer?.close()
-        } catch (_: Exception) {
-        }
-        try {
             socket?.close()
         } catch (_: Exception) {
         }
-        writer = null
+        out = null
         socket = null
+    }
+
+    private companion object {
+        const val WRITE_TIMEOUT_MS = 2000L
     }
 }

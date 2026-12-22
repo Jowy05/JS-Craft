@@ -1,20 +1,34 @@
 package dev.jowy05.jscraft.core
 
+import android.app.admin.DevicePolicyManager
 import android.content.Context
 
-class AppPrefs(context: Context) {
+class AppPrefs(private val context: Context) {
     private val sp = context.getSharedPreferences("jscraft_prefs", Context.MODE_PRIVATE)
 
     var eulaAccepted: Boolean
         get() = sp.getBoolean("eula_accepted", false)
         set(value) = sp.edit().putBoolean("eula_accepted", value).apply()
 
+    /**
+     * Móvil dedicado solo a servidor (Device Owner). En un móvil personal el kiosco viene apagado: fijar la
+     * pantalla o suspender apps sin haberlo pedido deja a su dueño sin teléfono.
+     */
+    private val dedicatedDevice: Boolean by lazy {
+        try {
+            (context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager)
+                .isDeviceOwnerApp(context.packageName)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     var kioskAutoLock: Boolean
-        get() = sp.getBoolean("kiosk_auto_lock", true)
+        get() = if (sp.contains("kiosk_auto_lock")) sp.getBoolean("kiosk_auto_lock", false) else dedicatedDevice
         set(value) = sp.edit().putBoolean("kiosk_auto_lock", value).apply()
 
     var kioskSuspendApps: Boolean
-        get() = sp.getBoolean("kiosk_suspend_apps", true)
+        get() = if (sp.contains("kiosk_suspend_apps")) sp.getBoolean("kiosk_suspend_apps", false) else dedicatedDevice
         set(value) = sp.edit().putBoolean("kiosk_suspend_apps", value).apply()
 
     var kioskAllowScreenOff: Boolean

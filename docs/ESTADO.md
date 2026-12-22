@@ -1,10 +1,28 @@
-# Estado de JS-Craft (`v0.5.3`)
+# Estado de JS-Craft (`v0.6.0`)
 
 - **Última actualización**: 22-12-2026
 - **Repositorio**: https://github.com/Jowy05/JS-Craft (cómo compilarla, en el [README](../README.md))
-- **APK Release**: `apk/JS-Craft-0.5.3.apk` (`versionCode = 11`, `27,25 MB`, `classes.dex` único, `zipalign -P 16` OK, misma firma que `v0.4.1`–`v0.5.2`, SHA-256 `ba2290c249d2d416ace84a4d4152d6c0fba2f77280ce9712a53deedaa2a50d81`). No va en el repositorio. Instalada y probada en un Redmi Note 8T real.
+- **APK Release**: `apk/JS-Craft-0.6.0.apk` (`versionCode = 12`, `27,27 MB`, `classes.dex` único, `zipalign -P 16` OK, **firma nueva** `ec5b568e…8320d6`, SHA-256 `48a3128aebdc88bcc147ebea8ca805bcf863dea76c98824540b9e1b4e9ae8137`). No va en el repositorio. Instalada y probada en un Redmi Note 8T real.
 - **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, Apache-2.0) **intacto** (SHA-256 `c44c32ae8f935feff5e258fcece44877d84d45e9ccdfe05d1c138c8178112849`).
 - **Pruebas en vivo**: ver `tools/pruebas-en-vivo/LEEME.md`. **Mods**: ver `docs/SOPORTE-MODS.md` y, sobre todo, `docs/TRADUCTOR-MODS.md` (Fabric sin Java aparte y con la mitad de RAM; prototipo en `native/experimentos/traductor`).
+
+## Novedades de `v0.6.0` (ajuste al móvil, protecciones y copias fuera de la app)
+- **Firma nueva**: la release lleva una clave propia y ya no la de depuración, así que **no se instala encima de la `0.5.3` ni de las anteriores**. Para conservar los mundos: «Exportar servidor completo», sacar el `.zip` del móvil, desinstalar, instalar e «Importar servidor completo». Comprobado: el mundo llega idéntico, fichero a fichero. Detalle en [FIRMA.md](FIRMA.md).
+- **Rendimiento según el móvil** (`DeviceTuning`): los servidores nuevos usan visión 12 y simulación 8 en gama alta, y 8/6 en el resto, siempre con 3 hilos. Los que ya existen no cambian; en Recursos hay un botón «Ajustar a este móvil».
+- **Protecciones**
+  - Motor colgado: si deja de contestar, se cierra con `SIGKILL` y se reinicia solo, con el límite de reintentos de siempre. Antes el servidor seguía «en línea» y congelado.
+  - En Android 10 la app se quedaba bloqueada con él (`LocalSocket.flush()` espera a que el motor lea). Ahora escribe sin `flush()` y con un límite de 2 s.
+  - Calor: reduce la visión también cuando Android avisa de que el chip está muy caliente, sin esperar a la batería.
+  - Batería: guarda y apaga también enchufado si el cargador no da abasto, y no se reanuda sin cargador por debajo del 15 %.
+- **Copias**: automáticas cada 6 h en los servidores nuevos (guarda 5) y, en «Copias y migración», copia del servidor completo en una carpeta del móvil que sobrevive a desinstalar la app.
+- **Datapacks de Modrinth**: solo se instalan si su SHA-512 es el que publica Modrinth.
+- **Modo kiosco**: apagado de fábrica si el móvil no es Device Owner. Se respeta lo que ya se hubiera elegido.
+- **Herramientas**: GitHub Actions pasa los tests, Lint y la compilación; el guion del motor detecta NDK, CMake, JDK y Rust.
+- **Pruebas**: 82 JUnit (1 omitida en Windows por los enlaces simbólicos), 0 errores de Lint y las 22 pantallas recorridas con el servidor encendido. Batería en vivo de 24 escenarios: dos vueltas sin fallos en Android 10 y 16 virtuales, con los papeles cambiados, y una en un Redmi Note 8T real. Ahí salieron dos fallos, ya corregidos y repetidos:
+  - Panel web: al rechazar una petición demasiado grande, a veces cerraba antes de que el otro lado leyera el motivo.
+  - La prueba del modo noche no esperaba al saludo de bienvenida (fallo de la prueba, no de la app).
+- **Medido en el Redmi Note 8T** (4 GB, Android 10, visión 8, bots volando sin parar 1 min): 20 TPS con 2 jugadores (28 ms por ciclo, 289 MB) y con 4 (19 ms, 644 MB). Batería a 28 °C.
+- **Textos**: la app ya no nombra móviles concretos.
 
 ## Novedades de `v0.5.3` (revisión con el motor real encendido)
 **Por qué salieron tantos fallos**: las pruebas en emulador de `0.2.0`–`0.5.2` usaban una APK sin `libsoulshale.so`; nada de lo que habla con el motor se había ejecutado desde `0.1.x`. Ahora el motor se compila también para x86_64 y las pruebas corren dentro de la app, con jugadores-bot.
@@ -35,7 +53,7 @@
 - **Ficheros nuevos**: `core/SafeFiles.kt`, `core/EngineConfigFiles.kt` (fusiona `server.properties` y `soulshale.toml` sin pisar lo ajeno), `core/EngineLog.kt` (plantillas exactas del log), `ui/BaseActivity.kt`.
 - **Pruebas**: 56 JUnit (1 omitida en Windows por los enlaces simbólicos; comprobada en Android), 0 errores de Lint, **192/192 comprobaciones en vivo × 2 pasadas** en Android 10 y 16 con los papeles cambiados, release con R8 instalada encima de una `0.5.2` con datos y Monkey de 1000 eventos en cada Android sin cierres.
 - **En un Redmi Note 8T real** (Android 10, 22-12-2026): se instala encima de la `0.4.1` sin perder datos, un servidor arranca en 2 s y pasa la batería en vivo entera (20 escenarios, 192 comprobaciones). Dos salieron en rojo la primera vez por prisas de la prueba, no de la app.
-- **Fallo conocido**: en Android 10, si el motor se congela, la app se queda bloqueada con él. Arreglado en la [PR 7](https://github.com/Jowy05/JS-Craft/pull/7).
+- **Fallo conocido**: en Android 10, si el motor se congela, la app se queda bloqueada con él. Arreglado en la `0.6.0`.
 - **Con PIN o patrón en el móvil**, tras un corte de luz el servidor no se reanuda hasta que alguien lo desbloquea: Android no deja leer los datos antes.
 - **Sin probar en móvil real**: consumo, horas seguidas, kiosco con Device Owner y túnel público.
 
@@ -67,7 +85,7 @@
   - Gestiona una BossBar persistente (`jscraft:announce`) con texto, presets rápidos, 6 colores, 4 estilos (`Continua / 6 / 10 / 20`) y progreso `0–100 %`; se reasigna automáticamente a `@a` cuando entra cualquier jugador nuevo. Accesible desde **Actividad → BossBar**, **Ajustes → Barra superior (BossBar)** y el **Panel Web Local** (`POST /api/bossbar`).
 - **Gestor de Resource Pack del servidor (`resource-pack` en `server.properties`)** ([ServerSettingsPanels.kt](../app/src/main/java/dev/jowy05/jscraft/ui/ServerSettingsPanels.kt), [ServerRepository.kt](../app/src/main/java/dev/jowy05/jscraft/core/ServerRepository.kt), [LocalWebPanelServer.kt](../app/src/main/java/dev/jowy05/jscraft/core/LocalWebPanelServer.kt)):
   - Configura URL pública HTTPS o sube un `.zip` local servido directo desde el teléfono en `GET /rp/<serverId>/<archivo>` (solo lectura, sin PIN para Minecraft, con validación exacta del archivo configurado y protección anti path-traversal), cálculo automático de **SHA-1** (local o remoto), interruptor **Obligatorio al entrar**, mensaje de aviso (`resource-pack-prompt`) y escape correcto de `server.properties` (`http\://...`).
-- **Migración completa de servidor en 1 archivo (8T → 11 Pro 5G)** ([ServerRepository.kt](../app/src/main/java/dev/jowy05/jscraft/core/ServerRepository.kt), [AppSettingsActivity.kt](../app/src/main/java/dev/jowy05/jscraft/ui/AppSettingsActivity.kt)):
+- **Migración completa de servidor en 1 archivo (de un móvil a otro)** ([ServerRepository.kt](../app/src/main/java/dev/jowy05/jscraft/core/ServerRepository.kt), [AppSettingsActivity.kt](../app/src/main/java/dev/jowy05/jscraft/ui/AppSettingsActivity.kt)):
   - **Exportar servidor completo (.zip)** desde **Ajustes → Copias y migración** o sin cables desde el **Panel Web Local** (`GET /api/files/download?kind=bundle`): empaqueta `jscraft-bundle.json`, `world/`, `jscraft.json`, datapacks, waypoints, ops/whitelist/bans, `server-icon.png` y `resourcepacks/` omitiendo `cache/`, `logs/` y `backups/`.
   - **Importar servidor completo (.zip)** en 1 toque en **Ajustes de JS-Craft** (anti Zip-Slip, resuelve colisiones de slug/puerto y reenlaza `shared_cache`). Selectores `.zip` ajustados con `EXTRA_MIME_TYPES` ampliado para compatibilidad total con el explorador de MIUI.
 - **Notificaciones inteligentes en el móvil (alertas de admin)** ([AdminAlertNotifier.kt](../app/src/main/java/dev/jowy05/jscraft/core/AdminAlertNotifier.kt), [ServerAdminPanels.kt](../app/src/main/java/dev/jowy05/jscraft/ui/ServerAdminPanels.kt)):
@@ -207,5 +225,5 @@ MIUI 12 tiene desactivados por defecto *Instalar vía USB* y *Depuración USB (A
 
 1. Motor nativo (solo si se actualiza Soulshale):
    `powershell -NoProfile -ExecutionPolicy Bypass -File native/build-soulshale-android.ps1`
-2. APK Release ARM64:
+2. APK Release ARM64, firmada con la clave de `keystore.properties` (ver [FIRMA.md](FIRMA.md)):
    `.\gradlew.bat assembleRelease --no-daemon`

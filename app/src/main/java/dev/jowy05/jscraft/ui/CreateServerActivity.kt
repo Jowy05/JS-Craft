@@ -19,6 +19,7 @@ import android.widget.TextView
 import android.widget.Toast
 import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
+import dev.jowy05.jscraft.core.DeviceTuning
 import dev.jowy05.jscraft.core.ModrinthCatalog
 import dev.jowy05.jscraft.model.ServerConfig
 import dev.jowy05.jscraft.model.ServerProfile
@@ -361,6 +362,7 @@ class CreateServerActivity : BaseActivity() {
         creating = true
         val id = app.repository.slugify(name)
         app.prefs.eulaAccepted = true
+        val tuning = DeviceTuning.forThisDevice(app.serverManager.readDeviceTelemetry().totalRamMb)
         val cfg = ServerConfig(
             id = id,
             name = name,
@@ -378,9 +380,10 @@ class CreateServerActivity : BaseActivity() {
             bedrockEnabled = bedrockEnabled,
             bedrockPort = app.repository.nextFreeBedrockPort(),
             profile = profile,
-            viewDistance = 8,
-            simulationDistance = 6,
-            computeThreads = 3,
+            viewDistance = tuning.viewDistance,
+            simulationDistance = tuning.simulationDistance,
+            computeThreads = tuning.computeThreads,
+            backupIntervalMin = 360,
             autoMemory = true,
             worldFormat = WorldFormat.SOULSHALE
         )

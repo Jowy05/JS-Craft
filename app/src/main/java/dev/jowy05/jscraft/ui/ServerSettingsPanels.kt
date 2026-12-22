@@ -21,6 +21,8 @@ import android.widget.TextView
 import android.widget.Toast
 import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
+import dev.jowy05.jscraft.core.DeviceTuning
+import dev.jowy05.jscraft.core.ExternalBackups
 import dev.jowy05.jscraft.core.SafeFiles
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.core.ServerRepository
@@ -825,6 +827,21 @@ class ServerSettingsPanels(
                 draft = draft.copy(computeThreads = it)
             })
             list.addView(Ui.divider(activity))
+            val tuning = DeviceTuning.forThisDevice(app.serverManager.readDeviceTelemetry().totalRamMb)
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_cpu,
+                "Ajustar a este móvil",
+                "Visión ${tuning.viewDistance} · simulación ${tuning.simulationDistance} · ${tuning.computeThreads} hilos. Más hilos no va más rápido y calienta más."
+            ) {
+                draft = draft.copy(
+                    viewDistance = tuning.viewDistance,
+                    simulationDistance = tuning.simulationDistance,
+                    computeThreads = tuning.computeThreads
+                )
+                rebuild()
+            })
+            list.addView(Ui.divider(activity))
             list.addView(Ui.navRow(activity, R.drawable.ic_database, "Memoria y reposo") {
                 saveDraft()
                 activity.openSubPage(ServerDetailActivity.SubPage.MEMORY)
@@ -1397,7 +1414,7 @@ class ServerSettingsPanels(
                 activity,
                 R.drawable.ic_server_stack,
                 "Exportar servidor completo (.zip)",
-                "Para migrar al 11 Pro 5G u otro móvil (mundo + config + datapacks + waypoints + ops + icono)"
+                "Para pasarlo a otro móvil (mundo + config + datapacks + waypoints + ops + icono)"
             ) {
                 if (app.repository.isServerActive(cfg.id)) {
                     Toast.makeText(activity, "Detén el servidor primero para exportar una migración limpia", Toast.LENGTH_LONG).show()
@@ -1420,6 +1437,37 @@ class ServerSettingsPanels(
                 }
             })
             list.addView(Ui.divider(activity))
+
+            val external = ExternalBackups(app, app.repository)
+            val folder = external.folderUri?.takeIf { external.hasFolderAccess() }
+            val folderName = folder?.lastPathSegment?.substringAfterLast(':')?.ifEmpty { null } ?: "carpeta elegida"
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_save,
+                "Guardar copia fuera de la app",
+                if (folder == null) "Elige una carpeta: la copia sobrevive aunque desinstales JS-Craft"
+                else "En «$folderName» · se conservan las últimas ${external.keep} (con el servidor detenido)"
+            ) {
+                if (folder == null) {
+                    activity.launchBackupFolderPicker()
+                    return@navRow
+                }
+                if (app.repository.isServerActive(cfg.id)) {
+                    Ui.toast(activity, "Detén el servidor primero para guardar una copia completa", long = true)
+                    return@navRow
+                }
+                Ui.work(activity, "Guardando copia fuera de la app", { external.backupNow(cfg.id) }) { r ->
+                    Ui.toast(activity, r.message, long = true)
+                    if (r.needsFolder) activity.launchBackupFolderPicker()
+                }
+            })
+            list.addView(Ui.divider(activity))
+            if (folder != null) {
+                list.addView(Ui.navRow(activity, R.drawable.ic_database, "Cambiar carpeta de copias", "Las copias que ya haya en «$folderName» no se borran") {
+                    activity.launchBackupFolderPicker()
+                })
+                list.addView(Ui.divider(activity))
+            }
 
             list.addView(Ui.navRow(activity, R.drawable.ic_database, "Exportar mundo a Vanilla (.zip)", "Formato Anvil: se abre tal cual en Minecraft de PC (con el servidor detenido)") {
                 if (app.repository.isServerActive(cfg.id)) {

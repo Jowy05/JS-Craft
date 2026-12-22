@@ -100,7 +100,7 @@ varios se podrían arreglar uno a uno.
 4. Se lanza como proceso hijo, igual que Soulshale. Probado desde una app normal en Android 10 y 16, sin root.
 
 ## Riesgos y lo que falta
-- Falta medirlo en un móvil con Android 13 o más (el 11 Pro 5G) y con el modo online activado.
+- Falta medirlo en un móvil con Android 13 o más y con el modo online activado.
 - En Android 16, sin precompilar, **se cae** al entrar jugadores (fallo del compilador de Android). Precompilado aguanta.
 - Traducir en el móvil necesita un Java normal, solo para ese paso (160 MB de disco, descargable).
 - Cada versión de Minecraft hay que revisarla: en 26.4.1 he tenido que sustituir unas 80 piezas de Java, y unas 90 más para Android 10.
@@ -111,7 +111,7 @@ varios se podrían arreglar uno a uno.
   sistema antiguo (ModLauncher) y comparte los parches de Fabric. Forge sí lo usa todavía. Sin probar.
 
 ## Propuesta
-1. **Prueba en el móvil**: hecha en el 8T, y merece la pena con mods ligeros. Falta el 11 Pro 5G, que debería ir más suelto.
+1. **Prueba en el móvil**: hecha en un Redmi Note 8T, y merece la pena con mods ligeros. Falta un móvil más potente, que debería ir más suelto.
 2. **0.7.0 «Servidor con mods» (Fabric)**: crear servidor → tipo Fabric, buscar mods en Modrinth, traducir y lanzar.
 3. Después, ampliar mods compatibles y mirar NeoForge.
 

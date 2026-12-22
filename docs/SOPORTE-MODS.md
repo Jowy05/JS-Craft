@@ -10,10 +10,10 @@ emulador Android 16 de 4 GB; todavía nada en un móvil.*
 Soulshale **no** carga mods de Fabric, Forge ni NeoForge, y su autor lo deja fuera del proyecto
 ([issue 60](https://github.com/hthoene/soulshale/issues/60)). Hay dos caminos buenos y se complementan:
 
-1. **Plugins nativos de Soulshale** en los servidores de siempre. Barato y sirve en los dos móviles.
-2. **Un segundo tipo de servidor, «Fabric»**, con Java dentro de la app. Mods de verdad; pensado para el 11 Pro 5G.
+1. **Plugins nativos de Soulshale** en los servidores de siempre. Barato y sirve en cualquier móvil.
+2. **Un segundo tipo de servidor, «Fabric»**, con Java dentro de la app. Mods de verdad; pensado para móviles con más de 4 GB.
 
-| Vía | Qué da | ¿Instala algo el jugador? | RAM | Note 8T | 11 Pro 5G | Trabajo |
+| Vía | Qué da | ¿Instala algo el jugador? | RAM | Móvil con 4 GB | Móvil con 8 GB | Trabajo |
 |---|---|---|---|---|---|---|
 | **1. Plugins Soulshale** | Voz por proximidad, terreno lejano, recorte de mundo, datos en el tabulador | Solo para voz o terreno lejano | +5 MB (probado con 2) | Sí | Sí | Poco |
 | **2. Servidor Fabric** | Unos 3.800 mods de Modrinth marcados para 26.4.1 | No, si el mod es solo de servidor; sí, si añade bloques o criaturas | 460 MB vacío, 740 MB con 3 jugadores (probado) | Muy justo | Sí | Bastante |
@@ -59,7 +59,7 @@ Soulshale **no** carga mods de Fabric, Forge ni NeoForge, y su autor lo deja fue
 - **Ajustes → Mods**: buscar en Modrinth filtrando 26.4.1 + Fabric, instalar, quitar y ver dependencias. Etiqueta clara:
   *solo servidor* o *todos deben instalarlo*, y lista para compartir con los amigos.
 - **RAM**: deslizador de memoria de Java con el máximo recomendado de ese móvil.
-- Antes de empezar: medir en el 8T y en el 11 Pro 5G (arranque, RAM y TPS con 1, 3 y 5 jugadores).
+- Antes de empezar: medir en un móvil con 4 GB y en otro más potente (arranque, RAM y TPS con 1, 3 y 5 jugadores).
 
 ### Más adelante
 Plugins de Paper, si la capa madura o publica versión para Android. NeoForge, si Fabric va bien.
