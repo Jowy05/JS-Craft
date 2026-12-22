@@ -46,6 +46,7 @@ En este PC, `trabajo/` guarda ya traducidos los 12 mods de las pruebas (`prueba2
 - No separar la memoria de fichero de la propia engaña: el código precompilado son ~150 MB que Android puede soltar.
 
 ## Licencias
-`src-fabric/jsc/Bucle.java` sale de Prebake (Apache-2.0). `Trad` copia del JDK `jdk.zipfs` y algunas interfaces (GPLv2 con
+`src-fabric/jsc/Bucle.java` sale de Prebake (Apache-2.0, © 2026 TheLinuxSeal; el texto de la licencia es el mismo que el de
+`app/src/main/assets/licenses/SOULSHALE-LICENSE.txt`). `Trad` copia del JDK `jdk.zipfs` y algunas interfaces (GPLv2 con
 Classpath Exception): para una versión publicada, escribirlas de cero. **Nunca repartir lo traducido**: lleva código de
 Mojang y de los mods. `trabajo/` está en `.gitignore`.

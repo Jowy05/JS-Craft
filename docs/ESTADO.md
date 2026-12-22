@@ -1,8 +1,8 @@
 # Estado de JS-Craft (`v0.5.3`)
 
 - **Última actualización**: 22-12-2026
-- **Proyecto**: `js-craft`
-- **APK Release**: `apk/JS-Craft-0.5.3.apk` (`versionCode = 11`, `27,25 MB`, `classes.dex` único, `zipalign -P 16` OK, misma firma que `v0.4.1`–`v0.5.2`, SHA-256 `ba2290c249d2d416ace84a4d4152d6c0fba2f77280ce9712a53deedaa2a50d81`). Pendiente de pasar al Redmi Note 8T `<serie>` (no conectado) y de probar en móvil real.
+- **Repositorio**: https://github.com/Jowy05/JS-Craft (cómo compilarla, en el [README](../README.md))
+- **APK Release**: `apk/JS-Craft-0.5.3.apk` (`versionCode = 11`, `27,25 MB`, `classes.dex` único, `zipalign -P 16` OK, misma firma que `v0.4.1`–`v0.5.2`, SHA-256 `ba2290c249d2d416ace84a4d4152d6c0fba2f77280ce9712a53deedaa2a50d81`). No va en el repositorio. Pendiente de pasar al Redmi Note 8T y de probar en móvil real.
 - **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, Apache-2.0) **intacto** (SHA-256 `c44c32ae8f935feff5e258fcece44877d84d45e9ccdfe05d1c138c8178112849`).
 - **Pruebas en vivo**: ver `tools/pruebas-en-vivo/LEEME.md`. **Mods**: ver `docs/SOPORTE-MODS.md` y, sobre todo, `docs/TRADUCTOR-MODS.md` (Fabric sin Java aparte y con la mitad de RAM; prototipo en `native/experimentos/traductor`).
 
@@ -146,7 +146,7 @@
   - Escrito explícitamente `op-permission-level=4` y `function-permission-level=2` en `server.properties`.
   - Corregido **Ajustes → Reglas** para usar los nombres reales `snake_case` de Minecraft `26.4.1` (`keep_inventory`, `advance_time`, `advance_weather`, `spawn_mobs`, `mob_griefing`, `pvp`, `command_blocks_work`, `send_command_feedback`, `immediate_respawn`, `natural_health_regeneration`, `tnt_explodes`, `show_death_messages`).
 - **Cálculos de batería reales corregidos para Xiaomi / Qualcomm (`pmi632`)**:
-  - Detectado en vivo en el Redmi Note 8T (`<serie>`) que `BATTERY_PROPERTY_CHARGE_COUNTER` queda fijo en la capacidad total aprendida (`3963 mAh` tanto al 90 % como al 95 % y 96 %). Ahora se lee la capacidad de diseño vía `PowerProfile`, se detecta cuando el contador reporta capacidad total y se calcula `remainingMah = fullMah * pct / 100`.
+  - Detectado en vivo en el Redmi Note 8T que `BATTERY_PROPERTY_CHARGE_COUNTER` queda fijo en la capacidad total aprendida (`3963 mAh` tanto al 90 % como al 95 % y 96 %). Ahora se lee la capacidad de diseño vía `PowerProfile`, se detecta cuando el contador reporta capacidad total y se calcula `remainingMah = fullMah * pct / 100`.
   - Detector fijo de microamperios (`>= 15 000`) para evitar que lecturas bajas en goteo (p. ej. `5000 µA`) se interpreten como `5000 mA`, media recortada de 60 muestras (~2,5 min), ventana de estabilización de 10 s tras desenchufar, calibración persistida en `AppPrefs` y contraste con caída real de `%`.
   - Fila `Consumo / carga` de **Rendimiento** rediseñada para mostrar `Descarga / Cargando · X / Y mAh` sin recortes ni saltos de línea.
 - **Nuevo apartado `Ajustes → Gasto eléctrico` (y acceso desde `Rendimiento`)**:
@@ -176,7 +176,7 @@
 
 ## Resultados medidos y verificación (dos pasadas)
 
-### Motor Soulshale nativo en Redmi Note 8T (`<serie>`, Android 10 / MIUI 12, 4 GB RAM)
+### Motor Soulshale nativo en Redmi Note 8T (Android 10 / MIUI 12, 4 GB RAM)
 - **Pasada 1 (mundo nuevo + 2 jugadores activos `TestBot` + 575 chunks + 179 entidades)**:
   - Arranque completo: **`1,92 s`** (`Done (1.919s)!`).
   - Rendimiento real: **`20,0 TPS`**, `MSPT medio 30,82 ms` durante generación inicial de chunks.

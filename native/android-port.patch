@@ -1,4 +1,4 @@
-﻿diff --git a/crates/soulshale-abi/src/target.rs b/crates/soulshale-abi/src/target.rs
+diff --git a/crates/soulshale-abi/src/target.rs b/crates/soulshale-abi/src/target.rs
 index 6844f47..b226e85 100644
 --- a/crates/soulshale-abi/src/target.rs
 +++ b/crates/soulshale-abi/src/target.rs

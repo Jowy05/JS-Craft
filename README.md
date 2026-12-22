@@ -1,0 +1,73 @@
+<img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="96" alt="">
+
+# JS-Craft
+
+**Un servidor de Minecraft en un móvil Android.** La app crea el servidor, lo enciende y lo administra. Tus amigos pueden entrar desde fuera de casa sin que abras puertos en el router.
+
+El servidor es [Soulshale](https://github.com/hthoene/soulshale), escrito en Rust y compatible con Minecraft 26.4.1. En un Redmi Note 8T con 4 GB gastó 220 MB de RAM con dos jugadores-bot.
+
+**Estado: beta (0.5.3).** Está probada en emuladores con Android 10 y 16, pero esta versión aún no se ha probado en un móvil real. Todavía no hay APK para descargar: hay que [compilarla](#compilarla).
+
+## Qué puedes hacer
+
+- Crear servidores vanilla o con datapacks de Modrinth, clonarlos, importar mundos y hacer copias de seguridad.
+- Administrar jugadores, lista blanca, operadores, baneos y reglas desde la app o desde un panel web en tu Wi-Fi, protegido con PIN.
+- Ver en directo los TPS, la RAM, la temperatura, la batería y el gasto eléctrico.
+- Dejar el móvil encendido día y noche: apagado limpio con poca batería, protección por temperatura, modo noche y modo kiosco.
+
+No carga mods de Fabric, Forge ni NeoForge. Hay un prototipo aparte que ejecuta mods de Fabric: [qué se puede hacer y qué falta](docs/TRADUCTOR-MODS.md).
+
+## ¿Puedo usarla, copiarla o cambiarla?
+
+Sí. Puedes usar JS-Craft, hacer forks, cambiar el código y compartirlo, **siempre que dejes el aviso de autoría y la licencia**. Lo que **no se puede es venderla** ni usarla para ganar dinero. Así lo dice la licencia [PolyForm Noncommercial 1.0.0](LICENSE).
+
+## Compilarla
+
+Los guiones del motor son para Windows y buscan cada cosa en su carpeta habitual:
+
+| Qué | Cuál |
+|---|---|
+| JDK 21 | En `C:\Program Files\Java\jdk-21` |
+| Android SDK | Plataforma 34, NDK 28.2.13676358 y CMake 4.4.5, en `%LOCALAPPDATA%\Android\Sdk`. Gradle lo encuentra con `ANDROID_HOME` o `local.properties` |
+| Rust | `rustup toolchain install stable-x86_64-pc-windows-gnullvm`<br>`rustup target add aarch64-linux-android --toolchain stable-x86_64-pc-windows-gnullvm` |
+| LLVM-MinGW | `winget install MartinStorsjo.LLVM-MinGW.UCRT` |
+
+```powershell
+git clone https://github.com/Jowy05/JS-Craft.git
+cd JS-Craft
+
+# 1. El motor. No va en el repositorio y solo hay que compilarlo la primera vez
+git clone https://github.com/hthoene/soulshale.git native/soulshale
+git -C native/soulshale checkout aacfa73
+git -C native/soulshale apply ../android-port.patch
+powershell -NoProfile -ExecutionPolicy Bypass -File native/build-soulshale-android.ps1
+
+# 2. La app. Sale en app/build/outputs/apk/release/
+$env:JAVA_HOME = 'C:\Program Files\Java\jdk-21'
+.\gradlew.bat assembleRelease
+```
+
+- Sin el paso 1 la app también compila, pero ningún servidor arranca.
+- La APK se firma con la clave de depuración de tu PC, así que no se puede instalar encima de una compilada en otro.
+- Las pruebas unitarias se pasan con `.\gradlew.bat testDebugUnitTest`. Las que encienden el motor y meten jugadores-bot están en [tools/pruebas-en-vivo](tools/pruebas-en-vivo/LEEME.md).
+
+## Qué hay en cada carpeta
+
+| Carpeta | Qué hay |
+|---|---|
+| `app/` | La app, en Kotlin y con las vistas nativas de Android: sin Compose ni AndroidX, para gastar poca RAM |
+| `native/` | El parche que adapta Soulshale a Android y los guiones que lo compilan |
+| `native/experimentos/` | El prototipo para mods de Fabric. No forma parte de la app |
+| `tools/pruebas-en-vivo/` | Las pruebas con el motor encendido |
+| `docs/ESTADO.md` | Qué cambió en cada versión, las medidas y lo que falta |
+
+## Código de otros
+
+Estas partes conservan su propia licencia:
+
+- **Soulshale** (Apache-2.0, © 2026 Hannes Thöne): el motor y el código suyo que aparece en `native/android-port.patch`. [Licencia](app/src/main/assets/licenses/SOULSHALE-LICENSE.txt) y [avisos](app/src/main/assets/licenses/SOULSHALE-NOTICE.txt).
+- **Feather** (MIT, © 2013-2023 Cole Bemis): varios iconos. [Licencia](app/src/main/assets/licenses/FEATHER-LICENSE.txt).
+- **Prebake** (Apache-2.0, © 2026 TheLinuxSeal): un fichero del prototipo de mods, `Bucle.java`.
+- **Gradle Wrapper** (Apache-2.0): `gradlew`, `gradlew.bat` y `gradle/wrapper/`.
+
+JS-Craft no es un producto oficial de Minecraft. Mojang y Microsoft no lo han aprobado ni tienen relación con él. Para crear un servidor hay que aceptar el [EULA de Minecraft](https://aka.ms/MinecraftEULA).

@@ -1,0 +1,4 @@
+# Con saltos de línea de Windows, el parche del motor no se aplica y bash no ejecuta los guiones.
+*.patch  text eol=lf
+*.sh     text eol=lf
+gradlew  text eol=lf

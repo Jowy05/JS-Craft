@@ -1,3 +1,5 @@
+// Adaptado de Prebake (https://github.com/TheLinuxSeal/Prebake), Copyright 2026 TheLinuxSeal, licencia Apache-2.0.
+// Original: src/main/java/prebake/nativeimage/NativeLoopInvoker.java. Cambios: solo el paquete y el nombre de la clase.
 package jsc;
 
 import java.lang.reflect.InvocationHandler;
