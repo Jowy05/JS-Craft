@@ -1,5 +1,6 @@
 package dev.jowy05.jscraft.core
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -85,6 +86,11 @@ class ServerManager(
         @Volatile var emergencyStopping: Boolean = false,
         /** Sondeos seguidos sin respuesta; con el proceso vivo significa que el motor se ha colgado. */
         var silentPolls: Int = 0,
+        /** Han pedido un sondeo inmediato mientras había otro en marcha. */
+        var pollAgain: Boolean = false,
+        var lowMemoryPolls: Int = 0,
+        var lowMemoryLastMs: Long = 0L,
+        @Volatile var memoryThrottled: Boolean = false,
         @Volatile var killedAsHung: Boolean = false,
         @Volatile var thermalThrottled: Boolean = false,
         @Volatile var nightModeActive: Boolean = false,
@@ -112,6 +118,8 @@ class ServerManager(
     /** Servidores reservados entre pulsar «Iniciar» y tener el proceso: evita dos motores a la vez. */
     private val starting = ConcurrentHashMap.newKeySet<String>()
     private val pendingRestarts = ConcurrentHashMap<String, ScheduledFuture<*>>()
+    /** Parados un momento para copiarlos: el servicio sigue vivo (Android no dejaría abrirlo otra vez) y vuelven solos. */
+    private val pausedForCopy = ConcurrentHashMap.newKeySet<String>()
     private val stateLock = Any()
     private val crashHistory = ConcurrentHashMap<String, ArrayDeque<Long>>()
     private val dischargeSamplesMa = ArrayDeque<Int>()
@@ -129,6 +137,10 @@ class ServerManager(
     private var lastAutoResumeAttemptMs = 0L
     @Volatile
     var screenSaverActive = false
+    @Volatile
+    private var remoteViewerMs = 0L
+    /** Motivo del cierre anterior de la app, si no fue normal. */
+    private val lastAppExit: String? by lazy { AppExitReason.last(context) }
     private val designCapacityMah: Int by lazy { readDesignCapacityMah() }
 
     private val timeFmt = ThreadLocal.withInitial { SimpleDateFormat("HH:mm", Locale.getDefault()) }
@@ -144,11 +156,53 @@ class ServerManager(
     }
 
     fun addListener(l: Listener) {
-        listeners.addIfAbsent(l)
+        if (listeners.addIfAbsent(l)) pollAllNow()
     }
 
     fun removeListener(l: Listener) {
         listeners.remove(l)
+    }
+
+    /** Alguien mira el panel web: hay que sondear como si la app estuviera delante. */
+    fun noteRemoteViewer() {
+        val now = System.currentTimeMillis()
+        val wasAway = now - remoteViewerMs > REMOTE_VIEWER_MS
+        remoteViewerMs = now
+        if (wasAway) pollAllNow()
+    }
+
+    private fun pollAllNow() {
+        for ((id, inst) in running) pollNow(id, inst)
+    }
+
+    private fun pollNow(serverId: String, inst: RunningInstance) = synchronized(inst) {
+        inst.pollAgain = true
+        schedulePoll(serverId, inst, 0L)
+    }
+
+    private fun schedulePoll(serverId: String, inst: RunningInstance, delayMs: Long): Unit = synchronized(inst) {
+        inst.pollTask?.cancel(false)
+        if (running[serverId] !== inst) return
+        inst.pollTask = scheduler.schedule({
+            synchronized(inst) { inst.pollAgain = false }
+            // Una excepción aquí cancelaría el sondeo para siempre.
+            try {
+                pollInstance(serverId, inst)
+            } catch (_: Exception) {
+            }
+            synchronized(inst) { schedulePoll(serverId, inst, if (inst.pollAgain) 0L else nextPollDelayMs(serverId, inst)) }
+        }, delayMs, TimeUnit.MILLISECONDS)
+    }
+
+    private fun nextPollDelayMs(serverId: String, inst: RunningInstance): Long {
+        val st = getState(serverId)
+        return pollIntervalMs(
+            status = st.status,
+            players = st.onlineCount,
+            watched = (listeners.isNotEmpty() && !screenSaverActive) || System.currentTimeMillis() - remoteViewerMs < REMOTE_VIEWER_MS,
+            urgent = inst.silentPolls > 0 || inst.lowMemoryPolls > 0 ||
+                (st.onlineCount > 0 && (st.tps < 19.0 || inst.shutdownAtMs > 0L))
+        )
     }
 
     fun getState(serverId: String): ServerRuntimeState {
@@ -159,7 +213,8 @@ class ServerManager(
         )
     }
 
-    fun hasRunningServers(): Boolean = running.isNotEmpty() || starting.isNotEmpty() || pendingRestarts.isNotEmpty()
+    fun hasRunningServers(): Boolean =
+        running.isNotEmpty() || starting.isNotEmpty() || pendingRestarts.isNotEmpty() || pausedForCopy.isNotEmpty()
 
     fun activeServerIds(): List<String> = running.keys().toList()
 
@@ -279,18 +334,7 @@ class ServerManager(
                 }
 
                 // Schedule periodic state/control-socket polling
-                inst.pollTask = scheduler.scheduleWithFixedDelay(
-                    {
-                        // Una excepción aquí cancelaría el sondeo para siempre.
-                        try {
-                            pollInstance(serverId, inst)
-                        } catch (_: Exception) {
-                        }
-                    },
-                    1000,
-                    2500,
-                    TimeUnit.MILLISECONDS
-                )
+                schedulePoll(serverId, inst, 1000L)
             } catch (e: Exception) {
                 starting.remove(serverId)
                 failStart(serverId, "Error al iniciar: ${e.message}")
@@ -307,6 +351,9 @@ class ServerManager(
                 lastError = message,
                 consoleLines = (it.consoleLines + ConsoleLine(t, message)).takeLast(250)
             )
+        }
+        if (status == ServerStatus.ERROR) {
+            adminAlerts.webhook.serverStartFailed(serverId, repository.loadServer(serverId)?.name ?: serverId)
         }
     }
 
@@ -353,7 +400,7 @@ class ServerManager(
             } catch (_: Exception) {
                 -1
             }
-            inst.pollTask?.cancel(false)
+            synchronized(inst) { inst.pollTask?.cancel(false) }
             inst.controlClient?.close()
             inst.commandClient?.close()
             inst.bulkClient?.close()
@@ -362,9 +409,10 @@ class ServerManager(
             // El motor avisa «stopping» también cuando se cae: solo cuenta como parada la que se pidió.
             val wasStopping = inst.manualStop || inst.emergencyStopping
             val nowMs = System.currentTimeMillis()
+            val pausing = wasStopping && serverId in pausedForCopy
             val isScheduledRestart = code == SOULSHALE_RESTART_EXIT_CODE && !inst.manualStop && !inst.emergencyStopping
             // `/stop` desde la consola o el juego también es una parada querida.
-            if (code == 0 && !inst.emergencyStopping && prefs.wasServerRunningServerId == serverId) {
+            if (code == 0 && !inst.emergencyStopping && !pausing && prefs.wasServerRunningServerId == serverId) {
                 prefs.wasServerRunningServerId = null
             }
             // (De 128 en adelante lo mató una señal, casi siempre Android por falta de memoria: eso sí se reintenta.)
@@ -381,6 +429,7 @@ class ServerManager(
             val t = nowTime()
             updateState(serverId) { st ->
                 val msg = when {
+                    pausing -> "Parado un momento para hacer una copia"
                     isScheduledRestart -> "Reinicio de Soulshale en curso…"
                     inst.emergencyStopping -> "Apagado de emergencia por batería crítica"
                     wasStopping || code == 0 -> "Servidor detenido"
@@ -389,12 +438,14 @@ class ServerManager(
                     else -> exitReason(code, inst.killedAsHung)
                 }
                 val newStatus = when {
-                    isScheduledRestart || willWatchdogRestart -> ServerStatus.STARTING
+                    isScheduledRestart || willWatchdogRestart || pausing -> ServerStatus.STARTING
                     wasStopping || code == 0 -> ServerStatus.STOPPED
                     else -> ServerStatus.ERROR
                 }
                 st.copy(
                     status = newStatus,
+                    startPercent = if (pausing) 5 else st.startPercent,
+                    startStep = if (pausing) "Haciendo una copia de seguridad…" else st.startStep,
                     onlineCount = 0,
                     onlinePlayers = emptyList(),
                     serverRamMb = 0,
@@ -410,6 +461,17 @@ class ServerManager(
                     lastError = if (wasStopping || code == 0 || isScheduledRestart) null else msg,
                     activityEvents = (listOf(ActivityEvent(t, msg, kind = "stop")) + st.activityEvents).take(60),
                     consoleLines = (st.consoleLines + ConsoleLine(t, msg)).takeLast(250)
+                )
+            }
+            when {
+                pausing -> adminAlerts.webhook.serverPausedForCopy(serverId)
+                failedStart -> adminAlerts.webhook.serverStartFailed(serverId, inst.config.name)
+                else -> adminAlerts.webhook.serverClosed(
+                    serverId, inst.config.name,
+                    planned = wasStopping || code == 0 || isScheduledRestart,
+                    restarting = isScheduledRestart || willWatchdogRestart,
+                    criticalBattery = inst.emergencyStopping,
+                    reason = exitReason(code, inst.killedAsHung)
                 )
             }
             if (isScheduledRestart || willWatchdogRestart) {
@@ -452,6 +514,7 @@ class ServerManager(
         val left = leftMatch?.groupValues?.getOrNull(1)?.ifEmpty { null }
             ?: leftMatch?.groupValues?.getOrNull(2)?.ifEmpty { null }
         val relayMs = EngineLog.tunnelRelayMs(clean)
+        EngineLog.backupFailure(clean)?.let { adminAlerts.webhook.backupFailed(running[serverId]?.config?.name ?: serverId, it) }
 
         updateState(serverId) { st ->
             var next = st.copy(
@@ -500,7 +563,10 @@ class ServerManager(
                 adminAlerts.notifyPlayerEvent(serverId, srvName, left, joined = false, players.size, next.maxPlayers)
             }
             if (EngineLog.isDone(clean) && next.status != ServerStatus.ONLINE) {
-                running[serverId]?.reachedOnline = true
+                running[serverId]?.let {
+                    it.reachedOnline = true
+                    adminAlerts.webhook.serverOnline(serverId, it.config.name, it.startedAtMs)
+                }
                 next = next.copy(
                     status = ServerStatus.ONLINE,
                     startPercent = 100,
@@ -642,7 +708,10 @@ class ServerManager(
                 (if (players == 0) emptyList() else fetchOnlinePlayerNames(inst))?.let { reconcilePlayers(serverId, inst, it) }
             }
 
-            if (status == ServerStatus.ONLINE) inst.reachedOnline = true
+            if (status == ServerStatus.ONLINE) {
+                inst.reachedOnline = true
+                adminAlerts.webhook.serverOnline(serverId, inst.config.name, inst.startedAtMs)
+            }
             updateState(serverId) { st ->
                 // La respuesta puede llegar cuando el proceso ya ha terminado.
                 if (running[serverId] !== inst) return@updateState st
@@ -664,10 +733,13 @@ class ServerManager(
             ServerService.updateNotification(
                 context,
                 inst.config.name,
-                String.format(Locale.US, "%.1f TPS · %d/%d jugadores · %d MB", tps, players, maxPlayers, rssMb)
+                String.format(Locale.US, "%.1f TPS · %d/%d jugadores · %d MB", tps, players, maxPlayers, (rssMb + 5) / 10 * 10)
+                    .let { if (status == ServerStatus.SLEEPING) "Dormido · despierta al entrar alguien" else it }
             )
             maybeHandleLowBattery(serverId, inst, status, players, tel)
             maybeHandleThermalProtection(serverId, inst, status, players, tel)
+            adminAlerts.webhook.checkPhone(inst.config.name, tel)
+            maybeHandleMemoryPressure(serverId, inst, status, tel)
             maybeHandleNightMode(serverId, inst, status, players)
             maybeHandleShutdownTimer(serverId, inst, status, players)
             if (status == ServerStatus.ONLINE) {
@@ -688,7 +760,7 @@ class ServerManager(
             if (resp == null) handleSilentEngine(serverId, inst)
         }
 
-        mainHandler.post {
+        if (listeners.isNotEmpty()) mainHandler.post {
             for (l in listeners) l.onTelemetryUpdated(tel)
         }
     }
@@ -738,7 +810,7 @@ class ServerManager(
         val critPct = prefs.criticalBatteryShutdownPct
         if (!inst.emergencyStopping && shouldTriggerCriticalShutdown(
                 criticalThresholdPct = critPct,
-                isOnline = status == ServerStatus.ONLINE,
+                isOnline = status == ServerStatus.ONLINE || status == ServerStatus.SLEEPING,
                 plugged = powered,
                 pct = tel.batteryPct
             )
@@ -758,7 +830,8 @@ class ServerManager(
                         consoleLines = (st.consoleLines + ConsoleLine(t, msg)).takeLast(250)
                     )
                 }
-                bulkClient(serverId, inst)?.request("save", timeoutMs = 60_000)
+                // Dormido ya está todo guardado, y pedirlo lo despertaría.
+                if (status == ServerStatus.ONLINE) bulkClient(serverId, inst)?.request("save", timeoutMs = 60_000)
                 stopServer(serverId, clearResumeFlag = false)
             }
             return
@@ -856,7 +929,7 @@ class ServerManager(
                 )
             }
             ioExec.execute {
-                if (!inst.nightModeActive) restoreDistances(inst)
+                restoreDistances(inst)
                 if (inst.pregenPausedByHeat) {
                     inst.pregenPausedByHeat = false
                     quietCommand(inst, "soulshale pregen continue")
@@ -869,13 +942,37 @@ class ServerManager(
         }
     }
 
+    /** Antes de que Android cierre la app por falta de memoria, el servidor suelta parte de la suya. */
+    private fun maybeHandleMemoryPressure(serverId: String, inst: RunningInstance, status: ServerStatus, tel: DeviceTelemetry) {
+        if (status != ServerStatus.ONLINE) return
+        val now = System.currentTimeMillis()
+        if (tel.lowMemory) {
+            inst.lowMemoryPolls++
+            inst.lowMemoryLastMs = now
+        } else {
+            inst.lowMemoryPolls = 0
+        }
+        val action = evaluateMemoryAction(inst.memoryThrottled, inst.lowMemoryPolls, now - inst.lowMemoryLastMs)
+        if (action == "NONE") return
+        inst.memoryThrottled = action == "THROTTLE"
+        val event = if (inst.memoryThrottled) {
+            ActivityEvent(nowTime(), "Poca memoria en el móvil", "Visión reducida a 4 chunks para que Android no cierre el servidor", "stop")
+        } else {
+            ActivityEvent(nowTime(), "Memoria recuperada", "Distancia de visión restaurada", "start")
+        }
+        updateState(serverId) { st -> st.copy(activityEvents = (listOf(event) + st.activityEvents).take(60)) }
+        ioExec.execute { if (inst.memoryThrottled) reduceDistances(inst) else restoreDistances(inst) }
+    }
+
     private fun reduceDistances(inst: RunningInstance) {
         // Nunca subir una distancia que el usuario ya tenga más baja.
         if (inst.config.viewDistance > 4) quietCommand(inst, "soulshale config set performance.distances.view-distance 4")
         if (inst.config.simulationDistance > 3) quietCommand(inst, "soulshale config set performance.distances.simulation-distance 3")
     }
 
+    /** Calor, noche y memoria bajan las mismas distancias: solo se suben cuando ya no queda ningún motivo. */
     private fun restoreDistances(inst: RunningInstance) {
+        if (inst.thermalThrottled || inst.nightModeActive || inst.memoryThrottled) return
         quietCommand(inst, "soulshale config reset performance.distances.view-distance")
         quietCommand(inst, "soulshale config reset performance.distances.simulation-distance")
     }
@@ -975,7 +1072,7 @@ class ServerManager(
                 )
             }
             ioExec.execute {
-                if (!inst.thermalThrottled) restoreDistances(inst)
+                restoreDistances(inst)
             }
         }
     }
@@ -1015,7 +1112,8 @@ class ServerManager(
         status: ServerStatus,
         onlinePlayersCount: Int
     ) {
-        if (status != ServerStatus.ONLINE || inst.manualStop || inst.emergencyStopping) return
+        if (status != ServerStatus.ONLINE && status != ServerStatus.SLEEPING) return
+        if (inst.manualStop || inst.emergencyStopping) return
         val now = System.currentTimeMillis()
         if (onlinePlayersCount > 0) {
             inst.emptySinceMs = 0L
@@ -1065,7 +1163,7 @@ class ServerManager(
                         activityEvents = (listOf(ActivityEvent(t, "Apagado programado", reason, "stop")) + st.activityEvents).take(60)
                     )
                 }
-                bulkClient(serverId, inst)?.request("save", timeoutMs = 60_000)
+                if (status == ServerStatus.ONLINE) bulkClient(serverId, inst)?.request("save", timeoutMs = 60_000)
                 stopServer(serverId, clearResumeFlag = true)
             }
         }
@@ -1308,7 +1406,10 @@ class ServerManager(
             "sleep" -> updateState(serverId) { it.copy(status = ServerStatus.SLEEPING) }
             "wake" -> updateState(serverId) { it.copy(status = ServerStatus.ONLINE) }
             "stopping" -> updateState(serverId) { it.copy(status = ServerStatus.STOPPING) }
+            else -> return
         }
+        // Con la app en segundo plano el siguiente sondeo puede tardar 15 s.
+        pollNow(serverId, inst)
     }
 
     fun stopServer(serverId: String, clearResumeFlag: Boolean = true, onDone: (() -> Unit)? = null) {
@@ -1316,7 +1417,7 @@ class ServerManager(
             prefs.wasServerRunningServerId = null
         }
         // «Detener» durante «reiniciando en 5 s» cancela ese reinicio.
-        val cancelled = pendingRestarts.remove(serverId)?.cancel(false) == true
+        val cancelled = pendingRestarts.remove(serverId)?.cancel(false) == true || (clearResumeFlag && pausedForCopy.remove(serverId))
         val inst = running[serverId]
         if (inst == null) {
             if (cancelled) {
@@ -1387,7 +1488,7 @@ class ServerManager(
         updateState(targetId) { st ->
             st.copy(
                 activityEvents = (listOf(
-                    ActivityEvent(t, "Reanudado automáticamente", reason, "start")
+                    ActivityEvent(t, "Reanudado automáticamente", listOfNotNull(reason, lastAppExit).joinToString(" · "), "start")
                 ) + st.activityEvents).take(60)
             )
         }
@@ -1803,6 +1904,9 @@ class ServerManager(
                 )
             )
 
+            // 8. Por qué se cerró la app la última vez
+            lastAppExit?.let { items.add(HealthCheckItem("Cierre anterior", it.replaceFirstChar(Char::uppercase), HealthStatus.WARN)) }
+
             mainHandler.post { callback(items) }
         }
     }
@@ -1981,6 +2085,55 @@ class ServerManager(
             SafeFiles.deleteTree(stage)
             repository.release(serverId)
         }
+    }
+
+    /**
+     * Paquete completo de un servidor encendido y sin nadie dentro: lo para limpio, lo empaqueta en [dest] y
+     * lo vuelve a encender, haya ido bien o mal. Bloquea lo que tarde: nunca en el hilo principal.
+     */
+    fun exportBundlePaused(serverId: String, dest: File): Pair<Boolean, String> {
+        val inst = running[serverId] ?: return false to COPY_POSTPONED
+        // Se pregunta al motor: el último sondeo puede tener 15 s.
+        fun live() = commandClient(serverId, inst)?.request("state", timeoutMs = 5000)?.takeIf { it.optBoolean("ok", false) }
+        // Dormido ya está todo guardado, y pedirlo lo despertaría.
+        if (live()?.optString("state") != "asleep" &&
+            bulkClient(serverId, inst)?.request("save", timeoutMs = 120_000)?.optBoolean("ok", false) != true
+        ) {
+            return false to "El motor no ha podido guardar el mundo"
+        }
+        val now = live()
+        if (now == null || now.optInt("players", -1) != 0 || now.optString("state") == "starting" ||
+            inst.manualStop || inst.emergencyStopping || !pausedForCopy.add(serverId)
+        ) {
+            return false to COPY_POSTPONED
+        }
+        val before = running.keys + starting
+        val result = try {
+            ServerService.updateNotification(context, inst.config.name, "Haciendo una copia · vuelve en un momento")
+            stopServer(serverId, clearResumeFlag = false)
+            val exited = inst.process.waitFor(STOP_GRACE_S + 60, TimeUnit.SECONDS)
+            // El proceso ya no está; falta que se recoja su cierre y queden libres los ficheros.
+            val limit = System.currentTimeMillis() + 15_000L
+            while (running[serverId] === inst && System.currentTimeMillis() < limit) Thread.sleep(100)
+            if (exited && inst.process.exitValue() == 0) {
+                repository.exportFullServerBundle(serverId, dest)
+            } else {
+                // Lo cortó la app o Android: el mundo puede estar a medio escribir.
+                false to "El servidor no se cerró bien y no se copia un mundo a medias"
+            }
+        } catch (e: Exception) {
+            false to "No se pudo parar el servidor (${e.javaClass.simpleName})"
+        }
+        // Mientras tanto han podido pulsar «Detener» o encender otro servidor: entonces este se queda apagado.
+        if (serverId in pausedForCopy && (running.keys + starting - serverId).all { it in before }) {
+            startServer(serverId)
+        } else if (!repository.isServerActive(serverId)) {
+            updateState(serverId) { it.copy(status = ServerStatus.STOPPED) }
+            adminAlerts.webhook.serverStaysOff(serverId, inst.config.name)
+        }
+        pausedForCopy.remove(serverId)
+        stopServiceIfIdle()
+        return result
     }
 
     /** ZIP completo de una copia (una incremental es solo un índice: sus datos están repartidos). */
@@ -2394,8 +2547,17 @@ class ServerManager(
             batteryMethod = methodLabel,
             localIp = findLocalIp(),
             thermalStatus = readThermalStatus(),
-            batteryDraining = isDrainingWhilePlugged(plugged, pluggedPeakPct, pct)
+            batteryDraining = isDrainingWhilePlugged(plugged, pluggedPeakPct, pct),
+            lowMemory = isMemoryLow()
         )
+    }
+
+    private fun isMemoryLow(): Boolean = try {
+        ActivityManager.MemoryInfo().also {
+            (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it)
+        }.lowMemory
+    } catch (_: Exception) {
+        false
     }
 
     private fun readThermalStatus(): Int = try {
@@ -2493,7 +2655,7 @@ class ServerManager(
         val updated = synchronized(stateLock) {
             updater(getState(serverId)).also { states[serverId] = it }
         }
-        mainHandler.post {
+        if (listeners.isNotEmpty()) mainHandler.post {
             for (l in listeners) {
                 l.onServerStateChanged(serverId, updated)
             }
@@ -2503,9 +2665,12 @@ class ServerManager(
     private fun nowTime(): String = timeFmt.get()?.format(Date()) ?: "--:--"
 
     companion object {
+        const val COPY_POSTPONED = "Hay alguien dentro o el servidor no está listo: se copiará más tarde"
         const val LOW_BATTERY_THRESHOLD_PCT = 10
         const val RESUME_MIN_BATTERY_PCT = 15
         const val HUNG_ENGINE_POLLS = 30
+        const val REMOTE_VIEWER_MS = 15_000L
+        const val MEMORY_RECOVERY_MS = 3 * 60_000L
         const val LOW_BATTERY_ALERT_INTERVAL_MS = 10 * 60 * 1000L
         const val SOULSHALE_RESTART_EXIT_CODE = 75
         const val WATCHDOG_MAX_RESTARTS = 3
@@ -2562,6 +2727,7 @@ class ServerManager(
         fun startFailureReason(lines: List<ConsoleLine>, code: Int): String {
             val texts = lines.map { it.text }.filter { !it.startsWith(">") && !it.startsWith("Lanzando") }
             val hit = texts.lastOrNull { l -> listOf("cannot", "error", "failed", "invalid", "unsupported", "in use", "must be").any { l.contains(it, true) } }
+            hit?.let { EngineLog.brokenDatapack(it) }?.let { return "un datapack no es compatible con este motor ($it). Quítalo o actualízalo en Datapacks." }
             return (hit ?: texts.lastOrNull() ?: "código $code").take(220)
         }
 
@@ -2577,6 +2743,24 @@ class ServerManager(
         ): Boolean {
             if (criticalThresholdPct <= 0 || !isOnline || plugged) return false
             return pct in 1..criticalThresholdPct
+        }
+
+        /**
+         * Cada cuánto se pregunta al motor. Sin nadie mirando ni jugando basta con vigilar batería y calor:
+         * las entradas, salidas y paradas las avisa el propio motor al momento.
+         */
+        fun pollIntervalMs(status: ServerStatus, players: Int, watched: Boolean, urgent: Boolean): Long = when {
+            urgent || watched -> 2_500L
+            status != ServerStatus.ONLINE && status != ServerStatus.SLEEPING -> 2_500L
+            players > 0 -> 5_000L
+            else -> 15_000L
+        }
+
+        /** Dos lecturas seguidas para frenar y tres minutos sin apuros para volver. */
+        fun evaluateMemoryAction(throttled: Boolean, lowPolls: Int, msSinceLow: Long): String = when {
+            !throttled && lowPolls >= 2 -> "THROTTLE"
+            throttled && lowPolls == 0 && msSinceLow >= MEMORY_RECOVERY_MS -> "RESTORE"
+            else -> "NONE"
         }
 
         /** Enchufado y bajando de verdad: un solo punto de diferencia puede ser ruido del medidor. */

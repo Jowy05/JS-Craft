@@ -18,7 +18,11 @@ lc = subprocess.Popen(adb + ['logcat', '-v', 'raw', '-s', 'LIVE:I', 'AndroidRunt
 ins = subprocess.Popen(adb + ['shell', 'am', 'instrument', '-w', '-e', 'scenario', scen, *extras, 'dev.jowy05.jscraft.test/dev.jowy05.jscraft.live.EngineLiveRunner'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 bot = None; chat = []; res = []; threads = []
 def botreader(p):
-    for l in p.stdout: chat.append(l)
+    for l in p.stdout:
+        chat.append(l)
+        # Sin esto, un bot que no llega a entrar parece un fallo de la app.
+        m = re.search(r'"errors":(\{[^}]+\})', l)
+        if m: print('  (bot:', m.group(1)[:200] + ')', flush=True)
 def expect(name, sub):
     t = time.time() + 9
     while time.time() < t:
@@ -39,7 +43,8 @@ for line in lc.stdout:
         if a[0] == 'bots':
             print('  (pide bots', a[1], 'por el puerto', hport, 'pid', os.getpid(), ')', flush=True)
             n, port, *mas = a[1].split()  # [visión] [movimiento]
-            subprocess.run(adb + ['forward', f'tcp:{hport}', f'tcp:{port}'], stdout=subprocess.DEVNULL)
+            # Windows reserva tramos de puertos: si el elegido cae en uno, se prueba otro.
+            while subprocess.run(adb + ['forward', f'tcp:{hport}', f'tcp:{port}'], capture_output=True).returncode and hport < 65000: hport += 101
             bot = subprocess.Popen([BOT, '--host', '127.0.0.1', '--port', str(hport), '--movement', mas[1] if len(mas) > 1 else 'still', '--log-chat', '--view-distance', mas[0] if mas else '4'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf8', errors='replace')
             threading.Thread(target=botreader, args=(bot,), daemon=True).start()
             bot.stdin.write(f'target {n}\n'); bot.stdin.flush()

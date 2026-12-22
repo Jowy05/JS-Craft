@@ -1,5 +1,12 @@
-# Compila el mismo Soulshale (mismo commit y mismo port) para el emulador x86_64 de Android, y el jugador-bot.
+﻿# Compila el mismo Soulshale (mismo commit y mismo port) para el emulador x86_64 de Android, y el jugador-bot.
 # Trabaja sobre una copia: no toca native\soulshale. Solo para pruebas; la APK que se publica lleva el ARM64.
+# Con -Ndk, -CMake, -JavaHome y -RustToolchain se usan otras versiones instaladas.
+param(
+    [string]$Ndk = '28.2.13676358',
+    [string]$CMake = '4.4.5',
+    [string]$JavaHome = 'C:\Program Files\Java\jdk-21',
+    [string]$RustToolchain = 'stable-x86_64-pc-windows-gnullvm'
+)
 $ErrorActionPreference = 'Stop'
 $native = $PSScriptRoot
 $out = Join-Path $native 'emulador'
@@ -19,9 +26,9 @@ Edit-File 'crates\soulshale\Cargo.toml' "cfg(all(unix, target_arch = `"x86_64`")
 Edit-File 'crates\soulshale\Cargo.toml' "cfg(all(unix, not(target_arch = `"x86_64`")))" "cfg(all(unix, any(not(target_arch = `"x86_64`"), target_os = `"android`")))"
 Edit-File 'crates\soulshale\build.rs' 'if var("CARGO_CFG_TARGET_ARCH") == "x86_64" {' 'if var("CARGO_CFG_TARGET_ARCH") == "x86_64" && var("CARGO_CFG_TARGET_OS") != "android" {'
 
-$ndk = Join-Path $env:LOCALAPPDATA 'Android\Sdk\ndk\28.2.13676358'
+$ndk = Join-Path $env:LOCALAPPDATA "Android\Sdk\ndk\$Ndk"
 $b = Join-Path $ndk 'toolchains\llvm\prebuilt\windows-x86_64\bin'
-$env:PATH = (Join-Path $env:LOCALAPPDATA 'Android\Sdk\cmake\4.4.5\bin') + ";$b;$env:PATH"
+$env:PATH = (Join-Path $env:LOCALAPPDATA "Android\Sdk\cmake\$CMake\bin") + ";$b;$env:PATH"
 $env:ANDROID_NDK_HOME = $ndk
 $env:ANDROID_NDK_ROOT = $ndk
 $env:CC_x86_64_linux_android = "$b\x86_64-linux-android29-clang.cmd"
@@ -33,13 +40,13 @@ $env:CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS = '-C link-arg=-Wl,-z,max-page-
 $env:CMAKE_GENERATOR = 'Ninja'
 $env:CARGO_PROFILE_RELEASE_LTO = 'off'
 $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '16'
-$env:JAVA_HOME = 'C:\Program Files\Java\jdk-21'
+$env:JAVA_HOME = $JavaHome
 
-rustup target add x86_64-linux-android --toolchain stable-x86_64-pc-windows-gnullvm
+rustup target add x86_64-linux-android --toolchain $RustToolchain
 Set-Location $src
-cargo +stable-x86_64-pc-windows-gnullvm build --release --target x86_64-linux-android --features release-allocator --bin soulshale
+cargo "+$RustToolchain" build --release --target x86_64-linux-android --features release-allocator --bin soulshale
 if ($LASTEXITCODE -ne 0) { throw "Falló la compilación del motor ($LASTEXITCODE)" }
-cargo +stable-x86_64-pc-windows-gnullvm build --release -p loadbot
+cargo "+$RustToolchain" build --release -p loadbot
 if ($LASTEXITCODE -ne 0) { throw "Falló la compilación del bot ($LASTEXITCODE)" }
 New-Item -ItemType Directory -Force (Join-Path $out 'x86_64') | Out-Null
 & "$b\llvm-strip.exe" -o (Join-Path $out 'x86_64\libsoulshale.so') 'target\x86_64-linux-android\release\soulshale'

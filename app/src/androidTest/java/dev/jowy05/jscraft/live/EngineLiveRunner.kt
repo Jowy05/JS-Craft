@@ -143,6 +143,13 @@ class EngineLiveRunner : Instrumentation() {
                 "medir" -> medir()
                 "hung" -> hung()
                 "modrinth" -> modrinth()
+                "packs" -> packs()
+                "reposo" -> prepararReposo()
+                "wifi" -> wifi()
+                "sleep" -> sleep()
+                "pantallas" -> pantallas()
+                "copiaauto" -> copiaAuto()
+                "opciones" -> opciones()
                 "external" -> external()
                 "tuning" -> tuning()
                 "back" -> back()
@@ -512,7 +519,8 @@ class EngineLiveRunner : Instrumentation() {
         log("HOST stopbots")
         check("se va: vuelve el modo noche", waitFor(20_000) { sm.getState(id).nightModeActive })
         app.prefs.nightModeEnabled = false
-        check("al apagarlo se restaura", waitFor(12_000) { !sm.getState(id).nightModeActive } && waitFor(12_000) { !toml().contains("view-distance = 4") })
+        // Vacío y sin nadie mirando, la app consulta el motor cada 15 s.
+        check("al apagarlo se restaura", waitFor(25_000) { !sm.getState(id).nightModeActive } && waitFor(12_000) { !toml().contains("view-distance = 4") })
     }
 
     // --- Órdenes sobre un jugador justo después de entrar: ¿hacen efecto de verdad?
@@ -572,6 +580,141 @@ class EngineLiveRunner : Instrumentation() {
 
     private fun enginePid(): Int = File("/proc").listFiles()!!.firstOrNull { f -> try { File(f, "cmdline").readText().contains("libsoulshale") } catch (_: Exception) { false } }?.name?.toInt() ?: -1
 
+    /** El motor se duerme vacío, contesta a la lista de servidores sin despertar y se despierta con una orden. */
+    private fun sleep() {
+        val id = "zzz"; mk(id)
+        repo.loadServer(id)!!.let { repo.saveServer(it.copy(pauseWhenEmptySec = 5)) }
+        android.system.Os.setenv("SOULSHALE_PERFORMANCE__SLEEP__AFTER", "15", true)
+        try {
+            if (!startAndWait(id)) { check("arranca", false); return }
+            val pid = enginePid(); val ram = sm.getState(id).serverRamMb
+            check("se duerme", waitFor(90_000, 500) { sm.getState(id).status == ServerStatus.SLEEPING }, "${sm.getState(id).status}")
+            check("mismo proceso y casi sin RAM", waitFor(35_000, 500) { sm.getState(id).serverRamMb in 1..59 } && enginePid() == pid, "$ram → ${sm.getState(id).serverRamMb} MB")
+            val t = System.currentTimeMillis()
+            log("orden: " + cmd(id, "time query daytime"))
+            check("despierta con una orden", waitFor(30_000, 100) { sm.getState(id).status == ServerStatus.ONLINE }, "${System.currentTimeMillis() - t} ms")
+            check("vuelve a dormirse", waitFor(90_000, 500) { sm.getState(id).status == ServerStatus.SLEEPING })
+            check("un jugador lo despierta y entra", bots(id, 1, 25565), "${sm.getState(id).status}")
+            log("HOST stopbots")
+            check("al irse vuelve a dormirse", waitFor(120_000, 500) { sm.getState(id).status == ServerStatus.SLEEPING })
+            stopAndWait(id)
+            check("se detiene dormido", waitFor(8000) { !repo.isServerActive(id) }, "${sm.getState(id).status}")
+        } finally {
+            android.system.Os.unsetenv("SOULSHALE_PERFORMANCE__SLEEP__AFTER")
+        }
+    }
+
+    /** Las opciones de server.properties llegan al motor y sobreviven a su reescritura. */
+    private fun opciones() {
+        val id = "opc"; mk(id); val f = File(repo.serverDir(id), "server.properties"); val vp = dev.jowy05.jscraft.core.VanillaProperties
+        check("primer arranque", startAndWait(id)); stopAndWait(id)
+        val wanted = mapOf("allow-flight" to "true", "force-gamemode" to "true", "hide-online-players" to "true", "player-idle-timeout" to "7",
+            "rate-limit" to "500", "network-compression-threshold" to "512", "max-world-size" to "5000", "entity-broadcast-range-percentage" to "80",
+            "max-chained-neighbor-updates" to "50000", "max-tick-time" to "30000", "region-file-compression" to "lz4", "bug-report-link" to "https://example.com/fallos",
+            "generator-settings" to """{"layers":[{"block":"stone","height":3}],"biome":"plains"}""", "initial-enabled-packs" to "vanilla,trade_rebalance")
+        vp.write(f, wanted)
+        check("arranca con las opciones cambiadas", startAndWait(id))
+        check("el motor no las deshace", wanted.all { (k, v) -> vp.read(f)[k] == v }, wanted.filter { (k, v) -> vp.read(f)[k] != v }.map { (k, v) -> "$k: $v → ${vp.read(f)[k]}" }.joinToString())
+        check("entra un jugador", bots(id, 1, 25565)); log("HOST stopbots")
+        check("inactividad en vivo", cmd(id, vp.liveCommand("player-idle-timeout", "9")!!).also { log("orden: $it") }.isNotEmpty() && waitFor(5000) { vp.read(f)["player-idle-timeout"] == "9" }, "${vp.read(f)["player-idle-timeout"]}")
+        captura(id, dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage.VANILLA_PROPERTIES)
+        stopAndWait(id)
+    }
+
+    /** Copia automática con el servidor encendido: parar limpio, empaquetar y volver. Sin tocar carpetas del usuario. */
+    private fun copiaAuto() {
+        val id = "cauto"; mk(id); val zip = File(app.cacheDir, "cauto.zip")
+        fun vuelve() = waitFor(60_000) { sm.getState(id).status == ServerStatus.ONLINE }
+        if (!startAndWait(id)) { check("arranca", false); return }
+        cmd(id, "setblock 0 200 0 diamond_block"); cmd(id, "scoreboard objectives add prueba dummy")
+        var pid = enginePid(); var t = System.currentTimeMillis()
+        val r = sm.exportBundlePaused(id, zip)
+        check("copia con el servidor encendido", r.first && zip.length() > 0, "${r.second} · ${zip.length() / 1024} KB")
+        check("vuelve solo", vuelve() && enginePid() != pid, "${System.currentTimeMillis() - t} ms fuera")
+        check("el ZIP está entero", ZipFile(zip).use { z -> z.entries().asSequence().sumOf { e -> z.getInputStream(e).use { it.readBytes().size.toLong() } } } > 0)
+        check("un jugador entra", bots(id, 1, 25565)); pid = enginePid(); zip.delete()
+        val r2 = sm.exportBundlePaused(id, zip)
+        check("con alguien dentro no toca nada", !r2.first && r2.second == ServerManager.COPY_POSTPONED && enginePid() == pid && sm.getState(id).onlineCount == 1 && !zip.exists(), r2.second)
+        log("HOST stopbots"); waitFor(20_000) { sm.getState(id).onlineCount == 0 }; Thread.sleep(2000)
+        // «Detener» en mitad de la copia: se queda apagado.
+        val done = CountDownLatch(1)
+        Thread { sm.exportBundlePaused(id, zip); done.countDown() }.start()
+        waitFor(30_000, 5) { !sm.activeServerIds().contains(id) }
+        sm.stopServer(id); done.await(90, TimeUnit.SECONDS); Thread.sleep(8000)
+        check("«Detener» durante la copia lo deja apagado", !repo.isServerActive(id) && sm.getState(id).status == ServerStatus.STOPPED, "${sm.getState(id).status}")
+        // Dormido
+        android.system.Os.setenv("SOULSHALE_PERFORMANCE__SLEEP__AFTER", "15", true)
+        try {
+            repo.loadServer(id)!!.let { repo.saveServer(it.copy(pauseWhenEmptySec = 5)) }
+            startAndWait(id); check("se duerme", waitFor(90_000, 500) { sm.getState(id).status == ServerStatus.SLEEPING }); zip.delete()
+            val r3 = sm.exportBundlePaused(id, zip)
+            check("copia estando dormido", r3.first && zip.length() > 0, r3.second); check("y vuelve", vuelve())
+        } finally { android.system.Os.unsetenv("SOULSHALE_PERFORMANCE__SLEEP__AFTER") }
+        stopAndWait(id)
+        // Lo que vale de una copia es que arranque y traiga lo que había.
+        val imp = java.io.FileInputStream(zip).use { repo.importFullServerBundleFromStream(it) }; zip.delete()
+        val newId = imp.first?.id; check("la copia se importa", newId != null, imp.second)
+        if (newId != null) {
+            check("arranca y trae lo guardado", startAndWait(newId) && cmd(newId, "scoreboard objectives list").joinToString().contains("prueba"))
+            stopAndWait(newId); repo.deleteServer(newId)
+        }
+        check("sin webhook no hay avisos", !app.adminAlerts.webhook.enabled)
+    }
+
+    /** Abre todas las pantallas de un servidor, parado y en marcha: ninguna debe cerrar la app. */
+    private fun pantallas() {
+        val id = "pant"; mk(id)
+        for (on in listOf(false, true)) {
+            if (on && !startAndWait(id)) { check("arranca", false); return }
+            for (page in dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage.entries) captura(id, page)
+        }
+        stopAndWait(id)
+        val act = startActivitySync(android.content.Intent(app, dev.jowy05.jscraft.ui.WebhookAlertsActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        Thread.sleep(1500); guardarVentana(act, "WEBHOOK"); check("se dibuja Avisos en Discord", File(app.filesDir, "captura-WEBHOOK.png").length() > 10_000)
+    }
+
+    private fun guardarVentana(act: Activity, name: String) = runOnMainSync {
+        val v = act.window.decorView
+        val b = android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)
+        v.draw(android.graphics.Canvas(b))
+        File(app.filesDir, "captura-$name.png").outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, it) }
+        act.finish()
+    }
+
+    /** Dibuja solo la ventana de la app, nunca la pantalla del móvil. */
+    private fun captura(id: String, page: dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage) {
+        val act = startActivitySync(android.content.Intent(app, dev.jowy05.jscraft.ui.ServerDetailActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(dev.jowy05.jscraft.ui.ServerDetailActivity.EXTRA_SERVER_ID, id)) as dev.jowy05.jscraft.ui.ServerDetailActivity
+        runOnMainSync { act.openSubPage(page) }; Thread.sleep(1500)
+        guardarVentana(act, page.name)
+        check("se dibuja ${page.title}", File(app.filesDir, "captura-${page.name}.png").length() > 10_000)
+    }
+
+    /** Coge cada tipo de bloqueo Wi-Fi durante 20 s; el guion del PC mira cuál aplica Android con la pantalla apagada. */
+    @Suppress("DEPRECATION")
+    private fun wifi() {
+        val wm = app.getSystemService(android.content.Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+        for ((name, mode) in listOf("ALTO_RENDIMIENTO" to 3, "BAJA_LATENCIA" to 4)) {
+            val l = wm.createWifiLock(mode, "JS-Craft::Prueba").apply { setReferenceCounted(false); acquire() }
+            log("COGIDO $name"); Thread.sleep(20_000); l.release(); log("SOLTADO $name"); Thread.sleep(3000)
+        }
+        check("fin", true)
+    }
+
+    /** Deja creado el servidor «reposo», con los ajustes de fábrica, para que reposo.py lo encienda sin instrumentación. */
+    private fun prepararReposo() {
+        val id = "reposo"; File(repo.serverDir(id), "cache").let { if (it.exists()) it.delete() }; repo.serverDir(id).deleteRecursively()
+        val t = DeviceTuning.forThisDevice(sm.readDeviceTelemetry().totalRamMb)
+        repo.saveServer(ServerConfig(id = id, name = "Reposo", onlineMode = false, tunnelEnabled = false, seed = "12345", maxPlayers = 20,
+            viewDistance = t.viewDistance, simulationDistance = t.simulationDistance, computeThreads = t.computeThreads))
+        check("arranca", startAndWait(id)); stopAndWait(id)
+        // La app lo reanuda sola al abrirse, como tras un corte.
+        app.prefs.autoResumeOnPowerOrWifi = true
+        app.prefs.wasServerRunningServerId = id
+        Thread.sleep(1000)
+    }
+
     // --- Descarga real de Modrinth con su SHA-512, y arranque con el pack puesto
     private fun modrinth() {
         val id = "mod"; mk(id)
@@ -586,6 +729,26 @@ class EngineLiveRunner : Instrumentation() {
         check("arranca con el pack", startAndWait(id))
         val list = cmd(id, "datapack list enabled").joinToString(" ")
         check("el motor lo carga", before.keys.any { list.contains(it) }, list)
+    }
+
+    /** Los diez datapacks recomendados: juntos, y Towns and Towers solo, que es el que viene marcado. */
+    private fun packs() {
+        for ((id, list) in listOf(
+            "packdef" to ModrinthCatalog.TOP_10_PACKS.filter { it.defaultSelected },
+            "packall" to ModrinthCatalog.TOP_10_PACKS
+        )) {
+            mk(id); val dp = File(repo.serverDir(id), "world/datapacks").apply { mkdirs() }
+            for (p in list) { val r = ModrinthCatalog.downloadPack(p, dp); check("$id: baja ${p.slug}", r.first, r.second) }
+            check("$id: arranca con ${list.size}", startAndWait(id), sm.getState(id).lastError ?: "")
+            val on = cmd(id, "datapack list enabled").joinToString(" ")
+            check("$id: están todos cargados", list.all { on.contains(it.fileName) }, on.take(200))
+            check("$id: entra un jugador", bots(id, 1, 25565)); Thread.sleep(15_000)
+            check("$id: sigue en pie", sm.getState(id).status == ServerStatus.ONLINE && sm.getState(id).onlineCount == 1)
+            // Con el jugador ya fuera: buscar una estructura ocupa el motor, y con él la entrada de jugadores.
+            log("$id: ${sm.getState(id).tps} TPS, ${sm.getState(id).msptMean} ms, ${sm.getState(id).serverRamMb} MB"); log("HOST stopbots")
+            check("$id: genera aldeas", cmd(id, "locate structure #minecraft:village").joinToString(" ").also { log(it) }.contains("nearest", true))
+            stopAndWait(id); waitFor(5000) { !repo.isServerActive(id) }
+        }
     }
 
     /** Copia externa con el selector de Android de verdad, en Documents/JSCraft-prueba: la crea y la borra al acabar. */
@@ -624,7 +787,11 @@ class EngineLiveRunner : Instrumentation() {
         // El selector se abre ya en la carpeta de prueba: no se recorre nada del dueño del móvil.
         val start = android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents/JSCraft-prueba")
         check("se ve el botón", row("Guardar copia fuera de la app").let { waitFor(5000) { uiAutomation.rootInActiveWindow?.packageName?.let { p -> p != app.packageName } == true } })
-        uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK); Thread.sleep(1500)
+        // El selector recuerda la última carpeta: ahí «Atrás» sube un nivel, y solo se cierra al llegar arriba.
+        check("«Atrás» cierra el selector", (1..6).any {
+            uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+            waitFor(1500) { uiAutomation.rootInActiveWindow?.packageName == app.packageName }
+        })
         runOnMainSync { act.startActivityForResult(ext.pickFolderIntent().putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, start), 405) }
         check("selector: usar esta carpeta", tapSystem(dialog = false))
         check("selector: permitir", tapSystem(dialog = true))
@@ -641,6 +808,18 @@ class EngineLiveRunner : Instrumentation() {
         check("la copia se importa", cfg != null, msg)
         if (cfg != null) { check("y el servidor recuperado arranca", startAndWait(cfg.id)); stopAndWait(cfg.id); waitFor(3000) { !repo.isServerActive(cfg.id) }; if (cfg.id != id) repo.deleteServer(cfg.id) }
         check("con el servidor en marcha se niega", startAndWait(id) && !ext.backupNow(id).ok)
+        // Copia automática de verdad: la lanza Android, con el servidor encendido y vacío.
+        val prefs = app.getSharedPreferences("jscraft_external_backups", 0)
+        fun pendiente() { prefs.edit().remove("last_ok_$id").commit(); app.autoBackups.setPeriod(id, dev.jowy05.jscraft.core.AutoBackupPeriod.DAILY) }
+        val last = ext.listBackups(id)!!.first().file.name; val pid = enginePid()
+        pendiente(); log("HOST adb cmd jobscheduler run -f dev.jowy05.jscraft 7001")
+        check("automática: Android la hace sola", waitFor(200_000, 500) { app.autoBackups.lastOkMs(id) > 0 } && ext.listBackups(id)!!.first().file.name != last, "${app.autoBackups.lastError(id)}")
+        check("automática: el servidor vuelve", waitFor(30_000) { sm.getState(id).status == ServerStatus.ONLINE } && enginePid() != pid)
+        check("automática: respeta el límite", ext.listBackups(id)?.size == 2)
+        check("entra un jugador", bots(id, 1, 25565)); val pid2 = enginePid(); Thread.sleep(3000)
+        pendiente(); log("HOST adb cmd jobscheduler run -f dev.jowy05.jscraft 7001"); Thread.sleep(140_000)
+        check("automática: con alguien dentro espera", app.autoBackups.lastOkMs(id) == 0L && enginePid() == pid2 && sm.getState(id).onlineCount == 1 && app.autoBackups.lastError(id) == null)
+        log("HOST stopbots"); app.autoBackups.setPeriod(id, dev.jowy05.jscraft.core.AutoBackupPeriod.OFF)
         ext.clearFolder(); ext.keep = ExternalBackups.DEFAULT_KEEP
         act.finish(); shell("rm -rf $EXTERNAL_TEST_DIR")
     }
@@ -805,7 +984,8 @@ class EngineLiveRunner : Instrumentation() {
             base.copy(
                 viewDistance = if (view > 0) view else auto.viewDistance,
                 simulationDistance = if (sim > 0) sim else auto.simulationDistance,
-                computeThreads = if (threads > 0) threads else auto.computeThreads
+                computeThreads = if (threads > 0) threads else auto.computeThreads,
+                profile = dev.jowy05.jscraft.model.ServerProfile.entries.firstOrNull { p -> p.key == args.getString("perfil") } ?: base.profile
             )
         }
         // ui=1: como lo haría una persona, con la app a la vista al pulsar «Iniciar» y cerrándola después.
@@ -820,7 +1000,7 @@ class EngineLiveRunner : Instrumentation() {
         fun cpus() = proc("status").lines().firstOrNull { it.startsWith("Cpus_allowed_list") }?.substringAfter(":")?.trim()
         val pm = app.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
         fun thermal() = if (android.os.Build.VERSION.SDK_INT >= 29) pm.currentThermalStatus else -1
-        log("CONFIG visión=${c.viewDistance} simulación=${c.simulationDistance} hilos=${c.computeThreads} memoria=${sm.computeAutoMemoryBudgetMb()} MB")
+        log("CONFIG perfil=${c.profile.key} visión=${c.viewDistance} simulación=${c.simulationDistance} hilos=${c.computeThreads} memoria=${sm.computeAutoMemoryBudgetMb()} MB")
         log("MOTOR cpus=${cpus()} cpuset=${proc("cpuset").trim()} oom=${proc("oom_score_adj").trim()}")
         if (screen != null) {
             screen.finish(); Thread.sleep(4000)

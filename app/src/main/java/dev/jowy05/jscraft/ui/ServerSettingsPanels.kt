@@ -929,6 +929,20 @@ class ServerSettingsPanels(
             })
             list.addView(Ui.divider(activity))
 
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_clock,
+                "Dormir sin jugadores",
+                "Suelta casi toda la RAM y despierta al entrar alguien. Con el túnel o Bedrock activos no se duerme.",
+                trailingText = if (draft.sleepWhenEmptyMin > 0) "${draft.sleepWhenEmptyMin} min" else "Nunca",
+                showChevron = false
+            ) {
+                editTextDialog("Minutos vacío antes de dormirse (0 = nunca)", draft.sleepWhenEmptyMin.toString(), numeric = true) { v ->
+                    v.toIntOrNull()?.coerceIn(0, 1440)?.let { draft = draft.copy(sleepWhenEmptyMin = it); rebuild() }
+                }
+            })
+            list.addView(Ui.divider(activity))
+
             list.addView(Ui.switchRow(activity, R.drawable.ic_database, "Liberar caché en reposo", "Activado (60 s)", "Desactivado", draft.releaseWhenEmpty) {
                 draft = draft.copy(releaseWhenEmpty = it)
             })
@@ -1465,6 +1479,8 @@ class ServerSettingsPanels(
                     if (r.needsFolder) activity.launchBackupFolderPicker()
                 }
             })
+            list.addView(Ui.divider(activity))
+            list.addView(AutoBackupRow.build(activity, cfg.id, folder != null, { activity.launchBackupFolderPicker() }) { rebuild() })
             list.addView(Ui.divider(activity))
             if (folder != null) {
                 list.addView(Ui.navRow(activity, R.drawable.ic_database, "Cambiar carpeta de copias", "Las copias que ya haya en «$folderName» no se borran") {

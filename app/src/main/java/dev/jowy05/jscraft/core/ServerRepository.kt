@@ -172,6 +172,7 @@ class ServerRepository(private val context: Context) {
             manualMemoryMb = j.optInt("manualMemoryMb", 768).coerceIn(128, 8192),
             pauseWhenEmptySec = j.optInt("pauseWhenEmptySec", 60).coerceIn(0, 86400),
             releaseWhenEmpty = j.optBoolean("releaseWhenEmpty", true),
+            sleepWhenEmptyMin = j.optInt("sleepWhenEmptyMin", 10).coerceIn(0, 1440),
             worldFormat = WorldFormat.entries.firstOrNull { it.key == j.optString("worldFormat") }
                 ?: WorldFormat.SOULSHALE,
             backupIntervalMin = j.optInt("backupIntervalMin", 0).coerceIn(0, 10080),
@@ -261,6 +262,7 @@ class ServerRepository(private val context: Context) {
         put("manualMemoryMb", config.manualMemoryMb)
         put("pauseWhenEmptySec", config.pauseWhenEmptySec)
         put("releaseWhenEmpty", config.releaseWhenEmpty)
+        put("sleepWhenEmptyMin", config.sleepWhenEmptyMin)
         put("worldFormat", config.worldFormat.key)
         put("backupIntervalMin", config.backupIntervalMin)
         put("backupKeep", config.backupKeep)
@@ -375,7 +377,8 @@ class ServerRepository(private val context: Context) {
                 "memory" to "${if (c.autoMemory) 0 else c.manualMemoryMb.coerceIn(128, 8192)}"
             ),
             "performance.memory" to linkedMapOf("release-when-empty" to if (c.releaseWhenEmpty) "60" else str("disabled")),
-            "performance.sleep" to linkedMapOf("after" to str("disabled")),
+            // Con el túnel o Bedrock activos el motor no se duerme: nadie podría entrar.
+            "performance.sleep" to linkedMapOf("after" to if (c.sleepWhenEmptyMin > 0) "${c.sleepWhenEmptyMin.coerceIn(1, 1440) * 60}" else str("disabled")),
             "storage" to linkedMapOf("world-format" to str(c.worldFormat.key)),
             "backup" to linkedMapOf(
                 "interval" to if (c.backupIntervalMin > 0) "${c.backupIntervalMin.coerceIn(1, 10080)}" else str("disabled"),

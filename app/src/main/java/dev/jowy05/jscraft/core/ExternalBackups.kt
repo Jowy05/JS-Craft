@@ -68,7 +68,14 @@ class ExternalBackups(private val context: Context, private val repository: Serv
         }
     }
 
-    fun backupNow(serverId: String): ExternalBackupResult {
+    /** Cuándo se guardó la última copia desde este móvil, a mano o automática; 0 si nunca. */
+    fun lastOkMs(serverId: String): Long = sp.getLong("last_ok_$serverId", 0L)
+
+    /** [export] crea el paquete completo en el fichero que recibe; lo normal es con el servidor ya detenido. */
+    fun backupNow(
+        serverId: String,
+        export: (File) -> Pair<Boolean, String> = { repository.exportFullServerBundle(serverId, it) }
+    ): ExternalBackupResult {
         if (!ServerRepository.isValidServerId(serverId)) return ExternalBackupResult(false, "ID de servidor inválido")
         val uri = folderUri ?: return ExternalBackupResult(false, "Elige antes una carpeta para las copias", needsFolder = true)
         if (!hasFolderAccess()) {
@@ -88,8 +95,9 @@ class ExternalBackups(private val context: Context, private val repository: Serv
                 serverId = serverId,
                 keep = keep,
                 nowMs = System.currentTimeMillis(),
-                tempZip = File(tempDir, "$serverId.zip")
-            ) { repository.exportFullServerBundle(serverId, it) }
+                tempZip = File(tempDir, "$serverId.zip"),
+                export = export
+            ).also { if (it.ok) sp.edit().putLong("last_ok_$serverId", System.currentTimeMillis()).apply() }
         } finally {
             running.set(false)
         }
@@ -110,5 +118,6 @@ class ExternalBackups(private val context: Context, private val repository: Serv
         private const val ACCESS_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         /** Común a todas las instancias: comparten carpeta temporal. */
         private val running = AtomicBoolean(false)
+        val isBusy: Boolean get() = running.get()
     }
 }
