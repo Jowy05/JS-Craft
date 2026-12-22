@@ -73,7 +73,7 @@ varios se podrían arreglar uno a uno.
   sistema antiguo (ModLauncher) y comparte los parches de Fabric. Forge sí lo usa todavía. Sin probar.
 
 ## Propuesta
-1. **Prueba en el móvil** (corta): pasar el prototipo por `adb` al 8T y al 11 Pro 5G y medir RAM, ms por ciclo y temperatura con
+1. **Prueba en el móvil** (corta): pasar el prototipo por `adb` a un móvil con 4 GB y a otro más potente y medir RAM, ms por ciclo y temperatura con
    1 y 3 jugadores. Decide si merece la pena en cada uno.
 2. **0.7.0 «Servidor con mods» (Fabric)**: crear servidor → tipo Fabric, buscar mods en Modrinth, traducir y lanzar.
 3. Después, ampliar mods compatibles y mirar NeoForge.

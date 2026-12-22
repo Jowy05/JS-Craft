@@ -1428,7 +1428,7 @@ class ServerSettingsPanels(
                 activity,
                 R.drawable.ic_server_stack,
                 "Exportar servidor completo (.zip)",
-                "Para migrar al 11 Pro 5G u otro móvil (mundo + config + datapacks + waypoints + ops + icono)"
+                "Para pasarlo a otro móvil (mundo + config + datapacks + waypoints + ops + icono)"
             ) {
                 if (app.repository.isServerActive(cfg.id)) {
                     Toast.makeText(activity, "Detén el servidor primero para exportar una migración limpia", Toast.LENGTH_LONG).show()
@@ -1454,7 +1454,11 @@ class ServerSettingsPanels(
 
             val external = ExternalBackups(app, app.repository)
             val folder = external.folderUri?.takeIf { external.hasFolderAccess() }
-            val folderName = folder?.lastPathSegment?.substringAfterLast(':')?.ifEmpty { null } ?: "carpeta elegida"
+            val folderName = when (val last = folder?.lastPathSegment?.substringAfterLast(':')) {
+                null, "" -> "carpeta elegida"
+                "downloads" -> "Descargas" // Así se llama por dentro en Android 10
+                else -> last
+            }
             list.addView(Ui.navRow(
                 activity,
                 R.drawable.ic_save,

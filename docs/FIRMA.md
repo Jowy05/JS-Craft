@@ -9,7 +9,7 @@ Android solo deja actualizar una app si la versión nueva lleva **la misma firma
 Antes de desinstalar, con cada servidor:
 
 1. Detén el servidor.
-2. Descarga **Servidor completo (.zip)** desde el panel web local, en el navegador de un PC. O usa **Ajustes → Copias y migración → Exportar servidor completo** y **copia el `.zip` fuera de la carpeta de la app**, por ejemplo al PC.
+2. Descarga **Servidor completo (.zip)** desde el panel web local, en el navegador de un PC. O usa **Ajustes → Copias y migración → Exportar servidor completo** y **copia el `.zip` fuera de la carpeta de la app**, por ejemplo al PC. Desde la `0.6.0` vale también **Guardar copia fuera de la app**, en esa misma pantalla: ya lo deja en otra carpeta.
 3. Comprueba que el `.zip` está fuera del móvil y que se abre.
 
 Después desinstala, instala la versión nueva y recupera cada uno con **Importar servidor completo (.zip)**, en los ajustes de la app.

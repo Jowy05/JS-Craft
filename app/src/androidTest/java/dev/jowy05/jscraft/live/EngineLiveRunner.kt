@@ -152,6 +152,7 @@ class EngineLiveRunner : Instrumentation() {
                 "opciones" -> opciones()
                 "external" -> external()
                 "tuning" -> tuning()
+                "back" -> back()
                 else -> check("escenario desconocido", false, sc)
             }
         } catch (t: Throwable) {
@@ -257,6 +258,8 @@ class EngineLiveRunner : Instrumentation() {
             val r = await(60, false to "") { cb -> sm.createBackup(id, null) { o, m -> cb(o to m) } }
             check("copia $i", r.first, r.second); Thread.sleep(1100)
         }
+        val shown = sm.getState(id).activityEvents.filter { it.kind == "backup" }
+        check("cada copia sale una vez y sin rutas internas", shown.size == 3 && shown.none { it.subtitle.orEmpty().contains('/') }, shown.map { it.subtitle }.toString())
         stopAndWait(id)
         val dir = File(repo.serverDir(id), "backups")
         log("backups/: " + dir.listFiles()?.joinToString { it.name })
@@ -512,8 +515,8 @@ class EngineLiveRunner : Instrumentation() {
         log("HOST expect saludo-en-modo-noche|confiar en JS-Servers")
         check("vuelve a la normalidad", waitFor(12_000) { !sm.getState(id).nightModeActive } && waitFor(12_000) { !toml().contains("view-distance = 4") }, toml().lines().filter { it.contains("distance") }.toString())
         check("sigue conectado y consta su entrada", sm.getState(id).onlinePlayers == listOf("bot00000") && sm.getState(id).activityEvents.count { it.title.contains("se ha conectado") } == 1, sm.getState(id).activityEvents.map { it.title }.toString())
-        // El saludo sale 1,2 s después de entrar: si se va antes, no lo ve.
-        Thread.sleep(4000); log("HOST stopbots")
+        Thread.sleep(4000) // El saludo llega unos segundos después de entrar: si el bot se va antes, no lo ve.
+        log("HOST stopbots")
         check("se va: vuelve el modo noche", waitFor(20_000) { sm.getState(id).nightModeActive })
         app.prefs.nightModeEnabled = false
         // Vacío y sin nadie mirando, la app consulta el motor cada 15 s.
@@ -748,9 +751,11 @@ class EngineLiveRunner : Instrumentation() {
         }
     }
 
-    /** Copia externa con el selector de Android de verdad. El guion del PC crea antes Documents/JSCraft-prueba. */
+    /** Copia externa con el selector de Android de verdad, en Documents/JSCraft-prueba: la crea y la borra al acabar. */
     private fun external() {
         val id = "ext"; mk(id)
+        fun shell(c: String) = android.os.ParcelFileDescriptor.AutoCloseInputStream(uiAutomation.executeShellCommand(c)).use { it.readBytes() }
+        shell("mkdir -p $EXTERNAL_TEST_DIR")
         app.getSharedPreferences("jscraft_external_backups", 0).edit().clear().commit()
         check("arranca y crea mundo", startAndWait(id)); stopAndWait(id); waitFor(3000) { !repo.isServerActive(id) }
         val act = startActivitySync(android.content.Intent(app, dev.jowy05.jscraft.ui.ServerDetailActivity::class.java)
@@ -768,12 +773,14 @@ class EngineLiveRunner : Instrumentation() {
             }
             return ok
         }
-        fun tapSystem(vararg texts: String): Boolean = waitFor(8000, 300) {
+        // Por identificador y no por texto: cambia con el idioma y entre Android 10 («Permitir acceso a…») y 11 («Usar esta carpeta»).
+        uiAutomation.serviceInfo = uiAutomation.serviceInfo.apply { flags = flags or android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS }
+        fun tapSystem(dialog: Boolean): Boolean = waitFor(8000, 300) {
             val root = uiAutomation.rootInActiveWindow ?: return@waitFor false
             if (root.packageName == app.packageName) return@waitFor false
-            var n = texts.asSequence().flatMap { t -> root.findAccessibilityNodeInfosByText(t).filter { it.text?.toString().equals(t, true) } }.firstOrNull()
-            while (n != null && !n.isClickable) n = n.parent
-            n?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
+            if (root.findAccessibilityNodeInfosByViewId("android:id/button2").isNotEmpty() != dialog) return@waitFor false
+            root.findAccessibilityNodeInfosByViewId("android:id/button1").firstOrNull { it.isClickable && it.isEnabled }
+                ?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
         }
         runOnMainSync { act.openSubPage(dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage.BACKUPS) }
         waitForIdleSync()
@@ -782,10 +789,11 @@ class EngineLiveRunner : Instrumentation() {
         check("se ve el botón", row("Guardar copia fuera de la app").let { waitFor(5000) { uiAutomation.rootInActiveWindow?.packageName?.let { p -> p != app.packageName } == true } })
         uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK); Thread.sleep(1500)
         runOnMainSync { act.startActivityForResult(ext.pickFolderIntent().putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, start), 405) }
-        check("selector: usar esta carpeta", tapSystem("Usar esta carpeta", "Use this folder"))
-        check("selector: permitir", tapSystem("Permitir", "Allow"))
+        check("selector: usar esta carpeta", tapSystem(dialog = false))
+        check("selector: permitir", tapSystem(dialog = true))
         check("la app se queda con el permiso", waitFor(8000) { ext.hasFolderAccess() }, ext.folderUri?.lastPathSegment ?: "sin carpeta")
-        if (!ext.hasFolderAccess()) { act.finish(); return }
+        // Si se queda abierto, el selector tapa la app y bloquea el escenario siguiente.
+        if (!ext.hasFolderAccess()) { act.finishActivity(405); act.finish(); shell("rm -rf $EXTERNAL_TEST_DIR"); return }
         waitForIdleSync(); Thread.sleep(1000)
         check("botón: guarda la copia", row("Guardar copia fuera de la app") && waitFor(60_000, 300) { ext.listBackups(id)?.size == 1 }, "${ext.listBackups(id)?.map { it.file.name }}")
         ext.keep = 2
@@ -809,7 +817,7 @@ class EngineLiveRunner : Instrumentation() {
         check("automática: con alguien dentro espera", app.autoBackups.lastOkMs(id) == 0L && enginePid() == pid2 && sm.getState(id).onlineCount == 1 && app.autoBackups.lastError(id) == null)
         log("HOST stopbots"); app.autoBackups.setPeriod(id, dev.jowy05.jscraft.core.AutoBackupPeriod.OFF)
         ext.clearFolder(); ext.keep = ExternalBackups.DEFAULT_KEEP
-        act.finish()
+        act.finish(); shell("rm -rf $EXTERNAL_TEST_DIR")
     }
 
     // --- Ajustes → Recursos → «Ajustar a este móvil»
@@ -841,6 +849,23 @@ class EngineLiveRunner : Instrumentation() {
         val c = repo.loadServer(id)!!
         check("quedan los valores del móvil", c.viewDistance == auto.viewDistance && c.simulationDistance == auto.simulationDistance && c.computeThreads == auto.computeThreads, "${c.viewDistance}/${c.simulationDistance}/${c.computeThreads}")
         act.finish()
+    }
+
+    // --- «Atrás» con el servidor encendido y sin kiosco: vuelve a la lista y no apaga nada
+    private fun back() {
+        val id = "back"; mk(id)
+        if (!startAndWait(id)) { check("arranca", false); return }
+        val act = startActivitySync(android.content.Intent(app, dev.jowy05.jscraft.ui.ServerDetailActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(dev.jowy05.jscraft.ui.ServerDetailActivity.EXTRA_SERVER_ID, id)) as dev.jowy05.jscraft.ui.ServerDetailActivity
+        waitForIdleSync()
+        runOnMainSync { act.openSubPage(dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage.BACKUPS); act.onBackPressed() }
+        check("desde una página interior solo retrocede una", !act.isFinishing)
+        runOnMainSync { act.onBackPressed() }
+        check("desde el servidor vuelve a la lista", act.isFinishing)
+        Thread.sleep(1500)
+        check("y el servidor sigue encendido", sm.getState(id).status == ServerStatus.ONLINE)
+        stopAndWait(id)
     }
 
     // --- Motor vivo pero congelado: se detecta y se reinicia
@@ -992,5 +1017,8 @@ class EngineLiveRunner : Instrumentation() {
         log("HOST stopbots")
     }
 
-    companion object { const val TAG = "LIVE" }
+    companion object {
+        const val TAG = "LIVE"
+        const val EXTERNAL_TEST_DIR = "/sdcard/Documents/JSCraft-prueba"
+    }
 }

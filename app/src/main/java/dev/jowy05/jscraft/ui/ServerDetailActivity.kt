@@ -330,8 +330,10 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
             popSubPage()
             return
         }
+        // Con la pantalla fijada solo se sale apagando. Sin kiosco se vuelve a la lista y el servidor sigue encendido.
         val st = app.serverManager.getState(serverId)
-        if (st.status == ServerStatus.ONLINE || st.status == ServerStatus.STARTING || st.status == ServerStatus.SLEEPING) {
+        val active = st.status == ServerStatus.ONLINE || st.status == ServerStatus.STARTING || st.status == ServerStatus.SLEEPING
+        if (active && (kioskEngaged || app.kioskManager.isLocked())) {
             showStopKioskSheet()
             return
         }
@@ -1894,7 +1896,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
         lp.screenBrightness = if (enable) 0.01f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
         window.attributes = lp
         if (enable) {
-            // Slight random offset to prevent AMOLED burn-in on Redmi Note 11 Pro 5G
+            // Slight offset to prevent burn-in on AMOLED screens
             val shift = ((System.currentTimeMillis() / 1000) % 24 - 12).toFloat()
             screenSaverContent.translationY = shift * resources.displayMetrics.density
             Ui.fadeSwap(screenSaverOverlay, this)

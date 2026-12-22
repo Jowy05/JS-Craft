@@ -104,7 +104,7 @@ class AppSettingsActivity : BaseActivity() {
             body.addView(Ui.navRow(
                 this, R.drawable.ic_warning,
                 "Navegación por gestos detectada",
-                "En Xiaomi se recomienda usar 3 botones para que el modo kiosco no se rompa",
+                "En algunos móviles el modo kiosco falla con gestos. Si te pasa, usa 3 botones",
                 showChevron = false
             ) {})
             body.addView(Ui.divider(this))
@@ -220,7 +220,7 @@ class AppSettingsActivity : BaseActivity() {
         })
         body.addView(Ui.divider(this))
 
-        // #9: Full server migration import (e.g. Redmi Note 8T -> 11 Pro 5G)
+        // #9: Full server migration import (from another phone)
         body.addView(Ui.navRow(
             this, R.drawable.ic_server_stack,
             "Importar servidor completo (.zip)",

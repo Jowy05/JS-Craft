@@ -613,16 +613,15 @@ class ServerManager(
                     ) + next.activityEvents).take(60)
                 )
             }
-            if (clean.startsWith("Backup saved to ")) {
-                next = next.copy(
-                    activityEvents = (listOf(
-                        ActivityEvent(t, "Copia completada", clean.take(48), "backup")
-                    ) + next.activityEvents).take(60)
-                )
-            }
+            EngineLog.backupFile(clean)?.let { next = withBackup(next, t, it) }
             next
         }
     }
+
+    /** De una copia avisan la respuesta a la orden y el registro del motor: se apunta una sola vez. */
+    private fun withBackup(st: ServerRuntimeState, t: String, file: String): ServerRuntimeState =
+        if (st.activityEvents.any { it.kind == "backup" && it.subtitle == file }) st
+        else st.copy(activityEvents = (listOf(ActivityEvent(t, "Copia completada", file, "backup")) + st.activityEvents).take(60))
 
     /** Apunta a quien acaba de entrar y lanza lo que toca: aviso, saludo, pánico y barra superior. */
     private fun withJoinedPlayer(serverId: String, st: ServerRuntimeState, name: String, t: String): ServerRuntimeState {
@@ -1893,13 +1892,13 @@ class ServerManager(
             )
             items.add(HealthCheckItem("Batería y temperatura", battDetail, battStatus))
 
-            // 7. Battery optimization exemption (Android/MIUI stability)
+            // 7. Battery optimization exemption (background stability)
             val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
             val battExcluded = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
             items.add(
                 HealthCheckItem(
                     "Estabilidad en segundo plano",
-                    if (battExcluded) "Excluida del ahorro de batería (Android/MIUI no la cerrará)"
+                    if (battExcluded) "Excluida del ahorro de batería (Android no la cerrará)"
                     else "Ahorro de batería activo · excluye JS-Craft en Ajustes → Modo kiosco",
                     if (battExcluded) HealthStatus.OK else HealthStatus.WARN
                 )
@@ -2045,9 +2044,7 @@ class ServerManager(
             if (ok) {
                 val t = nowTime()
                 val fileName = File(path).name
-                updateState(serverId) { st ->
-                    st.copy(activityEvents = (listOf(ActivityEvent(t, "Copia completada", fileName, "backup")) + st.activityEvents).take(60))
-                }
+                updateState(serverId) { st -> withBackup(st, t, fileName) }
             }
             mainHandler.post { callback(ok, msg) }
         }
@@ -2398,9 +2395,8 @@ class ServerManager(
         var methodLabel: String
 
         synchronized(dischargeSamplesMa) {
-            // Detect Xiaomi/Qualcomm fuel gauges (e.g. Redmi Note 8T pmi632) where
-            // BATTERY_PROPERTY_CHARGE_COUNTER reports learned FULL capacity (~3963 mAh)
-            // instead of remaining charge.
+            // Some fuel gauges report the learned FULL capacity in
+            // BATTERY_PROPERTY_CHARGE_COUNTER instead of the remaining charge.
             if (rawChargeMah > 0 && pct in 1..100) {
                 if (lastChargeCounterPct in 1..100 && lastChargeCounterPct != pct && rawChargeMah == lastChargeCounterMah) {
                     chargeCounterIsFullCapacity = true
@@ -2579,8 +2575,8 @@ class ServerManager(
         val drawMa = if (calibrated) {
             prefs.measuredDischargeMaActive
         } else {
-            // Typical Redmi Note 8T + Soulshale 2-8 players (mixed idle/active):
-            // ~320 mA with screen dimmed ("Pantalla"), ~500 mA with LCD screen on.
+            // Starting point until this phone is measured on battery (2-8 players, mixed idle/active):
+            // ~320 mA with screen dimmed ("Pantalla"), ~500 mA with the screen on.
             if (assumeDimmed) 320 else 500
         }
         return computePowerCost(drawMa, priceEurKwh, hoursPerDay, calibrated)

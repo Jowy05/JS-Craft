@@ -40,10 +40,10 @@ for i, pg in enumerate(PAGES):
     if not (a <= i < b): continue
     settings(); sh(f'input swipe {W//2} {int(H*.35)} {W//2} {int(H*.95)} 80')
     p = None
-    for _ in range(9):
+    for _ in range(16):
         p = find(pg)
         if p and p[3] < H*.93: break
-        sh(f'input swipe {W//2} {int(H*.75)} {W//2} {int(H*.45)} 200'); time.sleep(.35)
+        sh(f'input swipe {W//2} {int(H*.75)} {W//2} {int(H*.6)} 300'); time.sleep(.35)
     if not p: print('NO ENCONTRADA', pg); continue
     tap(p); time.sleep(1.4); shot(f'{i+2:02d}-{pg[:9].replace("/","")}'); ok = alive(); print(('ok ' if ok else 'CIERRE ') + pg, flush=True)
     sh('input keyevent 4'); time.sleep(.3)
