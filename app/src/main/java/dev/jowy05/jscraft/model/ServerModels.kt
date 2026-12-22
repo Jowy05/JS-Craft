@@ -122,7 +122,9 @@ data class DeviceTelemetry(
     /** Estado térmico de Android (0 normal … 3 grave … 6 apagado); mide el chip, no solo la batería. */
     val thermalStatus: Int = 0,
     /** Enchufado, pero el cargador no da abasto y el porcentaje sigue bajando. */
-    val batteryDraining: Boolean = false
+    val batteryDraining: Boolean = false,
+    /** Con el ahorro de energía puesto el procesador va más lento, y el servidor con él. */
+    val powerSave: Boolean = false
 ) {
     fun formatRemainingTime(includeTag: Boolean = false): String {
         if (batteryRemainingMin <= 0) return "Calculando…"

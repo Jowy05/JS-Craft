@@ -192,9 +192,13 @@ class LagAndMemoryTest {
         assertEquals(307_713L, PregenPlan.chunks(5_000, "circle"))
         assertEquals(1_227_105L, PregenPlan.chunks(10_000, "circle"))
         assertEquals(127L * 127, PregenPlan.chunks(1_000, "square"))
-        assertEquals("61 MB", PregenPlan.sizeText(PregenPlan.bytes(1_000, "circle", "minecraft:overworld")))
-        assertEquals("13 MB", PregenPlan.sizeText(PregenPlan.bytes(1_000, "circle", "minecraft:the_end")))
-        assertEquals("11.7 GB", PregenPlan.sizeText(PregenPlan.bytes(10_000, "circle", "minecraft:overworld", anvil = true)))
+        // Frente a lo que ocupó de verdad en un móvil.
+        fun mb(radius: Int, dimension: String = "overworld", anvil: Boolean = false) = PregenPlan.bytes(radius, "circle", "minecraft:$dimension", anvil) / 1_048_576.0
+        for ((real, estimated) in listOf(36.2 to mb(500), 133.0 to mb(1_000), 658.7 to mb(2_500), 206.2 to mb(1_000, anvil = true), 63.4 to mb(1_000, "the_nether"), 9.2 to mb(1_000, "the_end"))) {
+            assertEquals(real, estimated, real * 0.15)
+        }
+        assertEquals("127 MB", PregenPlan.sizeText(PregenPlan.bytes(1_000, "circle", "minecraft:overworld")))
+        assertEquals("15.4 GB", PregenPlan.sizeText(PregenPlan.bytes(10_000, "circle", "minecraft:overworld", anvil = true)))
     }
 
     @Test

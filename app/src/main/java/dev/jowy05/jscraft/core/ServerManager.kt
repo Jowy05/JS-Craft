@@ -565,7 +565,8 @@ class ServerManager(
             if (clean == "Stopping server" && next.status == ServerStatus.ONLINE) next = next.copy(status = ServerStatus.STOPPING, silentSinceMs = 0L)
             EngineLog.pregenEnded(clean)?.let { disk ->
                 val event = if (disk.isEmpty()) ActivityEvent(t, "Pregeneración cancelada", kind = "save")
-                else ActivityEvent(t, "Terreno generado", "$disk en disco", "save")
+                // Al acabar, lo generado puede estar todavía sin pasar a los archivos del mundo, y el motor cuenta solo esos.
+                else ActivityEvent(t, "Terreno generado", if (disk == "0 B") "" else "$disk en disco", "save")
                 next = next.copy(pregen = null, activityEvents = (listOf(event) + next.activityEvents).take(60))
             }
             next
@@ -1529,9 +1530,12 @@ class ServerManager(
                 val saved = repository.updatePanic(serverId) { it.copy(active = true) }
 
                 // 2. Put all non-OP online players into Adventure mode so they cannot break/place blocks
-                val ops = fetchOps(inst)
-                val online = fetchOnlinePlayerNames(inst) ?: getState(serverId).onlinePlayers
-                val frozenCount = online.count { it.lowercase(Locale.ROOT) !in ops && freezePlayer(serverId, inst, it) }
+                fun freezeOnline(): Int {
+                    val ops = fetchOps(inst)
+                    val online = fetchOnlinePlayerNames(inst) ?: getState(serverId).onlinePlayers
+                    return online.count { it.lowercase(Locale.ROOT) !in ops && freezePlayer(serverId, inst, it) }
+                }
+                freezeOnline()
 
                 sendChatBroadcast(inst, "[JS-Craft] MODO PÁNICO ACTIVADO: lista blanca ON y jugadores sin OP en Aventura.", "red", bold = true)
                 val t = nowTime()
@@ -1541,6 +1545,8 @@ class ServerManager(
                 val bName = "panic-${System.currentTimeMillis() / 1000}"
                 val backupOk = bulkClient(serverId, inst)?.request("backup", mapOf("name" to bName), timeoutMs = BULK_TIMEOUT_MS)
                     ?.optBoolean("ok", false) == true
+                // Con el servidor muy cargado, a quien estaba entrando puede no haberle llegado: se repasa.
+                val frozenCount = freezeOnline()
                 val detail = "Whitelist ON · $frozenCount jugador(es) en Aventura · ${if (backupOk) "Copia OK" else "SIN copia (falló)"}" +
                     if (saved) "" else " · disco lleno: no sobrevivirá a un cierre"
                 updateState(serverId) { st ->
@@ -1604,6 +1610,7 @@ class ServerManager(
         if (!isValidCommandTarget(name)) return false
         val key = name.lowercase(Locale.ROOT)
         val current = parseGameType(quietCommand(inst, "data get entity $name playerGameType").orEmpty())
+        if (current == "adventure" && key in repository.loadPanic(serverId).frozen) return true
         val (ok, _) = quietOk(inst, "gamemode adventure $name")
         if (ok) {
             // Si ya estaba congelado se conserva el modo original, no «adventure».
@@ -1883,6 +1890,9 @@ class ServerManager(
                     if (battExcluded) HealthStatus.OK else HealthStatus.WARN
                 )
             )
+            if (tel.powerSave) {
+                items.add(HealthCheckItem("Ahorro de energía del móvil", "Activado: el servidor va más lento. Quítalo en los ajustes de batería.", HealthStatus.WARN))
+            }
 
             mainHandler.post { callback(items) }
         }
@@ -2475,8 +2485,17 @@ class ServerManager(
             batteryMethod = methodLabel,
             localIp = findLocalIp(),
             thermalStatus = readThermalStatus(),
-            batteryDraining = isDrainingWhilePlugged(plugged, pluggedPeakPct, pct)
+            batteryDraining = isDrainingWhilePlugged(plugged, pluggedPeakPct, pct),
+            powerSave = isPowerSaving()
         )
+    }
+
+    private fun isPowerSaving(): Boolean = try {
+        (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isPowerSaveMode ||
+            // El interruptor propio de Xiaomi, que no siempre enciende el de Android.
+            android.provider.Settings.System.getInt(context.contentResolver, "POWER_SAVE_MODE_OPEN", 0) == 1
+    } catch (_: Exception) {
+        false
     }
 
     private fun readThermalStatus(): Int = try {

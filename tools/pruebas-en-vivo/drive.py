@@ -12,7 +12,7 @@ SALIDA = os.path.join(AQUI, 'salida'); os.makedirs(SALIDA, exist_ok=True)
 ADB = os.path.expandvars(r'%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe')
 BOT = os.path.join(REPO, 'native', 'emulador', 'loadbot.exe')
 adb = [ADB, '-s', serial]
-hport = 40000 + (os.getpid() % 20000)
+hport = 30000 + (os.getpid() % 15000)  # por debajo de los que Windows reparte solo (49152 en adelante)
 subprocess.run(adb + ['logcat', '-c'])
 lc = subprocess.Popen(adb + ['logcat', '-v', 'raw', '-s', 'LIVE:I', 'AndroidRuntime:E'], stdout=subprocess.PIPE, text=True, encoding='utf8', errors='replace')
 # Las pruebas van en su propia APK o dentro de la app (-PpruebasDentro).

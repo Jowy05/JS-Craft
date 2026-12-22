@@ -805,8 +805,11 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                 })
             }
 
-            // Thermal throttling alert pill when active
-            if (state.thermalThrottled) {
+            // Lo que tiene el móvil a medio gas: protección térmica y ahorro de energía
+            val slowdowns = ArrayList<Pair<Int, String>>()
+            if (state.thermalThrottled) slowdowns.add(R.drawable.ic_thermometer to String.format(Locale.US, "Protección térmica activa (%.1f °C) · visión a 4 chunks", lastTelemetry.batteryTempC))
+            if (lastTelemetry.powerSave && state.status == ServerStatus.ONLINE) slowdowns.add(R.drawable.ic_battery to "Ahorro de energía activado · el servidor va más lento")
+            for ((icon, label) in slowdowns) {
                 feed.addView(LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -816,13 +819,13 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                         bottomMargin = Ui.dp(this@ServerDetailActivity, 10)
                     }
                     addView(ImageView(this@ServerDetailActivity).apply {
-                        setImageResource(R.drawable.ic_thermometer)
+                        setImageResource(icon)
                         layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 18), Ui.dp(this@ServerDetailActivity, 18)).apply {
                             marginEnd = Ui.dp(this@ServerDetailActivity, 10)
                         }
                     })
                     addView(TextView(this@ServerDetailActivity).apply {
-                        text = String.format(Locale.US, "Protección térmica activa (%.1f °C) · visión a 4 chunks", lastTelemetry.batteryTempC)
+                        text = label
                         setTextColor(getColor(R.color.status_starting))
                         textSize = 12.5f
                     })

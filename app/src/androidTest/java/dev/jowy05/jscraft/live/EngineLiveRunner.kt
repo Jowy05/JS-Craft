@@ -397,8 +397,12 @@ class EngineLiveRunner : Instrumentation() {
         val id = "panic2"; mk(id)
         if (!startAndWait(id)) { check("arranca", false); return }
         check("entran 2 bots", bots(id, 2, 25565))
+        Thread.sleep(6000) // la app también congela a quien acaba de entrar: que eso ya haya pasado
         cmd(id, "gamemode creative bot00000"); cmd(id, "op bot00001")
+        // Durante la copia vuelve a creativo, como si la orden no le hubiera llegado: el repaso final lo corrige.
+        val undo = kotlin.concurrent.thread { waitFor(20_000, 20) { sm.getState(id).panicModeActive }; cmd(id, "gamemode creative bot00000") }
         val on = await(60, false to "") { cb -> sm.activatePanicMode(id) { o, m -> cb(o to m) } }
+        undo.join()
         check("pánico activado", on.first, on.second)
         check("el creativo pasa a aventura", gameType(id, "bot00000") == "adventure", "${gameType(id, "bot00000")}")
         check("al OP no se le toca", gameType(id, "bot00001") == "survival", "${gameType(id, "bot00001")}")
@@ -662,7 +666,11 @@ class EngineLiveRunner : Instrumentation() {
         // El selector se abre ya en la carpeta de prueba: no se recorre nada del dueño del móvil.
         val start = android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents/JSCraft-prueba")
         check("se ve el botón", row("Guardar copia fuera de la app").let { waitFor(5000) { uiAutomation.rootInActiveWindow?.packageName?.let { p -> p != app.packageName } == true } })
-        uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK); Thread.sleep(1500)
+        // El selector recuerda la última carpeta: ahí «Atrás» sube un nivel, y solo se cierra al llegar arriba.
+        check("«Atrás» cierra el selector", (1..6).any {
+            uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+            waitFor(1500) { uiAutomation.rootInActiveWindow?.packageName == app.packageName }
+        })
         runOnMainSync { act.startActivityForResult(ext.pickFolderIntent().putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, start), 405) }
         check("selector: usar esta carpeta", tapSystem(dialog = false))
         check("selector: permitir", tapSystem(dialog = true))
@@ -712,6 +720,20 @@ class EngineLiveRunner : Instrumentation() {
         val c = repo.loadServer(id)!!
         check("quedan los valores del móvil", c.viewDistance == auto.viewDistance && c.simulationDistance == auto.simulationDistance && c.computeThreads == auto.computeThreads, "${c.viewDistance}/${c.simulationDistance}/${c.computeThreads}")
         act.finish()
+        // El terreno se carga en círculo, salvo en el perfil Vanilla o si el dueño lo ha cambiado a mano.
+        fun ring(profile: dev.jowy05.jscraft.model.ServerProfile, then: String? = null): String {
+            repo.saveServer(repo.loadServer(id)!!.copy(profile = profile))
+            if (!startAndWait(id)) return "no arranca"
+            val shape = cmd(id, "soulshale config get performance.chunks.full-ring-shape").firstOrNull { it.startsWith("Value") } ?: "sin respuesta"
+            then?.let { cmd(id, it) }
+            stopAndWait(id); waitFor(5000) { !repo.isServerActive(id) }
+            return shape
+        }
+        val balanced = dev.jowy05.jscraft.model.ServerProfile.BALANCED; val vanilla = dev.jowy05.jscraft.model.ServerProfile.VANILLA
+        ring(balanced).let { check("equilibrado: en círculo", "circle" in it, it) }
+        ring(vanilla).let { check("Vanilla: como el original", "square" in it, it) }
+        ring(balanced, "soulshale config set performance.chunks.full-ring-shape square").let { check("de vuelta, en círculo otra vez", "circle" in it, it) }
+        ring(balanced).let { check("lo cambiado a mano se respeta", "square" in it, it) }
     }
 
     // --- «Atrás» con el servidor encendido y sin kiosco: vuelve a la lista y no apaga nada

@@ -15,14 +15,29 @@ Sale de la [incidencia 10](https://github.com/Jowy05/JS-Craft/issues/10): hasta 
   - **Quién lo provocaba**: From The Fog, que obliga al servidor a esperar terreno. Sin él no hay ni una espera. El catálogo lo avisa.
   - **La app los enseña**: «Sin respuesta desde hace 6 s» mientras duran (antes se quedaban puestos los 20 TPS), una línea en Actividad, el último en Rendimiento, los
     de la semana en Histórico y un aviso si se repiten con gente dentro. Los cuenta aunque el motor se los calle: solo apunta uno cada 15 s.
-- **Calor y modo noche no bajaban la visión.** El motor contestaba «aplicado» y no cambiaba nada hasta reiniciar. Ahora descarga mundo al momento (de 529 a 225 trozos con un
+- **La RAM ya no crece sin parar al explorar.** Con datapacks de edificios subía hasta que Android cerraba la app. En un Redmi Note 11 Pro 5G, con nueve datapacks y 10 jugadores
+  volando a velocidad de élitros más de 2 minutos, pasa de 2.140 a 779 MB, igual de fluido. Eran dos cosas del motor:
+  - Lo que estaba por guardar esperaba a que no hubiera terreno que generar. Con gente explorando siempre lo hay, y se quedaba entero en la memoria.
+  - Cada edificio generado se quedaba en la memoria para siempre. Ahora se va con su terreno y, si vuelve a hacer falta, se rehace igual.
+- **Calor y modo noche no bajaban la visión.** El motor contestaba «aplicado» y no cambiaba nada hasta reiniciar. Ahora descarga mundo al momento (de 413 a 169 trozos con un
   jugador) y lo recupera después.
 - **Memoria según el móvil**: a los de 6 GB o más les daba muy poca y el motor recortaba visión con 2 GB libres. Ahora son hasta 900 MB en uno de 4 GB, 1,6 GB en uno de 6, 2,4 en
   uno de 8 y 3 en uno de 12. Es un tope, no lo que gasta. Con el servidor encendido baja solo si al móvil le queda poca.
 - **Los hilos que generan terreno ceden el paso al juego.** En Android esa parte del motor no se compilaba.
-- **Pregeneración**: avance y tiempo restante en español, comprueba que cabe antes de empezar y una pausa pedida se respeta, también tras reiniciar.
+- **Pregeneración**: avance y tiempo restante en español, comprueba que cabe antes de empezar y una pausa pedida se respeta, también tras reiniciar. El espacio que pide está
+  medido en un móvil: un radio de 1.000 bloques son 133 MB (el motor dice 61) y se hace en 76 segundos.
+- **El terreno se carga en círculo** (`full-ring-shape = "circle"`), sin las esquinas que nadie ve. Lo que se mueve (animales, cultivos, redstone) es lo mismo. En el Note 11 Pro 5G, con
+  30 jugadores corriendo y visión 12, tres vueltas de cada: un 6 % menos de tiempo y un 8 % menos de RAM. Volando con élitros tarda un 4 % más. No se toca en el perfil Vanilla ni si
+  ya se había cambiado a mano. Idea de Elgeryy1.
+- **Ahorro de energía**: si está puesto, sale un aviso en la pantalla del servidor y en el Test de salud, porque el procesador va más lento. Idea de Elgeryy1.
 - **Seguridad**: quien hubiera pasado por modo creativo podía colar en el registro, con el nombre de un arma, un aviso falso o una dirección de túnel falsa.
+- **Modo pánico**: al acabar la copia repasa que todos han quedado en Aventura. Con el servidor muy cargado se podía escapar quien estaba entrando.
 - Un mismo tope de 100 jugadores en todas las pantallas.
+- **Medido en móviles reales**: gráfica con el Note 8T, el Note 11 Pro 5G y el Galaxy S25+ en `tools/grafica`.
+- **Pruebas**: 98 JUnit, 0 errores de Lint y la batería en vivo entera en Android 10 y 16 virtuales (28 escenarios, 271 comprobaciones en cada uno). El guardado del mundo, aparte:
+  unas 9.800 partidas al azar contra un modelo y 310 apagados, sin perder nada.
+- **Apuntado para cuando se suba a Soulshale beta.36** (salió el 22-12): ya trae parte del arreglo de la RAM. Quedan dos fallos raros del motor original, que solo saltan si no se puede
+  comprimir un trozo: puede volver una versión vieja, y se pierden camas y puestos de aldeano.
 
 ## Novedades de `v0.6.2` (primera versión para descargar)
 - **Un servidor nuevo con los datapacks marcados de fábrica no arrancaba.** La última versión de Towns and Towers trae una errata (`Snowy` en vez de `snowy`) y el motor se cerraba. Ahora ignora la propiedad desconocida, como hace Minecraft. Si otro datapack impide generar el mundo, la app dice cuál es. Arreglo de Elgeryy1 (PR #9).

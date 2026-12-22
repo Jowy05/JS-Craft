@@ -398,16 +398,25 @@ class ServerRepository(private val context: Context) {
         )
         // La protección térmica y el modo noche bajan estas distancias en caliente; si el servidor se
         // corta en ese momento no deben quedarse bajas para siempre.
-        val temporary = setOf(
+        val dropped = hashSetOf(
             "performance.distances.view-distance",
             "performance.distances.simulation-distance"
         )
         val file = File(dir, "soulshale.toml")
         val existing = if (file.exists()) file.readText() else null
-        // Con poca memoria, bajar la visión en cualquier perfil: la otra salida es que Android cierre el servidor.
-        val overload = EngineConfigFiles.missing(existing, "performance.overload", linkedMapOf("memory-percent" to "85", "min-view-distance" to "4"))
-        val all = if (overload.isEmpty()) owned else owned + ("performance.overload" to overload)
-        SafeFiles.writeAtomically(file, EngineConfigFiles.mergeToml(existing, all, temporary), durable = false)
+        val defaults = linkedMapOf<String, Map<String, String>>(
+            // Con poca memoria, bajar la visión en cualquier perfil: la otra salida es que Android cierre el servidor.
+            "performance.overload" to linkedMapOf("memory-percent" to "85", "min-view-distance" to "4")
+        )
+        // Sin cargar las esquinas que nadie ve: un 8 % menos de RAM y se mueven los mismos trozos. El perfil
+        // Vanilla se queda como el original, y el de alto rendimiento ya lo trae.
+        when (c.profile) {
+            ServerProfile.BALANCED -> defaults["performance.chunks"] = linkedMapOf("full-ring-shape" to str("circle"))
+            ServerProfile.VANILLA -> dropped.add("performance.chunks.full-ring-shape")
+            ServerProfile.PERFORMANCE -> {}
+        }
+        val added = defaults.mapValues { (table, keys) -> EngineConfigFiles.missing(existing, table, keys) }.filterValues { it.isNotEmpty() }
+        SafeFiles.writeAtomically(file, EngineConfigFiles.mergeToml(existing, owned + added, dropped), durable = false)
     }
 
     fun listDatapacks(id: String): List<File> {
