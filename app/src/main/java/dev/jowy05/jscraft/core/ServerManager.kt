@@ -2731,6 +2731,7 @@ class ServerManager(
         fun startFailureReason(lines: List<ConsoleLine>, code: Int): String {
             val texts = lines.map { it.text }.filter { !it.startsWith(">") && !it.startsWith("Lanzando") }
             val hit = texts.lastOrNull { l -> listOf("cannot", "error", "failed", "invalid", "unsupported", "in use", "must be").any { l.contains(it, true) } }
+            hit?.let { EngineLog.brokenDatapack(it) }?.let { return "un datapack no es compatible con este motor ($it). Quítalo o actualízalo en Datapacks." }
             return (hit ?: texts.lastOrNull() ?: "código $code").take(220)
         }
 

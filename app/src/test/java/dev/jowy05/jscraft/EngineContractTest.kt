@@ -132,6 +132,10 @@ class EngineContractTest {
         )
         assertTrue(ServerManager.startFailureReason(lines, 1).contains("Address in use"))
         assertEquals("código 9", ServerManager.startFailureReason(emptyList(), 9))
+        val pack = "Failed to start the server: chunk generator of minecraft:overworld: cannot load world generation data: " +
+            "structure towns_and_towers:exclusives/village_swedish: template pool kaisyn:village/x: minecraft:grass_block: invalid property Snowy=false"
+        assertTrue(ServerManager.startFailureReason(listOf(ConsoleLine("t", pack)), 1).contains("datapack no es compatible con este motor (towns_and_towers)"))
+        assertEquals(null, EngineLog.brokenDatapack(pack.replace("towns_and_towers:", "minecraft:")))
     }
 
     // --- Ajustes que el motor rechazaría --------------------------------------------------------

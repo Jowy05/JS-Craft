@@ -12,6 +12,7 @@ object EngineLog {
     private val doneRegex = Regex("""^Done \([\d.,]+\s*m?s\)!""")
     private val relayMsRegex = Regex("""(\d+)\s*ms""")
     private val backupFailedRegex = Regex("""^Backup of level '.{1,64}' failed: (.+)$""")
+    private val worldgenRegex = Regex("""^Failed to start the server: .{0,120}cannot load world generation data: [a-z_/ ]{1,60} ([a-z0-9_.-]{1,64}):""")
     private val stoppedRegex = Regex("""^Tunnel stopped: (.+)$""")
 
     fun captchaUrl(line: String): String? = captchaRegex.find(line)?.groupValues?.get(1)
@@ -30,6 +31,10 @@ object EngineLog {
 
     /** Por qué ha fallado una copia, también las que hace el motor por su cuenta. */
     fun backupFailure(line: String): String? = backupFailedRegex.find(line)?.groupValues?.get(1)
+
+    /** Nombre interno del datapack que impide generar el mundo, o null si el arranque falló por otra cosa. */
+    fun brokenDatapack(line: String): String? =
+        worldgenRegex.find(line)?.groupValues?.get(1)?.takeIf { it != "minecraft" }
 
     fun isDone(line: String): Boolean = doneRegex.containsMatchIn(line)
 }
