@@ -7,8 +7,9 @@
 **Sí se puede, pero no imitando Minecraft, sino traduciéndolo.** He convertido el servidor oficial de Mojang, con Fabric y
 mods reales, al formato de las apps de Android. Lo ejecuta el Java que ya trae el teléfono, sin instalar otro.
 
-- **Funciona en un móvil viejo**: el Note 8T mueve 12 mods con 3 jugadores a 20 TPS y unos 345 MB de RAM. Va justo de
-  procesador, y con mods que añaden mucho terreno, para 1 o 2 jugadores.
+- **También con un paquete de 270 mods y 10 jugadores** en ese mismo móvil, aunque lento: 8-10 TPS. Con 2 jugadores, 14-18.
+- **Funciona en un móvil viejo**: el Note 8T mueve 12 mods ligeros con 8 jugadores a 20 TPS. Va justo de procesador, y con mods que
+  añaden mucho terreno, para 1 o 2 jugadores.
 - **286 de 297 mods probados cargan (96 %)**, 180 de ellos de los que parchean Minecraft por dentro.
 - **Gasta la mitad de RAM que Fabric con Java normal**: 425 MB frente a 816 MB con 12 mods y 3 jugadores.
 - **No es «casi nada»**: Soulshale solo se queda en 80-220 MB. Esos 425 MB son Minecraft de verdad funcionando.
@@ -44,6 +45,17 @@ Otros ya lo han intentado: [Decaf](https://github.com/Beehtrix/decaf-1) lleva 30
 - **18 minutos seguidos con 3 jugadores**: sin cierres y con la RAM quieta en 341 MB. La batería no se calentó: de 30,6 a
   27,4 °C. La temperatura del procesador no se puede leer sin root.
 
+### Los mismos 12 mods con hasta 10 jugadores
+| Jugadores | ms por ciclo | TPS | RAM (máximo) |
+|---|---|---|---|
+| 2 | 43 | 20 | 604 MB |
+| 4 | 45 | 20 | 507 MB |
+| 8 | 51 | 20 | 551 MB |
+| 10 | 65 | 15 | 471 MB |
+
+Visión 8 y simulación 6, un minuto por fila. La RAM sube y baja con las limpiezas de memoria: aquí Android tiene más margen que en la
+tabla de arriba, y a cambio limpia menos veces.
+
 ### Con mods que añaden muchas cosas
 ![Criaturas de Mutant Monsters, Ecologics y Enderscape en el servidor del Note 8T](img/8t-mods-criaturas.jpg)
 
@@ -62,6 +74,31 @@ Netherite: unos 1.086 bloques, 320 objetos y 79 biomas nuevos. Un Minecraft norm
 - Con los 512 MB de memoria que da Android de serie, el End de Enderscape y Biomes O' Plenty juntos no cabe. Con 900 MB sí.
 - **Mowzie's Mobs** (Forge/NeoForge hasta 1.21.1) e **Ice and Fire** (hasta 1.20.1) no existen para Fabric 26.4.1. Alex's Mobs
   llega a Fabric 26.2 y no vale: usa partes de Minecraft que ya no están.
+
+### Con un paquete gigante y 10 jugadores
+![Mutantes, máquinas de Create y Tech Reborn y otros jugadores en el servidor del Note 8T](img/8t-mods-270.jpg)
+
+[The Solar Apocalypse](https://modrinth.com/modpack/the-solar-apocalypse) (Minecraft 26.2): Create, Tech Reborn, Biomes O' Plenty, Mutant
+Monsters y así hasta 270 mods contando sus bibliotecas. Son 6.396 bloques, 6.111 objetos, 91 biomas y 482 estructuras. **Cargan todos.**
+
+| Jugadores | Visión 8, simulación 6 | Visión 6, simulación 4 | RAM |
+|---|---|---|---|
+| 2 | 70 ms (14 TPS) | 55 ms (18 TPS) | 1,1 GB |
+| 4 | 84 ms (12 TPS) | 75 ms (13 TPS) | 1,1 GB |
+| 8 | 116 ms (9 TPS) | 92 ms (11 TPS) | 1,2 GB |
+| 10 | 131 ms (8 TPS) | 104 ms (10 TPS) | 1,1 GB |
+
+*Media de un minuto en cada caso, tras calentar el servidor dos minutos y medio con 10 jugadores.*
+
+- Con 8 y 10 jugadores **funciona, pero no va fluido**: el límite son 50 ms. No se cae, y la batería se queda en unos 30 °C.
+- Cada jugador que entra para el servidor alrededor de un segundo; si entran varios a la vez, se junta en parones de hasta 5.
+- Comprobado dentro: los ejes, prensas y taladros de Create giran, y la electricidad de Tech Reborn llega por los cables al horno.
+- El tiempo se va en las criaturas (44 %) y en el terreno (23 %). El procesador ya va al máximo: hace falta un móvil más potente.
+- **Lo que más lo mejoró fue convertir antes los edificios.** Los mods traen 5.316 guardados con versiones viejas de Minecraft, y el servidor
+  los convertía sobre la marcha. Con ellos ya convertidos, entrar baja de más de un minuto a 4-9 segundos y la memoria viva, de 801 a 606 MB (medida en un PC).
+- El mismo paquete, con 10 jugadores en un PC con Java normal, ocupa 2,6 GB.
+- El mapa se generó antes en un PC (500 bloques a la redonda). Los jugadores: un Minecraft real con el paquete puesto y el resto, bots que
+  contestan igual que él a la comprobación de mods.
 
 ## Lo medido en Android virtual
 Los mismos 12 mods, 3 jugadores andando, distancia de visión 8, móviles virtuales de 4 GB. Media de dos pasadas.

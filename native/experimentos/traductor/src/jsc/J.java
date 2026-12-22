@@ -69,4 +69,5 @@ public final class J {
   public static FileSystem newFileSystem(Path p,ClassLoader c) throws IOException { return ZIP.newFileSystem(p,java.util.Map.of()); }
   public static FileSystem newFileSystem(Path p,java.util.Map<String,?> m) throws IOException { return ZIP.newFileSystem(p,m); }
   public static FileSystem newFileSystem(java.net.URI u,java.util.Map<String,?> m) throws IOException { return "jar".equals(u.getScheme())?ZIP.newFileSystem(u,m):FileSystems.newFileSystem(u,m); }
+  public static java.util.concurrent.CompletableFuture optimize(java.util.Set s){ return java.util.concurrent.CompletableFuture.completedFuture(null); }
 }

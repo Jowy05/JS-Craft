@@ -33,6 +33,9 @@ mismos mods si añaden contenido. El servidor queda sin verificar cuentas (`onli
 
 - `bots.py <serie-adb> 25701 3 60` mete 3 jugadores-bot durante 60 s. Necesita `native/emulador/loadbot.exe`, que sale de
   `native/build-soulshale-emulator.ps1`.
+- **Con mods que añaden contenido** los bots normales no entran. `espia.py` apunta una vez lo que contesta un Minecraft con el paquete
+  puesto y `bots-mods.py` lo repite con los jugadores que se quiera. `medir-mods.py` mide así un servidor ya encendido y pregunta en cada
+  muestra cuántos jugadores hay de verdad.
 - `medir-movil.py` mide en un teléfono real y aguanta que se suelte el cable; `medir.py`, en emuladores.
 - `comparar-java.sh` arranca lo mismo sin traducir. `en-el-movil.sh` hace la traducción entera dentro del teléfono.
   `app-prueba/` lanza el servidor desde una app normal.
@@ -42,12 +45,23 @@ mismos mods si añaden contenido. El servidor queda sin verificar cuentas (`onli
 |---|---|
 | `Trad.java` | Reescribe las clases: cambia lo que Android no tiene por lo de `src/jsc` |
 | `src/jsc` | Sustitutos de Java 25 (zips como carpeta, HTTP, registros, expresiones regulares…) |
-| `src-fabric` | Eventos de Fabric sin generar código, y de qué jar sale cada clase |
+| `src-fabric` | Eventos de Fabric sin generar código, de qué jar sale cada clase y los contenedores de Cardinal Components (`Cca.java`) |
+| `Estructuras.java` | Pasa a la versión actual los edificios guardados con versiones viejas de Minecraft. Lo llama `traducir.sh` |
 | `src-android10` | Lo que además falta por debajo de Android 13 |
 | `analisis/` | Censo de mods de Modrinth: qué usan y cuántos parchean Minecraft |
 | `analisis/faltan_dex.py` | Compara un paquete ya traducido con el Java de un móvil concreto y dice qué le falta, sin arrancarlo |
 
 ## Trampas ya pisadas
+- **Edificios de versiones viejas.** Los mods de estructuras los traen guardados con versiones anteriores y el servidor los convierte al
+  aparecer cada uno. En un móvil son paradas de decenas de segundos y unos 200 MB más. `Estructuras.java` los deja convertidos.
+- **Memoria con paquetes grandes.** De serie, Android limpia cada vez que la memoria crece 2 MB: con 600 MB vivos no hace otra cosa.
+  Arrancar con `-Xms400m -XX:HeapMinFree=48m -XX:HeapMaxFree=112m -XX:HeapTargetUtilization=0.85` (y `VM=dalvikvm64`).
+- **C2ME** funciona si se le quita, antes de traducir, lo que genera código o es nativo. En `config/c2me.toml`:
+  `useDensityFunctionCompiler`, `enableBuiltinDFCIntegrations` y `enabled` de `nativeAcceleration` a `false`, y `threadPoolPriorityPreset` a `"UNSET"`.
+- **Traer el mundo hecho.** Crear un mundo nuevo con un paquete de muchos biomas tarda minutos. Mejor generarlo en el PC con Chunky.
+- D8 no admite `state::getValue` donde se espera un sí o no, y se cae sin decir por qué: `Trad` mete un método puente.
+- Android trae su propio `org.json`, más viejo: si un mod usa la librería, `Trad` le cambia el nombre.
+- TypeResolver (GlitchCore) mira por dentro las lambdas, y en Android no hay dónde mirar: `Trad` apunta el tipo al crearlas (`Tipos.java`).
 - **Un solo paquete.** Con los mods, el juego y las librerías en zips separados, cada llamada entre ellos da un rodeo:
   66 ms por ciclo en vez de 12.
 - **Android 16 sin precompilar se cae** a los ~10 s de entrar jugadores (`Jit thread pool`, `corrupted chunk header`): fallo
