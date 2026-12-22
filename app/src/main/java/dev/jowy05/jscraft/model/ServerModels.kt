@@ -52,6 +52,8 @@ data class ServerConfig(
     val manualMemoryMb: Int = 768,
     val pauseWhenEmptySec: Int = 60,
     val releaseWhenEmpty: Boolean = true,
+    /** Minutos vacío hasta que el motor se duerme (0 = nunca); se despierta al entrar alguien. */
+    val sleepWhenEmptyMin: Int = 10,
     val worldFormat: WorldFormat = WorldFormat.SOULSHALE,
     val backupIntervalMin: Int = 0,
     val backupKeep: Int = 5,
@@ -121,7 +123,9 @@ data class DeviceTelemetry(
     /** Estado térmico de Android (0 normal … 3 grave … 6 apagado); mide el chip, no solo la batería. */
     val thermalStatus: Int = 0,
     /** Enchufado, pero el cargador no da abasto y el porcentaje sigue bajando. */
-    val batteryDraining: Boolean = false
+    val batteryDraining: Boolean = false,
+    /** Android está a punto de cerrar apps por falta de memoria. */
+    val lowMemory: Boolean = false
 ) {
     fun formatRemainingTime(includeTag: Boolean = false): String {
         if (batteryRemainingMin <= 0) return "Calculando…"

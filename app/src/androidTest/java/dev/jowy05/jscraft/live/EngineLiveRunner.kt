@@ -143,6 +143,9 @@ class EngineLiveRunner : Instrumentation() {
                 "medir" -> medir()
                 "hung" -> hung()
                 "modrinth" -> modrinth()
+                "reposo" -> prepararReposo()
+                "wifi" -> wifi()
+                "sleep" -> sleep()
                 "external" -> external()
                 "tuning" -> tuning()
                 else -> check("escenario desconocido", false, sc)
@@ -567,6 +570,55 @@ class EngineLiveRunner : Instrumentation() {
     }
 
     private fun enginePid(): Int = File("/proc").listFiles()!!.firstOrNull { f -> try { File(f, "cmdline").readText().contains("libsoulshale") } catch (_: Exception) { false } }?.name?.toInt() ?: -1
+
+    /** El motor se duerme vacío, contesta a la lista de servidores sin despertar y se despierta con una orden. */
+    private fun sleep() {
+        val id = "zzz"; mk(id)
+        repo.loadServer(id)!!.let { repo.saveServer(it.copy(pauseWhenEmptySec = 5)) }
+        android.system.Os.setenv("SOULSHALE_PERFORMANCE__SLEEP__AFTER", "15", true)
+        try {
+            if (!startAndWait(id)) { check("arranca", false); return }
+            val pid = enginePid(); val ram = sm.getState(id).serverRamMb
+            check("se duerme", waitFor(90_000, 500) { sm.getState(id).status == ServerStatus.SLEEPING }, "${sm.getState(id).status}")
+            Thread.sleep(8000)
+            check("mismo proceso y casi sin RAM", enginePid() == pid && sm.getState(id).serverRamMb < 60, "$ram → ${sm.getState(id).serverRamMb} MB")
+            val t = System.currentTimeMillis()
+            log("orden: " + cmd(id, "time query daytime"))
+            check("despierta con una orden", waitFor(30_000, 100) { sm.getState(id).status == ServerStatus.ONLINE }, "${System.currentTimeMillis() - t} ms")
+            check("vuelve a dormirse", waitFor(90_000, 500) { sm.getState(id).status == ServerStatus.SLEEPING })
+            check("un jugador lo despierta y entra", bots(id, 1, 25565), "${sm.getState(id).status}")
+            log("HOST stopbots")
+            check("al irse vuelve a dormirse", waitFor(120_000, 500) { sm.getState(id).status == ServerStatus.SLEEPING })
+            stopAndWait(id)
+            check("se detiene dormido", waitFor(8000) { !repo.isServerActive(id) }, "${sm.getState(id).status}")
+        } finally {
+            android.system.Os.unsetenv("SOULSHALE_PERFORMANCE__SLEEP__AFTER")
+        }
+    }
+
+    /** Coge cada tipo de bloqueo Wi-Fi durante 20 s; el guion del PC mira cuál aplica Android con la pantalla apagada. */
+    @Suppress("DEPRECATION")
+    private fun wifi() {
+        val wm = app.getSystemService(android.content.Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+        for ((name, mode) in listOf("ALTO_RENDIMIENTO" to 3, "BAJA_LATENCIA" to 4)) {
+            val l = wm.createWifiLock(mode, "JS-Craft::Prueba").apply { setReferenceCounted(false); acquire() }
+            log("COGIDO $name"); Thread.sleep(20_000); l.release(); log("SOLTADO $name"); Thread.sleep(3000)
+        }
+        check("fin", true)
+    }
+
+    /** Deja creado el servidor «reposo», con los ajustes de fábrica, para que reposo.py lo encienda sin instrumentación. */
+    private fun prepararReposo() {
+        val id = "reposo"; File(repo.serverDir(id), "cache").let { if (it.exists()) it.delete() }; repo.serverDir(id).deleteRecursively()
+        val t = DeviceTuning.forThisDevice(sm.readDeviceTelemetry().totalRamMb)
+        repo.saveServer(ServerConfig(id = id, name = "Reposo", onlineMode = false, tunnelEnabled = false, seed = "12345", maxPlayers = 20,
+            viewDistance = t.viewDistance, simulationDistance = t.simulationDistance, computeThreads = t.computeThreads))
+        check("arranca", startAndWait(id)); stopAndWait(id)
+        // La app lo reanuda sola al abrirse, como tras un corte.
+        app.prefs.autoResumeOnPowerOrWifi = true
+        app.prefs.wasServerRunningServerId = id
+        Thread.sleep(1000)
+    }
 
     // --- Descarga real de Modrinth con su SHA-512, y arranque con el pack puesto
     private fun modrinth() {

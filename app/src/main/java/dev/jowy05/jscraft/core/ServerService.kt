@@ -20,7 +20,7 @@ import dev.jowy05.jscraft.ui.MainActivity
 
 class ServerService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
-    private var wifiLock: WifiManager.WifiLock? = null
+    private val wifiLocks = ArrayList<WifiManager.WifiLock>()
 
     override fun onCreate() {
         super.onCreate()
@@ -38,9 +38,13 @@ class ServerService : Service() {
             startForeground(NOTIF_ID, notif)
         }
         inForeground = true
+        lastText = null
+        // Sin intent, Android ha recreado el servicio tras matar la app con el servidor encendido: se reanuda.
+        val manager = JsCraftApp.instance.serverManager
+        if (intent == null && !manager.hasRunningServers()) manager.tryAutoResumeIfPreviouslyRunning("Tras un cierre de la app")
         // Sin servidor en marcha (Android recreó el servicio tras matar la app, o el motor falló nada más
         // arrancar) no debe quedarse el móvil despierto anunciando «Servidor activo».
-        if (!JsCraftApp.instance.serverManager.hasRunningServers()) {
+        if (!manager.hasRunningServers()) {
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -66,15 +70,18 @@ class ServerService : Service() {
         }
         try {
             val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
-            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-            } else {
+            // El de baja latencia solo actúa con la pantalla encendida y la app delante. Con la pantalla
+            // apagada sirve el de alto rendimiento, que Android ignora desde la versión 14.
+            val modes = ArrayList<Int>().apply {
+                add(WifiManager.WIFI_MODE_FULL_LOW_LATENCY)
                 @Suppress("DEPRECATION")
-                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) add(WifiManager.WIFI_MODE_FULL_HIGH_PERF)
             }
-            wifiLock = wm.createWifiLock(mode, "JS-Craft::WifiLock").apply {
-                setReferenceCounted(false)
-                acquire()
+            for (mode in modes) {
+                wifiLocks.add(wm.createWifiLock(mode, "JS-Craft::WifiLock$mode").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                })
             }
         } catch (_: Exception) {
         }
@@ -86,7 +93,8 @@ class ServerService : Service() {
         } catch (_: Exception) {
         }
         try {
-            if (wifiLock?.isHeld == true) wifiLock?.release()
+            for (l in wifiLocks) if (l.isHeld) l.release()
+            wifiLocks.clear()
         } catch (_: Exception) {
         }
     }
@@ -132,8 +140,15 @@ class ServerService : Service() {
             }
         }
 
+        /** Lo último publicado: repetir la misma notificación despierta al sistema para nada. */
+        @Volatile
+        private var lastText: String? = null
+
         fun updateNotification(context: Context, title: String, text: String) {
+            val key = "$title|$text"
+            if (key == lastText) return
             try {
+                lastText = key
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.notify(NOTIF_ID, buildNotification(context, title, text))
             } catch (_: Exception) {

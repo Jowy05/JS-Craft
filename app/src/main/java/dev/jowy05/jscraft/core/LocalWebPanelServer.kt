@@ -526,6 +526,7 @@ class LocalWebPanelServer(
     }
 
     private fun buildOverviewJson(requestedServerId: String): JSONObject {
+        serverManager.noteRemoteViewer()
         val servers = repository.listServers()
         val tel = serverManager.readDeviceTelemetry()
         val power = serverManager.estimateServerPowerCost()

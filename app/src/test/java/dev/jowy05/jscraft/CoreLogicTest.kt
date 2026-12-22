@@ -1,6 +1,7 @@
 package dev.jowy05.jscraft
 
 import dev.jowy05.jscraft.core.AdminAlertNotifier
+import dev.jowy05.jscraft.core.AppExitReason
 import dev.jowy05.jscraft.core.DeviceTuning
 import dev.jowy05.jscraft.core.ModrinthCatalog
 import dev.jowy05.jscraft.core.ServerManager
@@ -9,6 +10,7 @@ import dev.jowy05.jscraft.core.TelemetryHistoryStore
 import dev.jowy05.jscraft.core.WorldStatsReader
 import dev.jowy05.jscraft.model.HealthStatus
 import dev.jowy05.jscraft.model.ServerConfig
+import dev.jowy05.jscraft.model.ServerStatus
 import dev.jowy05.jscraft.model.TelemetrySample
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -428,5 +430,36 @@ class CoreLogicTest {
         val (okPardon, msgPardon) = ServerManager.translateCommandFeedback("pardon-ip 1.2.3.4", listOf("Unbanned IP 1.2.3.4"))
         assertTrue(okPardon)
         assertTrue(msgPardon.contains("desbaneada"))
+    }
+
+    @Test
+    fun sondeaDespacioSoloCuandoNadieMiraNiJuega() {
+        fun d(st: ServerStatus, players: Int = 0, watched: Boolean = false, urgent: Boolean = false) =
+            ServerManager.pollIntervalMs(st, players, watched, urgent)
+        assertEquals(15_000L, d(ServerStatus.ONLINE))
+        assertEquals(15_000L, d(ServerStatus.SLEEPING))
+        assertEquals(5_000L, d(ServerStatus.ONLINE, players = 1))
+        assertEquals(2_500L, d(ServerStatus.ONLINE, watched = true))
+        // Un motor que no contesta se vigila deprisa: si no, tardaría minutos en darse por colgado.
+        assertEquals(2_500L, d(ServerStatus.ONLINE, urgent = true))
+        assertEquals(2_500L, d(ServerStatus.STARTING))
+        assertEquals(2_500L, d(ServerStatus.STOPPING))
+    }
+
+    @Test
+    fun pocaMemoriaFrenaConDosLecturasYVuelveConCalma() {
+        assertEquals("NONE", ServerManager.evaluateMemoryAction(false, 1, 0))
+        assertEquals("THROTTLE", ServerManager.evaluateMemoryAction(false, 2, 0))
+        assertEquals("NONE", ServerManager.evaluateMemoryAction(true, 3, 0))
+        assertEquals("NONE", ServerManager.evaluateMemoryAction(true, 0, 60_000))
+        assertEquals("RESTORE", ServerManager.evaluateMemoryAction(true, 0, ServerManager.MEMORY_RECOVERY_MS))
+        assertEquals("NONE", ServerManager.evaluateMemoryAction(false, 0, Long.MAX_VALUE))
+    }
+
+    @Test
+    fun motivoDelCierreAnterior() {
+        assertTrue(AppExitReason.describe(3)!!.contains("memoria"))
+        assertTrue(AppExitReason.describe(2, 9)!!.contains("de golpe"))
+        assertNull(AppExitReason.describe(1))
     }
 }
