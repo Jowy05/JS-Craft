@@ -14,3 +14,7 @@ apk/
 *.apk
 native/emulador/
 tools/pruebas-en-vivo/salida/
+native/experimentos/traductor/trabajo/
+native/experimentos/traductor/app-prueba/out/
+native/experimentos/traductor/app-prueba/lib/
+__pycache__/

@@ -1,0 +1,2 @@
+package jsc.diez;
+public final class Cleaner { public interface Cleanable { void clean(); } public static Cleaner create(){ return new Cleaner(); } public static Cleaner create(java.util.concurrent.ThreadFactory f){ return new Cleaner(); } public Cleanable register(Object o,Runnable r){ java.util.concurrent.atomic.AtomicBoolean h=new java.util.concurrent.atomic.AtomicBoolean(); return ()->{ if(h.compareAndSet(false,true)) r.run(); }; } }

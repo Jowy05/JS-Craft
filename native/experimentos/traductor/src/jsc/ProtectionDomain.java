@@ -1,0 +1,2 @@
+package jsc;
+public class ProtectionDomain { final CodeSource c; public ProtectionDomain(CodeSource c){ this.c=c; } public ProtectionDomain(CodeSource c,java.security.PermissionCollection p){ this.c=c; } public ProtectionDomain(CodeSource c,java.security.PermissionCollection p,ClassLoader l,java.security.Principal[] q){ this.c=c; } public CodeSource getCodeSource(){ return c; } public ClassLoader getClassLoader(){ return ProtectionDomain.class.getClassLoader(); } }

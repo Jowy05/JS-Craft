@@ -1,0 +1,2 @@
+package jsc;
+public class CodeSource { final java.net.URL u; public CodeSource(java.net.URL u){ this.u=u; } public CodeSource(java.net.URL u,java.security.cert.Certificate[] c){ this.u=u; } public CodeSource(java.net.URL u,java.security.CodeSigner[] c){ this.u=u; } public java.net.URL getLocation(){ return u; } public java.security.cert.Certificate[] getCertificates(){ return null; } public java.security.CodeSigner[] getCodeSigners(){ return null; } }

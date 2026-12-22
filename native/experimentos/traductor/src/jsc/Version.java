@@ -1,0 +1,2 @@
+package jsc;
+public class Version implements Comparable<Version> { public int feature(){ return 25; } public int major(){ return 25; } public int interim(){ return 0; } public int update(){ return 5; } public int patch(){ return 0; } public java.util.List<Integer> version(){ return java.util.List.of(25,0,5); } public int compareTo(Version v){ return 0; } public static Version parse(String s){ return new Version(); } public String toString(){ return "25.0.5"; } }

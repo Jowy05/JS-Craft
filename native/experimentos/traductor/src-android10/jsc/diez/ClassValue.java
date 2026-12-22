@@ -1,0 +1,2 @@
+package jsc.diez;
+public abstract class ClassValue<T> { final java.util.concurrent.ConcurrentHashMap<Class<?>,Object> m=new java.util.concurrent.ConcurrentHashMap<>(); static final Object N=new Object(); protected ClassValue(){} protected abstract T computeValue(Class<?> c); @SuppressWarnings("unchecked") public T get(Class<?> c){ Object o=m.get(c); if(o==null){ o=computeValue(c); if(o==null) o=N; Object p=m.putIfAbsent(c,o); if(p!=null) o=p; } return o==N?null:(T)o; } public void remove(Class<?> c){ m.remove(c); } }

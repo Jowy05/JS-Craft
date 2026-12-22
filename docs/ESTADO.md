@@ -4,7 +4,7 @@
 - **Proyecto**: `js-craft`
 - **APK Release**: `apk/JS-Craft-0.5.3.apk` (`versionCode = 11`, `27,25 MB`, `classes.dex` único, `zipalign -P 16` OK, misma firma que `v0.4.1`–`v0.5.2`, SHA-256 `ba2290c249d2d416ace84a4d4152d6c0fba2f77280ce9712a53deedaa2a50d81`). Pendiente de pasar al Redmi Note 8T `<serie>` (no conectado) y de probar en móvil real.
 - **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, Apache-2.0) **intacto** (SHA-256 `c44c32ae8f935feff5e258fcece44877d84d45e9ccdfe05d1c138c8178112849`).
-- **Pruebas en vivo**: ver `tools/pruebas-en-vivo/LEEME.md`. **Mods**: ver `docs/SOPORTE-MODS.md`.
+- **Pruebas en vivo**: ver `tools/pruebas-en-vivo/LEEME.md`. **Mods**: ver `docs/SOPORTE-MODS.md` y, sobre todo, `docs/TRADUCTOR-MODS.md` (Fabric sin Java aparte y con la mitad de RAM; prototipo en `native/experimentos/traductor`).
 
 ## Novedades de `v0.5.3` (revisión con el motor real encendido)
 **Por qué salieron tantos fallos**: las pruebas en emulador de `0.2.0`–`0.5.2` usaban una APK sin `libsoulshale.so`; nada de lo que habla con el motor se había ejecutado desde `0.1.x`. Ahora el motor se compila también para x86_64 y las pruebas corren dentro de la app, con jugadores-bot.

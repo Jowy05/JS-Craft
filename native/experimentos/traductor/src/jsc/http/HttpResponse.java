@@ -1,0 +1,7 @@
+package jsc.http;
+import java.io.*; import java.net.URI; import java.nio.charset.*; import java.nio.file.*; import java.util.*; import java.util.stream.Stream;
+public interface HttpResponse<T> { int statusCode(); HttpRequest request(); T body(); HttpHeaders headers(); URI uri(); HttpClient.Version version(); Optional<HttpResponse<T>> previousResponse(); Optional<javax.net.ssl.SSLSession> sslSession();
+  interface BodyHandler<T> { T lee(InputStream i,int s,HttpHeaders h) throws IOException; }
+  class BodyHandlers { static byte[] todo(InputStream i) throws IOException { try(i){ return i.readAllBytes(); } }
+    public static BodyHandler<String> ofString(){ return (i,s,h)->new String(todo(i),StandardCharsets.UTF_8); } public static BodyHandler<String> ofString(Charset c){ return (i,s,h)->new String(todo(i),c); } public static BodyHandler<byte[]> ofByteArray(){ return (i,s,h)->todo(i); } public static BodyHandler<InputStream> ofInputStream(){ return (i,s,h)->i; } public static BodyHandler<Stream<String>> ofLines(){ return (i,s,h)->new BufferedReader(new InputStreamReader(i,StandardCharsets.UTF_8)).lines(); }
+    public static BodyHandler<Path> ofFile(Path p){ return (i,s,h)->{ Files.write(p,todo(i)); return p; }; } public static BodyHandler<Path> ofFile(Path p,OpenOption... o){ return (i,s,h)->{ Files.write(p,todo(i),o); return p; }; } public static BodyHandler<Void> discarding(){ return (i,s,h)->{ i.close(); return null; }; } public static <U> BodyHandler<U> replacing(U v){ return (i,s,h)->{ i.close(); return v; }; } } }

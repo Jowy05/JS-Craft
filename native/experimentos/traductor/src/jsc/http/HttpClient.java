@@ -1,0 +1,18 @@
+package jsc.http;
+import java.io.*; import java.net.*; import java.time.Duration; import java.util.*; import java.util.concurrent.*;
+/** Lo justo de java.net.http sobre HttpURLConnection, que es lo que trae Android. */
+public class HttpClient implements AutoCloseable {
+  public enum Version { HTTP_1_1, HTTP_2 } public enum Redirect { NEVER, ALWAYS, NORMAL }
+  public interface Builder { Builder connectTimeout(Duration d); Builder followRedirects(Redirect r); Builder executor(Executor e); Builder version(Version v); Builder priority(int p); Builder proxy(ProxySelector p); Builder authenticator(Authenticator a); Builder cookieHandler(CookieHandler c); Builder sslContext(javax.net.ssl.SSLContext c); Builder sslParameters(javax.net.ssl.SSLParameters p); HttpClient build(); }
+  static final class B implements Builder { Duration t; Redirect r=Redirect.NEVER; Executor e; public Builder connectTimeout(Duration d){t=d;return this;} public Builder followRedirects(Redirect x){r=x;return this;} public Builder executor(Executor x){e=x;return this;} public Builder version(Version v){return this;} public Builder priority(int p){return this;} public Builder proxy(ProxySelector p){return this;} public Builder authenticator(Authenticator a){return this;} public Builder cookieHandler(CookieHandler c){return this;} public Builder sslContext(javax.net.ssl.SSLContext c){return this;} public Builder sslParameters(javax.net.ssl.SSLParameters p){return this;} public HttpClient build(){ return new HttpClient(this); } }
+  final B b; HttpClient(B b){ this.b=b; }
+  public static Builder newBuilder(){ return new B(); } public static HttpClient newHttpClient(){ return new B().build(); }
+  public Optional<Duration> connectTimeout(){ return Optional.ofNullable(b.t); } public Redirect followRedirects(){ return b.r; } public Version version(){ return Version.HTTP_1_1; } public Optional<Executor> executor(){ return Optional.ofNullable(b.e); }
+  public void close(){} public void shutdown(){} public void shutdownNow(){}
+  public <T> HttpResponse<T> send(HttpRequest q,HttpResponse.BodyHandler<T> h) throws IOException, InterruptedException {
+    HttpURLConnection c=(HttpURLConnection)q.uri().toURL().openConnection(); c.setInstanceFollowRedirects(b.r!=Redirect.NEVER); if(b.t!=null) c.setConnectTimeout((int)b.t.toMillis()); q.timeout().ifPresent(t->c.setReadTimeout((int)t.toMillis())); c.setRequestMethod(q.method()); q.headers().map().forEach((k,v)->v.forEach(x->c.addRequestProperty(k,x)));
+    if(q.body!=null&&q.body.length>0){ c.setDoOutput(true); try(OutputStream o=c.getOutputStream()){ o.write(q.body); } }
+    int s=c.getResponseCode(); InputStream i=s>=400?c.getErrorStream():c.getInputStream(); if(i==null) i=new ByteArrayInputStream(new byte[0]); Map<String,List<String>> m=new TreeMap<>(String.CASE_INSENSITIVE_ORDER); c.getHeaderFields().forEach((k,v)->{ if(k!=null) m.put(k,v); }); HttpHeaders hh=new HttpHeaders(m); T cuerpo=h.lee(i,s,hh);
+    return new HttpResponse<T>(){ public int statusCode(){return s;} public HttpRequest request(){return q;} public T body(){return cuerpo;} public HttpHeaders headers(){return hh;} public URI uri(){return q.uri();} public Version version(){return Version.HTTP_1_1;} public Optional<HttpResponse<T>> previousResponse(){return Optional.empty();} public Optional<javax.net.ssl.SSLSession> sslSession(){return Optional.empty();} }; }
+  public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest q,HttpResponse.BodyHandler<T> h){ return CompletableFuture.supplyAsync(()->{ try { return send(q,h); } catch(Exception e){ throw new CompletionException(e); } },b.e!=null?b.e:ForkJoinPool.commonPool()); }
+}

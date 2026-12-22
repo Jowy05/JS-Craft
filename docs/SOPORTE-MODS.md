@@ -3,6 +3,9 @@
 *22-12-2026. Investigado sobre Soulshale beta.35 y Minecraft 26.4.1. «Probado» = ejecutado dentro de la app en un
 emulador Android 16 de 4 GB; todavía nada en un móvil.*
 
+> **Novedad del mismo día:** el servidor Fabric puede ir **sin Java aparte y con la mitad de RAM**, traduciendo Minecraft al
+> formato de Android. Probado con 286 mods en Android virtual: ver [`TRADUCTOR-MODS.md`](TRADUCTOR-MODS.md). Cambia la vía 2.
+
 ## En corto
 Soulshale **no** carga mods de Fabric, Forge ni NeoForge, y su autor lo deja fuera del proyecto
 ([issue 60](https://github.com/hthoene/soulshale/issues/60)). Hay dos caminos buenos y se complementan:
