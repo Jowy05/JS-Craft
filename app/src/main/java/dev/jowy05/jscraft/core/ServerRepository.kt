@@ -38,6 +38,15 @@ class ServerRepository(private val context: Context) {
     private val busy = HashMap<String, String>()
     private val metaLock = Any()
 
+    /** Plugins oficiales que trae la APK: la biblioteca en jniLibs y su plugin.toml en assets. */
+    val plugins = EnginePlugins({ File(context.applicationInfo.nativeLibraryDir) }) { p ->
+        try {
+            context.assets.open("plugins/${p.id}.toml").bufferedReader().use { it.readText() }
+        } catch (_: java.io.IOException) {
+            null
+        }
+    }
+
     /** Lo pone [ServerManager]: indica si el motor de ese servidor está en marcha (o arrancando). */
     @Volatile
     var isServerActive: (String) -> Boolean = { false }
@@ -368,6 +377,7 @@ class ServerRepository(private val context: Context) {
 
     private fun writeSoulshaleToml(dir: File, c: ServerConfig) {
         fun str(v: String) = "\"${escapeTomlString(v)}\""
+        val pluginPins = plugins.install(dir)
         val owned = linkedMapOf<String, Map<String, String>>(
             "" to linkedMapOf("profile" to str(c.profile.key)),
             "admin" to linkedMapOf("control-socket" to str("@jscraft-${c.id}")),
@@ -397,7 +407,9 @@ class ServerRepository(private val context: Context) {
                 "name" to str(c.tunnelName.trim().lowercase(Locale.ROOT).takeIf(::isValidTunnelName) ?: "")
             ),
             "updates" to linkedMapOf("check" to "false", "auto-update" to "false"),
-            "plugins" to linkedMapOf("enabled" to "false")
+            "plugins" to linkedMapOf("enabled" to "${pluginPins.isNotEmpty()}", "pins" to str(pluginPins)),
+            // Un .jar suelto en plugins/ haría que el motor se bajara Java.
+            "plugins.openbukkit" to linkedMapOf("auto-setup" to "false", "auto-update" to "false")
         )
         // La protección térmica y el modo noche bajan estas distancias en caliente; si el servidor se
         // corta en ese momento no deben quedarse bajas para siempre.
@@ -779,7 +791,7 @@ class ServerRepository(private val context: Context) {
         return try {
             val srcDir = serverDir(sourceId)
             val dstDir = serverDir(newId).apply { mkdirs() }
-            for (fileName in listOf("ops.json", "whitelist.json", "banned-players.json", "banned-ips.json", "server-icon.png")) {
+            for (fileName in listOf("ops.json", "whitelist.json", "banned-players.json", "banned-ips.json", "server-icon.png", EnginePlugins.STATE_FILE)) {
                 val f = File(srcDir, fileName)
                 if (f.isFile) f.copyTo(File(dstDir, fileName), overwrite = true)
             }
