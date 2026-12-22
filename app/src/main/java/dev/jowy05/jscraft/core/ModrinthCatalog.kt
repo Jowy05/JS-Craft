@@ -6,8 +6,10 @@ import org.json.JSONArray
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 
 /**
  * Curated catalog of the Top 10 most-downloaded Modrinth datapacks verified for Minecraft 26.4/26.4.1
@@ -163,11 +165,43 @@ object ModrinthCatalog {
         )
     )
 
+    /** Fichero descargable y el SHA-512 (hexadecimal) que publica Modrinth para él. */
+    data class PackSource(val url: String, val sha512: String)
+
     /**
-     * Queries Modrinth API for the latest 26.4.1 / 26.4 datapack zip URL, falling back to the
-     * verified CDN URL if offline or rate-limited.
+     * SHA-512 publicado por Modrinth para cada `fallbackUrl`, por slug. Va dentro de la app porque
+     * esa URL se usa justo cuando la API no responde. Al cambiar una `fallbackUrl` hay que cambiar
+     * también su hash (`files[].hashes.sha512` en https://api.modrinth.com/v2/version/<id>).
      */
-    fun resolveDownloadUrl(pack: CuratedPack): String {
+    val FALLBACK_SHA512: Map<String, String> = mapOf(
+        "dungeons-and-taverns" to
+            "baadb520b0c5b8c6265291841927ad0ff7de58c814b7592e219ce7d6fa72ddb5a67f5e657413eeaa5818c3146e16087712976dae9b3dfa0d3cbae9e3672d072b",
+        "towns-and-towers" to
+            "49d52b3dc11439d87c6b01b0cbaed9b9f15a27c1db709d66970892eeb558fbc64bc7ff160199e361a936a6f1479c438faf94576d9723c0e2eed35fca85d6896b",
+        "trek" to
+            "7030365e3cb1eda9d6a7a249d712c78ecdf7c135e377047a6eb13feef1dfefe355522beee50b1aaa233f34cc5403d76f9e75583c8620b36ed5451e317dce1e72",
+        "structory-towers" to
+            "fd218bf542db7fd78e635aa04854aef68192a2653d817f08b4585c42bfcf537b4d89d192d90e7ace0a3cd0647c869da8ea676a894701efdcbf4b0095a613c2f4",
+        "structory" to
+            "b7f17abb4e3d7c2f4b559406df4d6b7bbea5cb4611953009ea8501f266262590a19cac89142edf588de0da7a71c8cd89f17fb91e410c19b41a4a734f6dc723e7",
+        "spawn-animations" to
+            "73a3f17ed4cd3f81383874b0b24e83c785aff47ee486cdb65659d64b7aa11a4a89713273e593acc9ca362479b6a9bf5a9347ba76490c05e908b1cd741d5054db",
+        "from-the-fog" to
+            "ea7c6d2e770c779821fcdd116e54e3d7662108842df5e12934dd16b7a7525ee8a69a669cd22f7e0cc8bd6466b79f6a9946faf3492707329651bf50738ee2da35",
+        "nullscape" to
+            "dbd01225f0e5a9430bff4ca9b3271a5cf6a5b6282c8fa68e4888c7cfe003eda1b5fbab2efe3819c3ccbf57d3a590c06b229ac28ed7c2b0cc609255b92a8616c0",
+        "hopo-better-underwater-ruins" to
+            "fb861a2da53784487df6abaa435bff88ff5478e4571cdcfa0af689ddaea1a725c662427a0bb46e608dee393414df864f55d40cf8da7c92aabb1bf1ca37b12ae2",
+        "amplified-nether" to
+            "ebb9c4dd840bf0fc859be4ed868aa6caa8592cc095b21679d20de05c695c0f5ad7195a13a2de11addd5c94e61c2f44592ef8dc33beaf31b6c533a4d5ddb619f8"
+    )
+
+    /** URL de reserva del pack con su hash, o null si no hay hash con el que comprobarla. */
+    fun fallbackSource(pack: CuratedPack): PackSource? =
+        FALLBACK_SHA512[pack.slug]?.takeIf(::isSha512)?.let { PackSource(pack.fallbackUrl, it) }
+
+    /** Último ZIP para 26.4.1 / 26.4 según la API de Modrinth, o null si no responde o no hay ninguno. */
+    private fun resolveLatestSource(pack: CuratedPack): PackSource? {
         return try {
             val apiUrl = "https://api.modrinth.com/v2/project/${pack.slug}/version?loaders=%5B%22datapack%22%5D"
             val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
@@ -176,89 +210,133 @@ object ModrinthCatalog {
                 readTimeout = 6000
                 setRequestProperty("User-Agent", USER_AGENT)
             }
-            if (conn.responseCode != 200) {
+            try {
+                if (conn.responseCode != 200) return null
+                selectSource(conn.inputStream.bufferedReader().use { it.readText() })
+            } finally {
                 conn.disconnect()
-                return pack.fallbackUrl
             }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
-            val arr = JSONArray(body)
-            var bestUrl: String? = null
-            var fallback264: String? = null
-            for (i in 0 until arr.length()) {
-                val ver = arr.optJSONObject(i) ?: continue
-                val gvs = ver.optJSONArray("game_versions") ?: continue
-                var has2641 = false
-                var has264 = false
-                for (g in 0 until gvs.length()) {
-                    val v = gvs.optString(g)
-                    if (v == "26.4.1") has2641 = true
-                    if (v.startsWith("26.4") || v == "26.3") has264 = true
-                }
-                if (!has2641 && !has264) continue
-                val files = ver.optJSONArray("files") ?: continue
-                var zipUrl: String? = null
-                for (f in 0 until files.length()) {
-                    val fo = files.optJSONObject(f) ?: continue
-                    val fn = fo.optString("filename")
-                    val u = fo.optString("url")
-                    if (fn.endsWith(".zip", true) && u.startsWith("https://")) {
-                        zipUrl = u
-                        if (fo.optBoolean("primary", false)) break
-                    }
-                }
-                if (zipUrl != null) {
-                    if (has2641) {
-                        bestUrl = zipUrl
-                        break
-                    } else if (fallback264 == null) {
-                        fallback264 = zipUrl
-                    }
-                }
-            }
-            bestUrl ?: fallback264 ?: pack.fallbackUrl
         } catch (_: Exception) {
-            pack.fallbackUrl
+            null
         }
     }
 
     /**
-     * Downloads a curated Modrinth datapack zip safely into [datapacksDir], validating ZIP header.
+     * Elige el ZIP de la respuesta de `/project/<slug>/version`: primero 26.4.1 y, si no hay, 26.4 o 26.3.
+     * Los ficheros sin un SHA-512 válido se descartan, porque no se podrían comprobar.
      */
-    fun downloadPack(pack: CuratedPack, datapacksDir: File): Pair<Boolean, String> {
+    fun selectSource(versionsJson: String): PackSource? {
+        val arr = JSONArray(versionsJson)
+        var fallback264: PackSource? = null
+        for (i in 0 until arr.length()) {
+            val ver = arr.optJSONObject(i) ?: continue
+            val gvs = ver.optJSONArray("game_versions") ?: continue
+            var has2641 = false
+            var has264 = false
+            for (g in 0 until gvs.length()) {
+                val v = gvs.optString(g)
+                if (v == "26.4.1") has2641 = true
+                if (v.startsWith("26.4") || v == "26.3") has264 = true
+            }
+            if (!has2641 && !has264) continue
+            val files = ver.optJSONArray("files") ?: continue
+            var source: PackSource? = null
+            for (f in 0 until files.length()) {
+                val fo = files.optJSONObject(f) ?: continue
+                val url = fo.optString("url")
+                val sha512 = fo.optJSONObject("hashes")?.optString("sha512").orEmpty()
+                if (fo.optString("filename").endsWith(".zip", true) && url.startsWith("https://") && isSha512(sha512)) {
+                    source = PackSource(url, sha512)
+                    if (fo.optBoolean("primary", false)) break
+                }
+            }
+            if (source == null) continue
+            if (has2641) return source
+            if (fallback264 == null) fallback264 = source
+        }
+        return fallback264
+    }
+
+    /**
+     * Descarga un datapack en [datapacksDir]. Solo se instala si su SHA-512 es el que publica Modrinth,
+     * tanto con la URL de la API como con la de reserva.
+     */
+    fun downloadPack(pack: CuratedPack, datapacksDir: File): Pair<Boolean, String> =
+        installFirstValid(pack, datapacksDir, listOfNotNull(resolveLatestSource(pack), fallbackSource(pack)), ::fetch)
+
+    /**
+     * Prueba [sources] en orden e instala el primero que supera la comprobación. Lo que no la supera se
+     * borra, y el pack que ya estuviera instalado no se toca. [fetch] descarga una URL en un fichero y
+     * lanza una excepción si falla.
+     */
+    fun installFirstValid(
+        pack: CuratedPack,
+        datapacksDir: File,
+        sources: List<PackSource>,
+        fetch: (String, File) -> Unit
+    ): Pair<Boolean, String> {
         datapacksDir.mkdirs()
         val target = File(datapacksDir, pack.fileName)
         val temp = File(datapacksDir, ".${pack.fileName}.part")
-        val urlsToTry = listOf(resolveDownloadUrl(pack), pack.fallbackUrl).distinct()
+        var rejected = false
+        try {
+            for (source in sources.distinct()) {
+                try {
+                    fetch(source.url, temp)
+                    if (!sha512Of(temp).equals(source.sha512, ignoreCase = true)) {
+                        rejected = true
+                        continue
+                    }
+                    if (ServerRepository.isDatapackZip(temp)) {
+                        val kb = temp.length() / 1024
+                        SafeFiles.moveReplacing(temp, target)
+                        return true to "${pack.title} instalado ($kb KB)"
+                    }
+                } catch (_: Exception) {
+                    // Se prueba con la siguiente URL.
+                }
+            }
+        } finally {
+            temp.delete()
+        }
+        return false to if (rejected) {
+            "${pack.title} no se ha instalado: el archivo descargado no coincide con el de Modrinth"
+        } else {
+            "No se pudo descargar ${pack.title} (revisa el Wi-Fi)"
+        }
+    }
 
-        for (urlStr in urlsToTry) {
-            try {
-                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    instanceFollowRedirects = true
-                    connectTimeout = 8000
-                    readTimeout = 25000
-                    setRequestProperty("User-Agent", USER_AGENT)
-                }
-                if (conn.responseCode !in 200..299) {
-                    conn.disconnect()
-                    continue
-                }
-                BufferedInputStream(conn.inputStream).use { input ->
-                    FileOutputStream(temp).use { out -> input.copyTo(out, 16 * 1024) }
-                }
-                conn.disconnect()
-                // Se comprueba entero (índice del ZIP y pack.mcmeta): una descarga cortada no pasa.
-                if (ServerRepository.isDatapackZip(temp)) {
-                    val kb = temp.length() / 1024
-                    SafeFiles.moveReplacing(temp, target)
-                    return true to "${pack.title} instalado ($kb KB)"
-                }
-            } catch (_: Exception) {
-                temp.delete()
+    private fun fetch(url: String, dest: File) {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = true
+            connectTimeout = 8000
+            readTimeout = 25000
+            setRequestProperty("User-Agent", USER_AGENT)
+        }
+        try {
+            if (conn.responseCode !in 200..299) throw IOException("HTTP ${conn.responseCode}")
+            BufferedInputStream(conn.inputStream).use { input ->
+                FileOutputStream(dest).use { out -> input.copyTo(out, 16 * 1024) }
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun isSha512(hex: String): Boolean =
+        hex.length == 128 && hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+
+    private fun sha512Of(file: File): String {
+        val md = MessageDigest.getInstance("SHA-512")
+        file.inputStream().use { input ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
             }
         }
-        temp.delete()
-        return false to "No se pudo descargar ${pack.title} (revisa el Wi-Fi)"
+        return md.digest().joinToString("") { "%02x".format(it) }
     }
 }
