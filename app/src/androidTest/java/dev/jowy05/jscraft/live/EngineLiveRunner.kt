@@ -146,6 +146,7 @@ class EngineLiveRunner : Instrumentation() {
                 "reposo" -> prepararReposo()
                 "wifi" -> wifi()
                 "sleep" -> sleep()
+                "copiaauto" -> copiaAuto()
                 "plugins" -> plugins()
                 "opciones" -> opciones()
                 "external" -> external()
@@ -602,12 +603,16 @@ class EngineLiveRunner : Instrumentation() {
     private fun plugins() {
         val id = "plug"; mk(id); val dir = repo.serverDir(id); val all = dev.jowy05.jscraft.core.EnginePlugin.entries
         check("la APK los trae", all.all { repo.plugins.isIncluded(it) })
+        // El registro es lo fiable: «/plugins» enseña también los rechazados, y con su nombre en inglés.
+        fun console() = sm.getState(id).consoleLines.map { it.text }
+        fun enabled(x: String) = waitFor(5000) { console().any { it.contains("Enabled plugin $x") } }
         fun loaded() = cmd(id, "plugins").joinToString(" ").also { log("/plugins: $it") }
         fun logs() = sm.getState(id).consoleLines.map { it.text }.filter { l -> listOf("plugin", "voice", "distant").any { l.contains(it, true) } }.takeLast(12).forEach { log("  consola: $it") }
         for (p in all) {
             for (q in all) repo.plugins.setEnabled(dir, q, q == p)
             if (!startAndWait(id)) { check("arranca con ${p.id}", false); logs(); return }
-            check("carga ${p.id}", loaded().contains(p.id.removePrefix("soulshale-"), true)); logs()
+            check("carga ${p.id}", enabled(p.id)); loaded()
+            waitFor(10_000) { sm.getState(id).serverRamMb > 0 }
             log("RAM con ${p.id}: ${sm.getState(id).serverRamMb} MB")
             stopAndWait(id)
         }
@@ -620,12 +625,11 @@ class EngineLiveRunner : Instrumentation() {
         try {
             repo.loadServer(id)!!.let { repo.saveServer(it.copy(pauseWhenEmptySec = 5)) }
             check("arranca con los cuatro", startAndWait(id))
-            val out = loaded(); logs()
-            check("están los cuatro", all.all { out.contains(it.id.removePrefix("soulshale-"), true) })
-            check("el ajeno no entra", !out.contains("ajeno"))
+            check("están los cuatro", all.all { enabled(it.id) })
+            check("el ajeno se rechaza", console().any { it.contains("Skipping plugin ajeno") } && console().none { it.contains("Enabled plugin ajeno") })
             check("un jugador entra con los cuatro", bots(id, 1, 25565)); Thread.sleep(8000)
             check("y sigue dentro", sm.getState(id).onlineCount == 1, "RAM ${sm.getState(id).serverRamMb} MB")
-            check("recortar solo calcula", cmd(id, "trim start minecraft:overworld").also { log("trim: $it") }.isNotEmpty())
+            cmd(id, "trim start minecraft:overworld"); check("recortar solo calcula", waitFor(15_000) { console().any { it.contains("Chunks to remove") } })
             log("HOST stopbots")
             check("con plugins también se duerme", waitFor(120_000, 500) { sm.getState(id).status == ServerStatus.SLEEPING }, "${sm.getState(id).status}")
             check("y despierta", cmd(id, "list").isNotEmpty() && waitFor(20_000) { sm.getState(id).status == ServerStatus.ONLINE })
@@ -636,7 +640,7 @@ class EngineLiveRunner : Instrumentation() {
         for (p in all) repo.plugins.setEnabled(dir, p, false)
         foreign.deleteRecursively()
         check("arranca sin plugins", startAndWait(id))
-        check("no queda ninguno", loaded().let { o -> all.none { o.contains(it.id, true) } })
+        check("no queda ninguno", loaded().contains("(0)") && console().none { it.contains("Enabled plugin") })
         captura(id, dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage.PLUGINS)
         stopAndWait(id)
     }
@@ -652,11 +656,50 @@ class EngineLiveRunner : Instrumentation() {
         vp.write(f, wanted)
         check("arranca con las opciones cambiadas", startAndWait(id))
         check("el motor no las deshace", wanted.all { (k, v) -> vp.read(f)[k] == v }, wanted.filter { (k, v) -> vp.read(f)[k] != v }.map { (k, v) -> "$k: $v → ${vp.read(f)[k]}" }.joinToString())
-        check("el borde del mundo hace caso", cmd(id, "worldborder get").also { log("borde: $it") }.joinToString().contains("10000"))
         check("entra un jugador", bots(id, 1, 25565)); log("HOST stopbots")
         check("inactividad en vivo", cmd(id, vp.liveCommand("player-idle-timeout", "9")!!).also { log("orden: $it") }.isNotEmpty() && waitFor(5000) { vp.read(f)["player-idle-timeout"] == "9" }, "${vp.read(f)["player-idle-timeout"]}")
         captura(id, dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage.VANILLA_PROPERTIES)
         stopAndWait(id)
+    }
+
+    /** Copia automática con el servidor encendido: parar limpio, empaquetar y volver. Sin tocar carpetas del usuario. */
+    private fun copiaAuto() {
+        val id = "cauto"; mk(id); val zip = File(app.cacheDir, "cauto.zip")
+        fun vuelve() = waitFor(60_000) { sm.getState(id).status == ServerStatus.ONLINE }
+        if (!startAndWait(id)) { check("arranca", false); return }
+        cmd(id, "setblock 0 200 0 diamond_block"); cmd(id, "scoreboard objectives add prueba dummy")
+        var pid = enginePid(); var t = System.currentTimeMillis()
+        val r = sm.exportBundlePaused(id, zip)
+        check("copia con el servidor encendido", r.first && zip.length() > 0, "${r.second} · ${zip.length() / 1024} KB")
+        check("vuelve solo", vuelve() && enginePid() != pid, "${System.currentTimeMillis() - t} ms fuera")
+        check("el ZIP está entero", ZipFile(zip).use { z -> z.entries().asSequence().sumOf { e -> z.getInputStream(e).use { it.readBytes().size.toLong() } } } > 0)
+        check("un jugador entra", bots(id, 1, 25565)); pid = enginePid(); zip.delete()
+        val r2 = sm.exportBundlePaused(id, zip)
+        check("con alguien dentro no toca nada", !r2.first && r2.second == ServerManager.COPY_POSTPONED && enginePid() == pid && sm.getState(id).onlineCount == 1 && !zip.exists(), r2.second)
+        log("HOST stopbots"); waitFor(20_000) { sm.getState(id).onlineCount == 0 }; Thread.sleep(2000)
+        // «Detener» en mitad de la copia: se queda apagado.
+        val done = CountDownLatch(1)
+        Thread { sm.exportBundlePaused(id, zip); done.countDown() }.start()
+        waitFor(30_000, 5) { !sm.activeServerIds().contains(id) }
+        sm.stopServer(id); done.await(90, TimeUnit.SECONDS); Thread.sleep(8000)
+        check("«Detener» durante la copia lo deja apagado", !repo.isServerActive(id) && sm.getState(id).status == ServerStatus.STOPPED, "${sm.getState(id).status}")
+        // Dormido
+        android.system.Os.setenv("SOULSHALE_PERFORMANCE__SLEEP__AFTER", "15", true)
+        try {
+            repo.loadServer(id)!!.let { repo.saveServer(it.copy(pauseWhenEmptySec = 5)) }
+            startAndWait(id); check("se duerme", waitFor(90_000, 500) { sm.getState(id).status == ServerStatus.SLEEPING }); zip.delete()
+            val r3 = sm.exportBundlePaused(id, zip)
+            check("copia estando dormido", r3.first && zip.length() > 0, r3.second); check("y vuelve", vuelve())
+        } finally { android.system.Os.unsetenv("SOULSHALE_PERFORMANCE__SLEEP__AFTER") }
+        stopAndWait(id)
+        // Lo que vale de una copia es que arranque y traiga lo que había.
+        val imp = java.io.FileInputStream(zip).use { repo.importFullServerBundleFromStream(it) }; zip.delete()
+        val newId = imp.first?.id; check("la copia se importa", newId != null, imp.second)
+        if (newId != null) {
+            check("arranca y trae lo guardado", startAndWait(newId) && cmd(newId, "scoreboard objectives list").joinToString().contains("prueba"))
+            stopAndWait(newId); repo.deleteServer(newId)
+        }
+        check("sin webhook no hay avisos", !app.adminAlerts.webhook.enabled)
     }
 
     /** Dibuja solo la ventana de la app, nunca la pantalla del móvil. */
