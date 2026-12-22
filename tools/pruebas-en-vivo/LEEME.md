@@ -17,7 +17,7 @@ adb -s <serial> install -r -t app/build/outputs/apk/androidTest/debug/app-debug-
 ```
 
 ## Ejecutar
-- Todo: `bash pasada.sh emulator-5554 emulator-5556 P1` (unos 3 min). Repetir intercambiando los seriales.
+- Todo: `bash pasada.sh emulator-5554 emulator-5556 P1` (unos 6 min). Repetir intercambiando los seriales.
 - Un caso: `python -I drive.py <serial> <escenario> [segundos]`.
 - Pantallas con el servidor encendido: `python ui.py <serial> <prefijo> "<nombre del servidor>" 0 22`.
 
@@ -27,7 +27,7 @@ Los escenarios están en `app/src/androidTest/java/dev/jowy05/jscraft/live/Engin
 Compilar sin `-PengineTestLibs`, con `libsoulshale.so` en `app/src/main/jniLibs/arm64-v8a`. Para comparar rendimiento:
 `python -I drive.py <serial> medir 260 view=12 sim=8 threads=3 bots=4 secs=60 ui=1` (sin `view`/`sim`/`threads` usa los que elige la app).
 - Todos los escenarios borran los ajustes de la app: no pasarlos en un móvil con servidores que importen.
-- `external` necesita antes `adb shell mkdir -p /sdcard/Documents/JSCraft-prueba` (bórrala al acabar) y maneja solo el selector de carpetas; `modrinth` necesita Internet.
+- `external` crea `Documents/JSCraft-prueba`, la borra al acabar y maneja solo el selector de carpetas; `modrinth` necesita Internet.
 - `heat` y `battery` falsean la batería de todo el sistema: no usarlos en el móvil personal de nadie.
 
 ## Trampas ya pisadas

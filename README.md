@@ -4,13 +4,25 @@
 
 **Un servidor de Minecraft en un móvil Android.** La app crea el servidor, lo enciende y lo administra. Tus amigos pueden entrar desde fuera de casa sin que abras puertos en el router.
 
-El servidor es [Soulshale](https://github.com/hthoene/soulshale), escrito en Rust y compatible con Minecraft 26.4.1. En un Redmi Note 8T con 4 GB gastó 220 MB de RAM con dos jugadores-bot.
+El servidor es [Soulshale](https://github.com/hthoene/soulshale), escrito en Rust y compatible con Minecraft 26.4.1.
 
-**Estado: beta (0.5.3).** Está probada en emuladores con Android 10 y 16, pero esta versión aún no se ha probado en un móvil real. Todavía no hay APK para descargar: hay que [compilarla](#compilarla).
+**Estado: beta (0.6.0).** Está probada en un Redmi Note 8T con Android 10 y en emuladores con Android 10 y 16. Todavía no hay APK para descargar: hay que [compilarla](#compilarla).
+
+## Qué rinde
+
+En un Redmi Note 8T (4 GB de RAM, Android 10), con jugadores-bot volando sin parar y distancia de visión 8:
+
+| Jugadores | Velocidad del servidor | RAM que gasta |
+|---|---|---|
+| 0 | 20 TPS (el máximo) | 80 MB |
+| 2 | 20 TPS | 289 MB |
+| 4 | 20 TPS | 644 MB |
+
+La batería se quedó en unos 28 °C. Son pruebas de un minuto: con partidas largas gastará más.
 
 ## Qué puedes hacer
 
-- Crear servidores vanilla o con datapacks de Modrinth, clonarlos, importar mundos y hacer copias de seguridad.
+- Crear servidores vanilla o con datapacks de Modrinth, clonarlos, importar mundos y hacer copias de seguridad, también en una carpeta fuera de la app.
 - Administrar jugadores, lista blanca, operadores, baneos y reglas desde la app o desde un panel web en tu Wi-Fi, protegido con PIN.
 - Ver en directo los TPS, la RAM, la temperatura, la batería y el gasto eléctrico.
 - Dejar el móvil encendido día y noche: apagado limpio con poca batería, protección por temperatura, modo noche y modo kiosco.

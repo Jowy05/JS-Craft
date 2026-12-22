@@ -12,7 +12,7 @@ def req(m, path, body=None, raw=None, t=70):
     c.request(m, path, data, h); r = c.getresponse(); b = r.read(); c.close(); return r.status, b
 J = lambda b: json.loads(b)
 # ataque sin PIN: JSON muy anidado
-for n in (900, 60000):
+for n in (900, *[60000] * 5):  # repetido: si no se lee lo enviado, el motivo se pierde solo a veces
     try: st, _ = req('POST', '/api/login', raw=b'[' * n, t=8)
     except Exception as e: st = repr(e)
     check(f'login con {n} corchetes no tumba la app', st in (400, 403, 413), st)

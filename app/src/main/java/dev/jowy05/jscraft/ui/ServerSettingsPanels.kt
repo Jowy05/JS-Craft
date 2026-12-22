@@ -1414,7 +1414,7 @@ class ServerSettingsPanels(
                 activity,
                 R.drawable.ic_server_stack,
                 "Exportar servidor completo (.zip)",
-                "Para migrar al 11 Pro 5G u otro móvil (mundo + config + datapacks + waypoints + ops + icono)"
+                "Para pasarlo a otro móvil (mundo + config + datapacks + waypoints + ops + icono)"
             ) {
                 if (app.repository.isServerActive(cfg.id)) {
                     Toast.makeText(activity, "Detén el servidor primero para exportar una migración limpia", Toast.LENGTH_LONG).show()

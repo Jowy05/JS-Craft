@@ -21,8 +21,8 @@ import org.junit.Test
 class CoreLogicTest {
 
     @Test
-    fun xiaomiStuckChargeCounterComputesRemainingByPercentage() {
-        // Real Redmi Note 8T (willow) reports Charge counter = 3963 mAh at 90%, 95%, and 96%
+    fun stuckChargeCounterComputesRemainingByPercentage() {
+        // Real fuel gauge: reports 3963 mAh at 90%, 95%, and 96%
         val (rem96, full96) = ServerManager.resolveBatteryCapacityMah(
             pct = 96,
             rawChargeMah = 3963,
@@ -209,9 +209,9 @@ class CoreLogicTest {
 
     @Test
     fun tuningRaisesDistancesOnlyOnHighEndPhonesAndNeverThreads() {
-        val s25 = DeviceTuning.recommend(cores = 8, maxFreqKhz = 4_473_600, totalRamMb = 11_113)
-        assertEquals(DeviceTuning(12, 8, 3), s25)
-        // Redmi Note 8T: 8 núcleos, pero lentos y con 4 GB
+        val highEnd = DeviceTuning.recommend(cores = 8, maxFreqKhz = 4_473_600, totalRamMb = 11_113)
+        assertEquals(DeviceTuning(12, 8, 3), highEnd)
+        // Gama media: 8 núcleos, pero lentos y con 4 GB
         assertEquals(DeviceTuning.DEFAULT, DeviceTuning.recommend(8, 2_016_000, 3_700))
         // Sin permiso para leer la frecuencia: lo prudente
         assertEquals(DeviceTuning.DEFAULT, DeviceTuning.recommend(8, 0, 11_113))

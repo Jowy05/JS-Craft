@@ -176,6 +176,7 @@ class LocalWebPanelServer(
                 // CSRF / DNS-rebinding defense: if Origin is sent on state-changing POST, it must match Host
                 if (method == "POST" && !isOriginAllowed(headers)) {
                     writeJson(out, 403, JSONObject().put("ok", false).put("error", "Origen HTTP no autorizado"))
+                    drain(s, input, maxMs = 1000, maxBytes = 512L * 1024)
                     return
                 }
 
@@ -194,11 +195,13 @@ class LocalWebPanelServer(
 
                 if (rawContentLen > MAX_BODY_BYTES.toLong()) {
                     writeJson(out, 413, JSONObject().put("ok", false).put("error", "Cuerpo de petición demasiado grande"))
+                    drain(s, input, maxMs = 1000, maxBytes = 512L * 1024)
                     return
                 }
                 // Sin PIN solo se acepta el cuerpo mínimo del login.
                 if (rawContentLen > MAX_LOGIN_BYTES && !isAuthenticated(headers)) {
                     writeJson(out, 413, JSONObject().put("ok", false).put("error", "Cuerpo de petición demasiado grande"))
+                    drain(s, input, maxMs = 1000, maxBytes = 512L * 1024)
                     return
                 }
                 val contentLen = rawContentLen.toInt()
@@ -248,17 +251,17 @@ class LocalWebPanelServer(
     }
 
     /**
-     * Al rechazar una subida hay que leer lo que el navegador ya estaba mandando; si no, la conexión se
-     * corta y él solo ve «Failed to fetch» en vez del motivo.
+     * Al rechazar una petición hay que leer lo que el navegador ya estaba mandando; si no, la conexión se
+     * corta y él solo ve «Failed to fetch» en vez del motivo. Sin PIN, con límites cortos.
      */
-    private fun drain(s: Socket, input: BufferedInputStream) {
+    private fun drain(s: Socket, input: BufferedInputStream, maxMs: Long = 8000, maxBytes: Long = 256L * 1024 * 1024) {
         try {
             s.shutdownOutput()
-            s.soTimeout = 1500
+            s.soTimeout = minOf(1500L, maxMs).toInt()
             val buf = ByteArray(64 * 1024)
-            val end = System.currentTimeMillis() + 8000
+            val end = System.currentTimeMillis() + maxMs
             var total = 0L
-            while (System.currentTimeMillis() < end && total < 256L * 1024 * 1024) {
+            while (System.currentTimeMillis() < end && total < maxBytes) {
                 val n = input.read(buf)
                 if (n <= 0) break
                 total += n

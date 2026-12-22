@@ -1792,13 +1792,13 @@ class ServerManager(
             )
             items.add(HealthCheckItem("Batería y temperatura", battDetail, battStatus))
 
-            // 7. Battery optimization exemption (Android/MIUI stability)
+            // 7. Battery optimization exemption (background stability)
             val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
             val battExcluded = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
             items.add(
                 HealthCheckItem(
                     "Estabilidad en segundo plano",
-                    if (battExcluded) "Excluida del ahorro de batería (Android/MIUI no la cerrará)"
+                    if (battExcluded) "Excluida del ahorro de batería (Android no la cerrará)"
                     else "Ahorro de batería activo · excluye JS-Craft en Ajustes → Modo kiosco",
                     if (battExcluded) HealthStatus.OK else HealthStatus.WARN
                 )
@@ -2245,9 +2245,8 @@ class ServerManager(
         var methodLabel: String
 
         synchronized(dischargeSamplesMa) {
-            // Detect Xiaomi/Qualcomm fuel gauges (e.g. Redmi Note 8T pmi632) where
-            // BATTERY_PROPERTY_CHARGE_COUNTER reports learned FULL capacity (~3963 mAh)
-            // instead of remaining charge.
+            // Some fuel gauges report the learned FULL capacity in
+            // BATTERY_PROPERTY_CHARGE_COUNTER instead of the remaining charge.
             if (rawChargeMah > 0 && pct in 1..100) {
                 if (lastChargeCounterPct in 1..100 && lastChargeCounterPct != pct && rawChargeMah == lastChargeCounterMah) {
                     chargeCounterIsFullCapacity = true
@@ -2417,8 +2416,8 @@ class ServerManager(
         val drawMa = if (calibrated) {
             prefs.measuredDischargeMaActive
         } else {
-            // Typical Redmi Note 8T + Soulshale 2-8 players (mixed idle/active):
-            // ~320 mA with screen dimmed ("Pantalla"), ~500 mA with LCD screen on.
+            // Starting point until this phone is measured on battery (2-8 players, mixed idle/active):
+            // ~320 mA with screen dimmed ("Pantalla"), ~500 mA with the screen on.
             if (assumeDimmed) 320 else 500
         }
         return computePowerCost(drawMa, priceEurKwh, hoursPerDay, calibrated)

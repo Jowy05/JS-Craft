@@ -8,7 +8,7 @@ data class DeviceTuning(val viewDistance: Int, val simulationDistance: Int, val 
         val DEFAULT = DeviceTuning(viewDistance = 8, simulationDistance = 6, computeThreads = 3)
 
         /**
-         * Medido en un Galaxy S25+ (Snapdragon 8 Elite) con 4 jugadores volando: visión 12 y simulación 8 van a
+         * Medido en un móvil de gama alta de 2025 con 4 jugadores volando: visión 12 y simulación 8 van a
          * ~10 ms por tick. Los hilos se quedan en 3 también en gama alta: con 5 o 6 cada tick tarda un 50 % más y
          * se gasta un 55 % más de CPU, sin cargar el mundo antes. Con la app cerrada Android solo deja usar 6 de
          * los 8 núcleos, y los hilos de más se los quitan al tick.
