@@ -1,0 +1,74 @@
+name: Android
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Si llega un cambio nuevo a la misma PR, se cancela la pasada anterior. En master no se cancela nada.
+concurrency:
+  group: android-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  comprobar:
+    name: Tests, Lint y APK de debug
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      # Lint y la APK se ejecutan aunque falle un paso anterior, para ver todos los fallos de una vez.
+      - name: Tests unitarios
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Lint
+        if: ${{ !cancelled() }}
+        run: ./gradlew lintDebug
+
+      - name: APK de debug
+        id: apk
+        if: ${{ !cancelled() }}
+        run: ./gradlew assembleDebug
+
+      # libsoulshale.so no está en Git, así que esta APK no puede encender servidores.
+      - name: Preparar la APK con el aviso
+        if: ${{ !cancelled() && steps.apk.outcome == 'success' }}
+        run: |
+          mkdir salida
+          cp app/build/outputs/apk/debug/app-debug.apk salida/JS-Craft-debug-SIN-MOTOR.apk
+          aviso="Esta APK va SIN MOTOR (libsoulshale.so no está en Git): sirve para comprobar que la app compila, no para jugar. Para una APK completa, sigue el apartado «Compilarla» del README."
+          echo "$aviso" > salida/LEEME-SIN-MOTOR.txt
+          echo "⚠️ $aviso" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Subir la APK
+        if: ${{ !cancelled() && steps.apk.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: JS-Craft-debug-SIN-MOTOR
+          path: salida/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Subir los informes
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: informes-tests-y-lint
+          path: |
+            app/build/reports/
+            app/build/test-results/
+          if-no-files-found: warn
+          retention-days: 14

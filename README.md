@@ -50,6 +50,7 @@ $env:JAVA_HOME = 'C:\Program Files\Java\jdk-21'
 - Sin el paso 1 la app también compila, pero ningún servidor arranca.
 - La APK se firma con la clave de depuración de tu PC, así que no se puede instalar encima de una compilada en otro.
 - Las pruebas unitarias se pasan con `.\gradlew.bat testDebugUnitTest`. Las que encienden el motor y meten jugadores-bot están en [tools/pruebas-en-vivo](tools/pruebas-en-vivo/LEEME.md).
+- Cada pull request y cada cambio en `master` pasan solos los tests, Lint y la compilación en GitHub Actions. La APK que sale de ahí va **sin motor**: sirve para comprobar que compila, no para jugar.
 
 ## Qué hay en cada carpeta
 
