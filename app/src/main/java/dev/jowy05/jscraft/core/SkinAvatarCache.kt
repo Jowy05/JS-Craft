@@ -146,7 +146,8 @@ object SkinAvatarCache {
                 }
             }
             if (texUrl.isNullOrEmpty()) return null
-            val skin = downloadHead(texUrl) ?: return null
+            // Mojang devuelve la textura en http://, que Android bloquea; el mismo enlace existe en https.
+            val skin = downloadHead(texUrl.replaceFirst("http://", "https://")) ?: return null
             if (skin.width < 64 || skin.height < 32) return null
 
             val head = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)

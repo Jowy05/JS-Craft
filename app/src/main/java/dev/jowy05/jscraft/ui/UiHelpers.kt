@@ -1,11 +1,15 @@
 package dev.jowy05.jscraft.ui
 
+import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -13,9 +17,11 @@ import android.view.ViewGroup
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
 
 object Ui {
@@ -41,6 +47,76 @@ object Ui {
             .setDuration(170L)
             .setInterpolator(easeInOut)
             .start()
+    }
+
+    fun alive(a: Activity): Boolean = !a.isFinishing && !a.isDestroyed
+
+    fun toast(ctx: Context, text: String, long: Boolean = false) {
+        Toast.makeText(ctx, text, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
+    }
+
+    /** Pregunta antes de una acción que no se puede deshacer. */
+    fun confirm(a: Activity, title: String, message: String, action: String, onYes: () -> Unit) {
+        AlertDialog.Builder(a, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle(title)
+            .setMessage(message)
+            .setNegativeButton("Cancelar", null)
+            .setPositiveButton(action) { _, _ -> onYes() }
+            .show()
+    }
+
+    /**
+     * Trabajo de disco o red fuera del hilo principal con un aviso que no se puede cerrar.
+     * [done] solo se llama si la pantalla sigue viva.
+     */
+    fun <T> work(a: Activity, title: String, block: () -> T, done: (T) -> Unit) {
+        val box = LinearLayout(a).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            val p = dp(a, 20)
+            setPadding(p, p, p, p)
+            addView(ProgressBar(a))
+            addView(TextView(a).apply {
+                text = "No cierres la app…"
+                setTextColor(a.getColor(R.color.text_primary))
+                setPadding(dp(a, 14), 0, 0, 0)
+            })
+        }
+        val dlg = AlertDialog.Builder(a, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle(title).setView(box).setCancelable(false)
+            // Un archivo en la nube puede tardar: el trabajo sigue aunque se quite el aviso.
+            .setNegativeButton("Ocultar", null)
+            .show()
+        Thread {
+            val result = runCatching(block)
+            a.runOnUiThread {
+                if (!alive(a)) return@runOnUiThread
+                dlg.dismiss()
+                result.onSuccess(done).onFailure { toast(a, "Error: ${it.message}", long = true) }
+            }
+        }.start()
+    }
+
+    /** Pide el permiso de notificaciones (Android 13+). Sin él no sale ni la del propio servidor. */
+    fun askNotifications(a: Activity, force: Boolean = false) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val prefs = JsCraftApp.instance.prefs
+        if (a.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        if (prefs.askedNotifications && !force) return
+        prefs.askedNotifications = true
+        a.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 900)
+    }
+
+    /** Envía la notificación de prueba o explica por qué no se vería. */
+    fun testNotification(a: Activity, serverId: String?, name: String) {
+        val app = JsCraftApp.instance
+        if (!app.adminAlerts.canNotify()) {
+            askNotifications(a, force = true)
+            toast(a, "Las notificaciones de JS-Craft están desactivadas en Android: permítelas para recibir avisos", long = true)
+            return
+        }
+        app.adminAlerts.sendTestNotification(serverId, name)
+        toast(a, "Notificación de prueba enviada")
     }
 
     fun copyToClipboard(ctx: Context, label: String, text: String) {

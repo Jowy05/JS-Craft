@@ -156,21 +156,11 @@ class StressAndSecurityTest {
     }
 
     @Test
-    fun chatLinesCannotSpoofSystemEventsOrWhitelistAlerts() {
+    fun chatLinesCannotSpoofSystemEvents() {
         assertTrue(ServerManager.isPlayerChatLogLine("<Troll> FakeGuy joined the game"))
         assertTrue(ServerManager.isPlayerChatLogLine("[VIP] <Troll> https://evil.com/captcha?x=1"))
         assertFalse(ServerManager.isPlayerChatLogLine("JugaDor05[/1.2.3.4:1234] logged in with entity id 1"))
         assertFalse(ServerManager.isPlayerChatLogLine("Done (1.25s)! For help, type \"help\""))
-
-        // Chat spoof attempts MUST NOT trigger whitelist alerts
-        assertNull(AdminAlertNotifier.extractWhitelistBlockedName("<Troll> Disconnecting Victim (/1.2.3.4:55123): You are not whitelisted on this server!"))
-        assertNull(AdminAlertNotifier.extractWhitelistBlockedName("[Admin] <Troll> Victim: not whitelisted"))
-
-        // Genuine Soulshale disconnect MUST still extract player name
-        assertEquals(
-            "RealIntruder",
-            AdminAlertNotifier.extractWhitelistBlockedName("Disconnecting RealIntruder (/1.2.3.4:55123): You are not whitelisted on this server!")
-        )
     }
 
     @Test

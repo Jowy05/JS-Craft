@@ -48,7 +48,6 @@ class ServerAdminPanels(
 
     private var scheduleOutput = ""
     private var worldBorderOutput = ""
-    private var lastHealthChecks: List<HealthCheckItem> = emptyList()
     private var hofSortMode = "time" // time | blocks | diamonds | mobs | dist
     private var historyHours = 24
     private var historyMetric = "tps" // tps | temp | ram | batt | ma | w
@@ -56,6 +55,9 @@ class ServerAdminPanels(
     private var bossBarDraftColor = "purple"
     private var bossBarDraftStyle = "progress"
     private var bossBarDraftProgress = 100
+
+    /** Estado de ahora mismo: el panel puede llevar abierto desde antes de arrancar o de parar. */
+    private fun isOnline(cfg: ServerConfig) = app.serverManager.getState(cfg.id).status == ServerStatus.ONLINE
 
     private fun wrapScroll(content: LinearLayout): View {
         return ScrollView(activity).apply {
@@ -127,11 +129,10 @@ class ServerAdminPanels(
     // -------------------------------------------------------------------------
     fun buildPregen(cfg: ServerConfig, state: ServerRuntimeState): View {
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val online = state.status == ServerStatus.ONLINE
 
         fun rebuild() {
             list.removeAllViews()
-            if (!online) {
+            if (!isOnline(cfg)) {
                 list.addView(TextView(activity).apply {
                     text = "Inicia el servidor para pregenerar chunks y eliminar tirones al explorar."
                     setTextColor(activity.getColor(R.color.text_secondary))
@@ -185,7 +186,7 @@ class ServerAdminPanels(
                 val m = Ui.dp(activity, 16)
                 setPadding(m, Ui.dp(activity, 14), m, Ui.dp(activity, 6))
                 addView(actionBtn(if (pregenAwaitingConfirm) "Recalcular" else "Calcular pregeneración", primary = !pregenAwaitingConfirm) {
-                    if (!online) {
+                    if (!isOnline(cfg)) {
                         Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
                         return@actionBtn
                     }
@@ -226,7 +227,7 @@ class ServerAdminPanels(
                 )
                 for ((idx, pair) in actions.withIndex()) {
                     addView(actionBtn(pair.first) {
-                        if (!online) {
+                        if (!isOnline(cfg)) {
                             Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
                             return@actionBtn
                         }
@@ -254,7 +255,7 @@ class ServerAdminPanels(
                 "Genera el Overworld solo cuando no hay nadie conectado (radio $pregenRadiusBlocks)",
                 trailingText = "Activar / Off"
             ) {
-                if (!online) {
+                if (!isOnline(cfg)) {
                     Toast.makeText(activity, "Inicia el servidor para configurar pregen.idle", Toast.LENGTH_SHORT).show()
                     return@navRow
                 }
@@ -266,13 +267,15 @@ class ServerAdminPanels(
                             app.serverManager.runCommand(cfg.id, "soulshale config set pregen.idle-radius $pregenRadiusBlocks") {}
                             app.serverManager.runCommand(cfg.id, "soulshale config set pregen.idle true") { fb ->
                                 pregenOutput = fb.joinToString("\n")
-                                Toast.makeText(activity, "Pregeneración en reposo activada", Toast.LENGTH_SHORT).show()
+                                val (ok, msg) = ServerManager.translateCommandFeedback("", fb)
+                                Ui.toast(activity, if (ok) "Pregeneración en reposo activada" else msg)
                                 rebuild()
                             }
                         } else {
                             app.serverManager.runCommand(cfg.id, "soulshale config set pregen.idle false") { fb ->
                                 pregenOutput = fb.joinToString("\n")
-                                Toast.makeText(activity, "Pregeneración en reposo desactivada", Toast.LENGTH_SHORT).show()
+                                val (ok, msg) = ServerManager.translateCommandFeedback("", fb)
+                                Ui.toast(activity, if (ok) "Pregeneración en reposo desactivada" else msg)
                                 rebuild()
                             }
                         }
@@ -306,11 +309,10 @@ class ServerAdminPanels(
     // -------------------------------------------------------------------------
     fun buildLagDetector(cfg: ServerConfig, state: ServerRuntimeState): View {
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val online = state.status == ServerStatus.ONLINE
 
         fun queryRanking(kind: String) {
             lagRankingTab = kind
-            if (!online) {
+            if (!isOnline(cfg)) {
                 Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
                 return
             }
@@ -323,7 +325,7 @@ class ServerAdminPanels(
         fun rebuild() {
             list.removeAllViews()
             list.addView(TextView(activity).apply {
-                text = if (online) {
+                text = if (isOnline(cfg)) {
                     "Analiza qué chunks, entidades o granjas consumen más tiempo de tick (MSPT)."
                 } else {
                     "Inicia el servidor para analizar el origen del lag."
@@ -345,7 +347,7 @@ class ServerAdminPanels(
                 )
                 for ((idx, b) in buttons.withIndex()) {
                     addView(actionBtn(b.first, primary = b.third) {
-                        if (!online) {
+                        if (!isOnline(cfg)) {
                             Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
                             return@actionBtn
                         }
@@ -383,7 +385,7 @@ class ServerAdminPanels(
 
             list.addView(Ui.divider(activity))
             list.addView(Ui.navRow(activity, R.drawable.ic_cpu, "Resumen instantáneo (status + memoria)", "Muestra TPS, MSPT, memoria y mundos") {
-                if (!online) {
+                if (!isOnline(cfg)) {
                     Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
                     return@navRow
                 }
@@ -403,10 +405,9 @@ class ServerAdminPanels(
     // -------------------------------------------------------------------------
     fun buildSchedules(cfg: ServerConfig, state: ServerRuntimeState): View {
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val online = state.status == ServerStatus.ONLINE
 
         fun refreshList() {
-            if (!online) return
+            if (!isOnline(cfg)) return
             app.serverManager.runCommand(cfg.id, "soulshale schedule list") { fb ->
                 scheduleOutput = fb.joinToString("\n").ifBlank { "No hay tareas programadas." }
                 activity.refreshCurrentView()
@@ -414,7 +415,7 @@ class ServerAdminPanels(
         }
 
         fun promptNewSchedule(kind: String) {
-            if (!online) {
+            if (!isOnline(cfg)) {
                 Toast.makeText(activity, "Inicia el servidor para gestionar tareas", Toast.LENGTH_SHORT).show()
                 return
             }
@@ -479,11 +480,17 @@ class ServerAdminPanels(
                     val name = etName.text.toString().trim().replace(Regex("[^a-zA-Z0-9_-]"), "_")
                     val whenStr = etWhen.text.toString().trim()
                     val text = etText.text.toString().trim()
-                    if (name.isEmpty() || whenStr.isEmpty()) return@setPositiveButton
+                    if (name.isEmpty() || whenStr.isEmpty()) {
+                        Ui.toast(activity, "Falta el nombre o cuándo se ejecuta", long = true)
+                        return@setPositiveButton
+                    }
                     val cmd = when (kind) {
                         "restart", "backup" -> "soulshale schedule add $name $kind $whenStr"
                         else -> {
-                            if (text.isEmpty()) return@setPositiveButton
+                            if (text.isEmpty()) {
+                                Ui.toast(activity, if (kind == "announce") "Falta el mensaje del anuncio" else "Falta el comando", long = true)
+                                return@setPositiveButton
+                            }
                             "soulshale schedule add $name $kind \"$whenStr\" $text"
                         }
                     }
@@ -496,7 +503,7 @@ class ServerAdminPanels(
         }
 
         fun promptTaskAction(action: String, title: String) {
-            if (!online) {
+            if (!isOnline(cfg)) {
                 Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
                 return
             }
@@ -517,7 +524,7 @@ class ServerAdminPanels(
             "Reiniciar servidor con aviso (60 s)",
             "Avisa por el chat, guarda el mundo y rearranca solo"
         ) {
-            if (!online) {
+            if (!isOnline(cfg)) {
                 Toast.makeText(activity, "El servidor está detenido", Toast.LENGTH_SHORT).show()
                 return@navRow
             }
@@ -527,7 +534,10 @@ class ServerAdminPanels(
         })
         list.addView(Ui.divider(activity))
         list.addView(Ui.navRow(activity, R.drawable.ic_close, "Cancelar reinicio en curso") {
-            if (!online) return@navRow
+            if (!isOnline(cfg)) {
+                Ui.toast(activity, "El servidor está detenido")
+                return@navRow
+            }
             app.serverManager.runCommand(cfg.id, "soulshale restart cancel") { fb ->
                 Toast.makeText(activity, fb.joinToString(" · ").ifBlank { "Reinicio cancelado" }, Toast.LENGTH_SHORT).show()
             }
@@ -557,7 +567,9 @@ class ServerAdminPanels(
             orientation = LinearLayout.HORIZONTAL
             val m = Ui.dp(activity, 16)
             setPadding(m, Ui.dp(activity, 10), m, Ui.dp(activity, 4))
-            addView(actionBtn("Actualizar", primary = true) { refreshList() }.apply {
+            addView(actionBtn("Actualizar", primary = true) {
+                if (isOnline(cfg)) refreshList() else Ui.toast(activity, "Inicia el servidor primero")
+            }.apply {
                 textSize = 12.5f
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
@@ -565,7 +577,13 @@ class ServerAdminPanels(
                 textSize = 12.5f
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = Ui.dp(activity, 6) }
             })
-            addView(actionBtn("Pausar") { promptTaskAction("pause", "Nombre de la tarea a pausar") }.apply {
+            addView(actionBtn("Pausar") {
+                AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                    .setItems(arrayOf("Pausar una tarea", "Reanudar una tarea pausada")) { _, i ->
+                        if (i == 0) promptTaskAction("pause", "Nombre de la tarea a pausar")
+                        else promptTaskAction("resume", "Nombre de la tarea a reanudar")
+                    }.show()
+            }.apply {
                 textSize = 12.5f
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = Ui.dp(activity, 6) }
             })
@@ -577,7 +595,7 @@ class ServerAdminPanels(
 
         list.addView(consoleBox(
             scheduleOutput,
-            if (online) "Pulsa «Actualizar lista» para ver las tareas programadas en Soulshale." else "Inicia el servidor para consultar o añadir tareas programadas."
+            if (isOnline(cfg)) "Pulsa «Actualizar» para ver las tareas programadas en Soulshale." else "Inicia el servidor para consultar o añadir tareas programadas."
         ))
         return wrapScroll(list)
     }
@@ -606,6 +624,7 @@ class ServerAdminPanels(
                 app.prefs.webPanelEnabled = on
                 if (on) {
                     val ok = app.webPanel.start(app.prefs.webPanelPort)
+                    app.prefs.webPanelEnabled = ok
                     Toast.makeText(
                         activity,
                         if (ok) "Panel web activo en http://${tel.localIp}:${app.webPanel.currentPort()}"
@@ -678,8 +697,13 @@ class ServerAdminPanels(
             ) {
                 editDialog("Puerto del panel web (1024 a 65535)", app.prefs.webPanelPort.toString(), numeric = true) { v ->
                     v.toIntOrNull()?.coerceIn(1024, 65535)?.let { newPort ->
+                        val previous = app.prefs.webPanelPort
                         app.prefs.webPanelPort = newPort
-                        if (app.webPanel.isRunning()) app.webPanel.start(newPort)
+                        if (app.webPanel.isRunning() && !app.webPanel.start(newPort)) {
+                            Ui.toast(activity, "El puerto $newPort no se puede usar (${app.webPanel.lastError}). Sigue en $previous", long = true)
+                            app.prefs.webPanelPort = previous
+                            app.webPanel.start(previous)
+                        }
                         rebuild()
                     }
                 }
@@ -726,10 +750,9 @@ class ServerAdminPanels(
             }
         }
 
-        fun rebuild() {
+        fun render(s: dev.jowy05.jscraft.model.StorageBreakdown, rebuild: () -> Unit) {
             list.removeAllViews()
-            val s = app.repository.storageBreakdown(cfg.id)
-            val totalServer = s.worldBytes + s.backupsBytes + s.logsBytes
+            val totalServer = s.worldBytes + s.previousWorldsBytes + s.backupsBytes + s.logsBytes
 
             list.addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
@@ -763,7 +786,24 @@ class ServerAdminPanels(
 
             list.addView(Ui.navRow(activity, R.drawable.ic_world, "Mundo (world/)", "Chunks, entidades y datos de jugadores", trailingText = fmtSize(s.worldBytes), showChevron = false) {})
             list.addView(Ui.divider(activity))
-            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Copias de seguridad", "${s.backupCount} copias guardadas", trailingText = fmtSize(s.backupsBytes), showChevron = false) {})
+            if (s.previousWorldsCount > 0) {
+                list.addView(Ui.navRow(
+                    activity,
+                    R.drawable.ic_world,
+                    "Mundos anteriores",
+                    "Lo que había antes de importar otro mundo (${s.previousWorldsCount}) · toca para borrar",
+                    trailingText = fmtSize(s.previousWorldsBytes)
+                ) {
+                    Ui.confirm(activity, "Borrar mundos anteriores", "Se liberarán ${fmtSize(s.previousWorldsBytes)}. El mundo actual no se toca.", "Borrar") {
+                        Ui.work(activity, "Borrando mundos anteriores", { app.repository.deletePreviousWorlds(cfg.id) }) { freed ->
+                            Ui.toast(activity, "Liberados ${fmtSize(freed)}")
+                            rebuild()
+                        }
+                    }
+                })
+                list.addView(Ui.divider(activity))
+            }
+            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Copias de seguridad", if (s.backupCount == 1) "1 copia guardada" else "${s.backupCount} copias guardadas", trailingText = fmtSize(s.backupsBytes), showChevron = false) {})
             list.addView(Ui.divider(activity))
             list.addView(Ui.navRow(activity, R.drawable.ic_terminal, "Registros (logs/)", "${s.logCount} archivos de log", trailingText = fmtSize(s.logsBytes), showChevron = false) {})
             list.addView(Ui.divider(activity))
@@ -788,7 +828,7 @@ class ServerAdminPanels(
                 "Limpiar copias antiguas",
                 "Conserva solo las últimas copias más recientes"
             ) {
-                if (state.status == ServerStatus.ONLINE) {
+                if (app.repository.isServerActive(cfg.id)) {
                     Toast.makeText(activity, "Detén el servidor para limpiar copias con seguridad", Toast.LENGTH_SHORT).show()
                     return@navRow
                 }
@@ -797,19 +837,35 @@ class ServerAdminPanels(
                 AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
                     .setTitle("Limpiar copias antiguas")
                     .setItems(opts) { _, i ->
-                        val (count, freed) = app.repository.pruneOldBackups(cfg.id, keeps[i])
-                        Toast.makeText(
-                            activity,
-                            if (count > 0) "Eliminadas $count copias (${fmtSize(freed)} liberados)" else "No sobran copias que eliminar",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        rebuild()
+                        Ui.work(activity, "Limpiando copias", { app.repository.pruneOldBackups(cfg.id, keeps[i]) }) { (count, freed) ->
+                            Ui.toast(
+                                activity,
+                                if (count > 0) "Eliminadas $count copias (${fmtSize(freed)} liberados)" else "No sobran copias que eliminar",
+                                long = true
+                            )
+                            rebuild()
+                        }
                     }.show()
             })
             list.addView(Ui.divider(activity))
         }
 
-        rebuild()
+        fun load() {
+            // Recorrer un mundo grande tarda: nunca en el hilo principal.
+            if (list.childCount == 0) {
+                list.addView(TextView(activity).apply {
+                    text = "Calculando espacio…"
+                    setTextColor(activity.getColor(R.color.text_secondary))
+                    setPadding(Ui.dp(activity, 16), Ui.dp(activity, 18), Ui.dp(activity, 16), Ui.dp(activity, 18))
+                })
+            }
+            Thread {
+                val s = app.repository.storageBreakdown(cfg.id)
+                activity.runOnUiThread { if (Ui.alive(activity)) render(s) { load() } }
+            }.start()
+        }
+
+        load()
         return wrapScroll(list)
     }
 
@@ -818,7 +874,6 @@ class ServerAdminPanels(
     // -------------------------------------------------------------------------
     fun buildMaintenance(cfg: ServerConfig, state: ServerRuntimeState): View {
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val online = state.status == ServerStatus.ONLINE
 
         fun rebuild() {
             list.removeAllViews()
@@ -843,7 +898,7 @@ class ServerAdminPanels(
                 })
                 addView(TextView(activity).apply {
                     text = if (panicOn) {
-                        "Whitelist activada, jugadores no-OP en modo Aventura y copia de seguridad creada."
+                        "Whitelist activada y jugadores sin OP en modo Aventura, también los que entren ahora. Sigue activo aunque el servidor se reinicie."
                     } else {
                         "En 1 toque: activa whitelist, pone a los no-OP en modo Aventura, avisa en el chat y crea una copia de seguridad inmediata."
                     }
@@ -855,7 +910,7 @@ class ServerAdminPanels(
                     if (panicOn) "Desactivar modo pánico" else "Activar Modo Pánico ahora",
                     primary = !panicOn
                 ) {
-                    if (!online) {
+                    if (!isOnline(cfg) && !panicOn) {
                         Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
                         return@actionBtn
                     }
@@ -868,7 +923,7 @@ class ServerAdminPanels(
                     } else {
                         AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
                             .setTitle("Desactivar modo pánico")
-                            .setMessage("Se restaurará el modo ${cfg.gamemode} a los jugadores. ¿Qué quieres hacer con la lista blanca?")
+                            .setMessage("Cada jugador recuperará el modo de juego que tenía (los desconectados, al volver a entrar). ¿Qué quieres hacer con la lista blanca?")
                             .setNegativeButton("Cancelar", null)
                             .setNeutralButton("Mantener whitelist ON") { _, _ ->
                                 app.serverManager.deactivatePanicMode(cfg.id, disableWhitelist = false) { _, msg ->
@@ -903,7 +958,7 @@ class ServerAdminPanels(
                 "Avisa a todos en el chat y borra los objetos tirados tras 10 s",
                 trailingText = "10 s"
             ) {
-                if (!online) {
+                if (!isOnline(cfg)) {
                     Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
                     return@navRow
                 }
@@ -919,7 +974,7 @@ class ServerAdminPanels(
                 "Limpiar mobs hostiles",
                 "Elimina zombies, creepers, esqueletos… (respeta aldeanos y mascotas)"
             ) {
-                if (!online) {
+                if (!isOnline(cfg)) {
                     Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
                     return@navRow
                 }
@@ -935,7 +990,7 @@ class ServerAdminPanels(
                 "Curar y alimentar a todos",
                 "Restaura vida y barra de hambre a todos los jugadores conectados"
             ) {
-                if (!online) {
+                if (!isOnline(cfg)) {
                     Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
                     return@navRow
                 }
@@ -959,14 +1014,21 @@ class ServerAdminPanels(
                 val sizes = listOf("1000" to "1000", "2000" to "2000", "4000" to "4000", "10k" to "10000", "Libre" to "59999968")
                 for ((idx, pair) in sizes.withIndex()) {
                     addView(actionBtn(pair.first) {
-                        if (!online) {
+                        if (!isOnline(cfg)) {
                             Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
                             return@actionBtn
                         }
-                        app.serverManager.runCommand(cfg.id, "worldborder set ${pair.second}") { fb ->
-                            worldBorderOutput = fb.joinToString("\n").ifBlank { "Borde ajustado a ${pair.second} bloques." }
-                            Toast.makeText(activity, worldBorderOutput, Toast.LENGTH_SHORT).show()
-                            rebuild()
+                        val apply = {
+                            app.serverManager.runCommand(cfg.id, "worldborder set ${pair.second}") { fb ->
+                                worldBorderOutput = fb.joinToString("\n").ifBlank { "Borde ajustado a ${pair.second} bloques." }
+                                Toast.makeText(activity, worldBorderOutput, Toast.LENGTH_SHORT).show()
+                                rebuild()
+                            }
+                        }
+                        if (pair.first == "Libre") {
+                            apply()
+                        } else {
+                            Ui.confirm(activity, "Borde de ${pair.second} bloques", "Quien esté fuera de ese borde empezará a recibir daño, y sus construcciones quedarán inaccesibles.", "Aplicar") { apply() }
                         }
                     }.apply {
                         textSize = 12f
@@ -985,7 +1047,7 @@ class ServerAdminPanels(
                 val m = Ui.dp(activity, 16)
                 setPadding(m, Ui.dp(activity, 4), m, Ui.dp(activity, 4))
                 addView(actionBtn("Consultar actual") {
-                    if (!online) {
+                    if (!isOnline(cfg)) {
                         Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
                         return@actionBtn
                     }
@@ -998,7 +1060,7 @@ class ServerAdminPanels(
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 })
                 addView(actionBtn("Centrar en 0, 0") {
-                    if (!online) {
+                    if (!isOnline(cfg)) {
                         Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
                         return@actionBtn
                     }
@@ -1044,14 +1106,14 @@ class ServerAdminPanels(
                 val opts = listOf("30m" to 30, "1h" to 60, "2h" to 120, "3h" to 180, "Off" to 0)
                 for ((idx, pair) in opts.withIndex()) {
                     addView(actionBtn(pair.first, primary = (pair.second == 0 && remFixedMin == 0)) {
-                        if (!online) {
+                        if (!isOnline(cfg)) {
                             Toast.makeText(activity, "Inicia el servidor para activar el temporizador", Toast.LENGTH_SHORT).show()
                             return@actionBtn
                         }
-                        app.serverManager.setShutdownTimer(cfg.id, pair.second)
+                        val applied = app.serverManager.setShutdownTimer(cfg.id, pair.second)
                         Toast.makeText(
                             activity,
-                            if (pair.second > 0) "Apagado programado en ${pair.first}" else "Temporizador cancelado",
+                            if (!applied) "El servidor ya no está en marcha" else if (pair.second > 0) "Apagado programado en ${pair.first}" else "Temporizador cancelado",
                             Toast.LENGTH_SHORT
                         ).show()
                         rebuild()
@@ -1074,7 +1136,7 @@ class ServerAdminPanels(
                 else "Desactivado (no viene activado por defecto)",
                 trailingText = if (curState.idleShutdownMinutes > 0) "${curState.idleShutdownMinutes} min" else "Off"
             ) {
-                if (!online) {
+                if (!isOnline(cfg)) {
                     Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
                     return@navRow
                 }
@@ -1083,8 +1145,8 @@ class ServerAdminPanels(
                 AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
                     .setTitle("Apagar si se queda vacío")
                     .setItems(labels) { _, i ->
-                        app.serverManager.setIdleShutdownTimer(cfg.id, vals[i])
-                        Toast.makeText(activity, if (vals[i] > 0) "Se apagará tras ${vals[i]} min vacío" else "Apagado por inactividad desactivado", Toast.LENGTH_SHORT).show()
+                        val applied = app.serverManager.setIdleShutdownTimer(cfg.id, vals[i])
+                        Toast.makeText(activity, if (!applied) "El servidor ya no está en marcha" else if (vals[i] > 0) "Se apagará tras ${vals[i]} min vacío" else "Apagado por inactividad desactivado", Toast.LENGTH_SHORT).show()
                         rebuild()
                     }.show()
             })
@@ -1154,8 +1216,7 @@ class ServerAdminPanels(
                     if (!loading) {
                         renderChecks(emptyList(), loading = true)
                         app.serverManager.runHealthDiagnostics(cfg.id) { fresh ->
-                            lastHealthChecks = fresh
-                            renderChecks(fresh, loading = false)
+                            if (Ui.alive(activity)) renderChecks(fresh, loading = false)
                         }
                     }
                 })
@@ -1223,14 +1284,10 @@ class ServerAdminPanels(
             }
         }
 
-        if (lastHealthChecks.isNotEmpty()) {
-            renderChecks(lastHealthChecks, loading = false)
-        } else {
-            renderChecks(emptyList(), loading = true)
-            app.serverManager.runHealthDiagnostics(cfg.id) { fresh ->
-                lastHealthChecks = fresh
-                renderChecks(fresh, loading = false)
-            }
+        // Siempre se repite al entrar: antes enseñaba el resultado viejo, incluso de otro servidor.
+        renderChecks(emptyList(), loading = true)
+        app.serverManager.runHealthDiagnostics(cfg.id) { fresh ->
+            if (Ui.alive(activity)) renderChecks(fresh, loading = false)
         }
         return wrapScroll(list)
     }
@@ -1356,7 +1413,6 @@ class ServerAdminPanels(
     // -------------------------------------------------------------------------
     fun buildWaypoints(cfg: ServerConfig, state: ServerRuntimeState): View {
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val online = state.status == ServerStatus.ONLINE
 
         fun promptManualWaypoint(onSaved: () -> Unit) {
             val etName = EditText(activity).apply {
@@ -1403,14 +1459,12 @@ class ServerAdminPanels(
                 .setNegativeButton("Cancelar", null)
                 .setPositiveButton("Guardar") { _, _ ->
                     val name = etName.text.toString().trim()
-                    val parts = etCoords.text.toString().trim().split(Regex("[,\\s]+")).filter { it.isNotEmpty() }
-                    val x = parts.getOrNull(0)?.toIntOrNull()
-                    val y = parts.getOrNull(1)?.toIntOrNull()
-                    val z = parts.getOrNull(2)?.toIntOrNull()
-                    if (name.isEmpty() || x == null || y == null || z == null) {
-                        Toast.makeText(activity, "Introduce un nombre y 3 números X Y Z", Toast.LENGTH_SHORT).show()
+                    val pos = ServerManager.parseCoordinates(etCoords.text.toString())
+                    if (name.isEmpty() || pos == null) {
+                        Ui.toast(activity, "Hace falta un nombre y 3 números: X Y Z (ej. 120 72 -45)", long = true)
                         return@setPositiveButton
                     }
+                    val (x, y, z) = pos
                     app.repository.saveWaypoint(cfg.id, Waypoint(UUID.randomUUID().toString().take(8), name, x, y, z, dim))
                     Toast.makeText(activity, "Waypoint «$name» guardado", Toast.LENGTH_SHORT).show()
                     onSaved()
@@ -1419,7 +1473,7 @@ class ServerAdminPanels(
 
         fun promptCaptureFromPlayer(onSaved: () -> Unit) {
             val players = app.serverManager.getState(cfg.id).onlinePlayers
-            if (!online || players.isEmpty()) {
+            if (!isOnline(cfg) || players.isEmpty()) {
                 Toast.makeText(activity, "Hace falta al menos 1 jugador conectado para capturar su posición", Toast.LENGTH_LONG).show()
                 return
             }
@@ -1495,7 +1549,7 @@ class ServerAdminPanels(
                             when (idx) {
                                 0 -> {
                                     val players = app.serverManager.getState(cfg.id).onlinePlayers
-                                    if (!online || players.isEmpty()) {
+                                    if (!isOnline(cfg) || players.isEmpty()) {
                                         Toast.makeText(activity, "No hay jugadores conectados", Toast.LENGTH_SHORT).show()
                                     } else {
                                         val pArr = players.toTypedArray()
@@ -1513,9 +1567,11 @@ class ServerAdminPanels(
                                 }
                                 2 -> Ui.copyToClipboard(activity, wp.name, "${wp.x} ${wp.y} ${wp.z}")
                                 3 -> {
-                                    app.repository.deleteWaypoint(cfg.id, wp.id)
-                                    Toast.makeText(activity, "Waypoint eliminado", Toast.LENGTH_SHORT).show()
-                                    rebuild()
+                                    Ui.confirm(activity, "Eliminar «${wp.name}»", "Se perderán sus coordenadas.", "Eliminar") {
+                                        app.repository.deleteWaypoint(cfg.id, wp.id)
+                                        Ui.toast(activity, "Waypoint eliminado")
+                                        rebuild()
+                                    }
                                 }
                             }
                         }.show()
@@ -1648,10 +1704,12 @@ class ServerAdminPanels(
                     String.format(Locale.US, "Calculado a %.3f €/kWh", app.prefs.electricityPriceEurKwh),
                     String.format(Locale.US, "%.3f €", summary.estimatedEur)
                 )
-                list.addView(Ui.navRow(activity, R.drawable.ic_close, "Borrar histórico guardado", "Limpia telemetry_history.csv") {
-                    app.historyStore.clear()
-                    Toast.makeText(activity, "Histórico borrado", Toast.LENGTH_SHORT).show()
-                    rebuild()
+                list.addView(Ui.navRow(activity, R.drawable.ic_close, "Borrar histórico guardado", "Solo el de «${cfg.name}»") {
+                    Ui.confirm(activity, "Borrar histórico", "Se borrarán las gráficas de «${cfg.name}». No se puede deshacer.", "Borrar") {
+                        app.historyStore.clear(cfg.id)
+                        Ui.toast(activity, "Histórico borrado")
+                        rebuild()
+                    }
                 })
                 list.addView(Ui.divider(activity))
             }
@@ -1666,7 +1724,6 @@ class ServerAdminPanels(
     // -------------------------------------------------------------------------
     fun buildBossBar(cfg: ServerConfig, state: ServerRuntimeState): View {
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val online = state.status == ServerStatus.ONLINE
         if (bossBarDraftTitle.isEmpty() && state.activeBossBar.active) {
             bossBarDraftTitle = state.activeBossBar.title
             bossBarDraftColor = state.activeBossBar.color
@@ -1844,7 +1901,7 @@ class ServerAdminPanels(
                     topMargin = Ui.dp(activity, 16)
                 }
                 addView(actionBtn(if (cur.active) "Actualizar barra" else "Mostrar barra", primary = true) {
-                    if (!online) {
+                    if (!isOnline(cfg)) {
                         Toast.makeText(activity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
                         return@actionBtn
                     }
@@ -1924,22 +1981,11 @@ class ServerAdminPanels(
         ) { app.prefs.alertOnHighTemp = it })
         list.addView(Ui.divider(activity))
 
-        list.addView(Ui.switchRow(
-            activity,
-            R.drawable.ic_shield,
-            "Bloqueados por lista blanca",
-            "Avisa si alguien intenta entrar sin estar en la whitelist",
-            "Desactivado",
-            app.prefs.alertOnWhitelistBlocked
-        ) { app.prefs.alertOnWhitelistBlocked = it })
-        list.addView(Ui.divider(activity))
-
         list.addView(LinearLayout(activity).apply {
             val m = Ui.dp(activity, 16)
             setPadding(m, Ui.dp(activity, 18), m, Ui.dp(activity, 18))
             addView(actionBtn("Enviar notificación de prueba", primary = true) {
-                app.adminAlerts.sendTestNotification(cfg.id, cfg.name)
-                Toast.makeText(activity, "Notificación de prueba enviada", Toast.LENGTH_SHORT).show()
+                Ui.testNotification(activity, cfg.id, cfg.name)
             }.apply { layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) })
         })
 

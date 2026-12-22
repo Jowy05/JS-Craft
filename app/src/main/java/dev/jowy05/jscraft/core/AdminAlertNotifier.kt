@@ -16,7 +16,8 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Smart Android admin alerts (separate NotificationChannel from silent foreground service).
- * Covers: player join/leave, low TPS (< 15), high phone temperature (>= 42 C), and whitelist blocks.
+ * Covers: player join/leave, low TPS (< 15) and high phone temperature (>= 42 C). Whitelist rejections
+ * are not covered: the engine does not log them (only at debug level, and without the name).
  */
 class AdminAlertNotifier(
     private val context: Context,
@@ -24,7 +25,7 @@ class AdminAlertNotifier(
 ) {
     private val lastLowTpsAlertMs = ConcurrentHashMap<String, Long>()
     private val lastHighTempAlertMs = ConcurrentHashMap<String, Long>()
-    private val lastWhitelistAlertMs = ConcurrentHashMap<String, Long>()
+    private val lowTpsStreak = ConcurrentHashMap<String, Int>()
     @Volatile
     private var cachedLogo: Bitmap? = null
 
@@ -41,7 +42,7 @@ class AdminAlertNotifier(
                     "Alertas de administrador",
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
-                    description = "Avisos cuando entra un jugador, bajan los TPS, sube la temperatura o alguien choca con la whitelist"
+                    description = "Avisos cuando entra o sale un jugador, bajan los TPS o sube la temperatura"
                     enableVibration(true)
                 }
                 nm.createNotificationChannel(ch)
@@ -62,22 +63,22 @@ class AdminAlertNotifier(
         )
     }
 
-    fun notifyWhitelistBlocked(serverId: String, serverName: String, who: String) {
-        if (!prefs.alertOnWhitelistBlocked) return
-        val key = "$serverId:${who.lowercase(Locale.ROOT)}"
-        val now = System.currentTimeMillis()
-        if (lastWhitelistAlertMs.size > 128) {
-            lastWhitelistAlertMs.entries.removeIf { now - it.value > 5 * 60_000L }
-        }
-        val prev = lastWhitelistAlertMs[key] ?: 0L
-        if (now - prev < WHITELIST_COOLDOWN_MS) return
-        lastWhitelistAlertMs[key] = now
+    /** Android 12+ no dejó arrancar el servidor con la app en segundo plano. */
+    fun notifyStartBlocked(serverId: String, serverName: String) {
         post(
-            notifId = NOTIF_BASE_WHITELIST + (key.hashCode() and 0xFF),
+            notifId = NOTIF_BASE_START + (serverId.hashCode() and 0xFF),
             serverId = serverId,
-            title = "Acceso bloqueado por whitelist ($serverName)",
-            body = "$who intentó entrar pero no está en la lista blanca."
+            title = "«$serverName» no se ha podido reanudar",
+            body = "Android no deja iniciar servidores en segundo plano. Toca para abrirlo, o quita el ahorro de batería a JS-Craft."
         )
+    }
+
+    /** Si el usuario no ha dado permiso de notificaciones (Android 13+) o las ha apagado. */
+    fun canNotify(): Boolean = try {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.areNotificationsEnabled() && nm.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
+    } catch (_: Exception) {
+        true
     }
 
     fun checkTpsAndTemp(
@@ -85,10 +86,15 @@ class AdminAlertNotifier(
         serverName: String,
         tps: Double,
         tempC: Float,
+        players: Int,
         uptimeMs: Long,
         nowMs: Long = System.currentTimeMillis()
     ) {
-        if (prefs.alertOnLowTps && shouldTriggerLowTpsAlert(
+        // Sin nadie el motor se pausa, y al volver mide el hueco como un tick larguísimo: solo cuenta
+        // una bajada que se mantenga varias lecturas seguidas (~10 s) con gente dentro.
+        val lowStreak = if (players > 0 && tps.isFinite() && tps < LOW_TPS_THRESHOLD) (lowTpsStreak[serverId] ?: 0) + 1 else 0
+        lowTpsStreak[serverId] = lowStreak
+        if (lowStreak >= LOW_TPS_READINGS && prefs.alertOnLowTps && shouldTriggerLowTpsAlert(
                 enabled = true,
                 tps = tps,
                 uptimeMs = uptimeMs,
@@ -127,7 +133,7 @@ class AdminAlertNotifier(
             notifId = NOTIF_TEST,
             serverId = serverId,
             title = "Alertas de JS-Craft activas",
-            body = "Recibirás avisos de jugadores, TPS < 15, temperatura >= 42 °C y whitelist para $serverName."
+            body = "Recibirás avisos de jugadores, TPS < 15 y temperatura >= 42 °C para $serverName."
         )
     }
 
@@ -176,18 +182,13 @@ class AdminAlertNotifier(
         const val STARTUP_GRACE_MS = 30_000L
         const val LOW_TPS_COOLDOWN_MS = 5 * 60 * 1000L
         const val HIGH_TEMP_COOLDOWN_MS = 10 * 60 * 1000L
-        const val WHITELIST_COOLDOWN_MS = 30_000L
+        const val LOW_TPS_READINGS = 4
 
         private const val NOTIF_BASE_PLAYER = 2100
         private const val NOTIF_BASE_TPS = 2400
         private const val NOTIF_BASE_TEMP = 2700
-        private const val NOTIF_BASE_WHITELIST = 3000
+        private const val NOTIF_BASE_START = 3000
         private const val NOTIF_TEST = 3999
-
-        private val wlDisconnectRegex = Regex(
-            """^(?:Disconnecting\s+)?([A-Za-z0-9_.]{1,32})(?:\s*\([^)]+\))?\s*(?:\[[^\]]+\])?\s*:.*(?:not\s+white-?listed|whitelist)""",
-            RegexOption.IGNORE_CASE
-        )
 
         fun shouldTriggerLowTpsAlert(
             enabled: Boolean,
@@ -209,16 +210,6 @@ class AdminAlertNotifier(
         ): Boolean {
             if (!enabled || !tempC.isFinite() || tempC < HIGH_TEMP_THRESHOLD_C) return false
             return lastAlertMs == 0L || (nowMs - lastAlertMs) >= HIGH_TEMP_COOLDOWN_MS
-        }
-
-        fun extractWhitelistBlockedName(logLine: String): String? {
-            val trimmed = logLine.trim()
-            if (trimmed.startsWith("<") || trimmed.contains("> ") && trimmed.startsWith("[")) return null
-            if (!trimmed.contains("whitelist", ignoreCase = true) && !trimmed.contains("white-listed", ignoreCase = true)) {
-                return null
-            }
-            val m = wlDisconnectRegex.find(trimmed) ?: return null
-            return m.groupValues[1].takeIf { it.isNotBlank() && !it.equals("Disconnecting", true) }
         }
     }
 }

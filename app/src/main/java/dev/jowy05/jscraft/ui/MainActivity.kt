@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.Gravity
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.widget.ImageButton
 import android.widget.LinearLayout
@@ -18,7 +19,7 @@ import dev.jowy05.jscraft.model.ServerConfig
 import dev.jowy05.jscraft.model.ServerRuntimeState
 import dev.jowy05.jscraft.model.ServerStatus
 
-class MainActivity : Activity(), ServerManager.Listener {
+class MainActivity : BaseActivity(), ServerManager.Listener {
     private lateinit var listContainer: LinearLayout
     private val app get() = JsCraftApp.instance
 
@@ -42,7 +43,7 @@ class MainActivity : Activity(), ServerManager.Listener {
             startActivity(Intent(this, CreateServerActivity::class.java))
         }
 
-        if (intent.getBooleanExtra("auto_start_last", false)) {
+        if (savedInstanceState == null && intent.getBooleanExtra("auto_start_last", false)) {
             val targetId = intent.getStringExtra("auto_start_server_id") ?: app.prefs.lastActiveServerId
             if (!targetId.isNullOrEmpty() && app.repository.loadServer(targetId) != null) {
                 openServer(targetId, autoStart = true)
@@ -54,6 +55,8 @@ class MainActivity : Activity(), ServerManager.Listener {
         super.onResume()
         app.serverManager.addListener(this)
         renderServers()
+        // Si la app se cerró con la pantalla bloqueada y ya no hay servidor, no dejar atrapado a nadie.
+        if (!app.serverManager.hasRunningServers() && app.kioskManager.isLocked()) app.kioskManager.exitKiosk(this)
     }
 
     override fun onPause() {
@@ -61,8 +64,29 @@ class MainActivity : Activity(), ServerManager.Listener {
         super.onPause()
     }
 
+    private var renderQueued = false
+    private var touching = false
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        touching = ev.actionMasked != MotionEvent.ACTION_UP && ev.actionMasked != MotionEvent.ACTION_CANCEL
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onServerStateChanged(serverId: String, state: ServerRuntimeState) {
-        renderServers()
+        // Mientras arranca llega un cambio por cada línea del log: se agrupan, y nunca se rehace la
+        // lista con el dedo encima (el toque se perdía).
+        if (renderQueued) return
+        renderQueued = true
+        listContainer.postDelayed(object : Runnable {
+            override fun run() {
+                if (touching) {
+                    listContainer.postDelayed(this, 150)
+                    return
+                }
+                renderQueued = false
+                if (Ui.alive(this@MainActivity)) renderServers()
+            }
+        }, 300)
     }
 
     private fun renderServers() {
@@ -167,7 +191,7 @@ class MainActivity : Activity(), ServerManager.Listener {
             .setPositiveButton("Rotar ahora") { _, _ ->
                 Toast.makeText(this, "Guardando «$activeName» y cambiando a «${target.name}»…", Toast.LENGTH_LONG).show()
                 app.serverManager.switchToServer(target.id) {
-                    openServer(target.id, autoStart = false)
+                    if (Ui.alive(this)) openServer(target.id, autoStart = false)
                 }
             }.show()
     }

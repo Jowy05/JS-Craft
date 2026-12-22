@@ -177,6 +177,8 @@ data class PowerCostEstimate(
 
 data class StorageBreakdown(
     val worldBytes: Long = 0L,
+    val previousWorldsBytes: Long = 0L,
+    val previousWorldsCount: Int = 0,
     val backupsBytes: Long = 0L,
     val logsBytes: Long = 0L,
     val sharedCacheBytes: Long = 0L,

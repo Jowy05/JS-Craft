@@ -12,8 +12,10 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.CheckBox
@@ -29,6 +31,7 @@ import android.widget.Toast
 import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
 import dev.jowy05.jscraft.core.ServerManager
+import dev.jowy05.jscraft.core.ServerRepository
 import dev.jowy05.jscraft.model.DeviceTelemetry
 import dev.jowy05.jscraft.model.IpBanRecord
 import dev.jowy05.jscraft.model.PlayerRecord
@@ -40,7 +43,7 @@ import dev.jowy05.jscraft.ui.views.PlayerAvatarView
 import dev.jowy05.jscraft.ui.views.TpsSparklineView
 import java.util.Locale
 
-class ServerDetailActivity : Activity(), ServerManager.Listener {
+class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
     enum class SubPage(val title: String) {
         NONE(""),
         PLAYER_LIST("Jugadores"),
@@ -81,6 +84,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     private var currentTab = 0 // 0=Actividad, 1=Jugadores, 2=Ajustes
     private var showLiveConsole = false // false=Resumen timeline, true=En directo console
     private var currentSubPage = SubPage.NONE
+    private var playerQuery = ""
     private var playerListTab = 1 // 0=Operadores, 1=Lista blanca, 2=Baneados
     private var playerDetailParent = SubPage.NONE
     private var selectedPlayer: PlayerRecord? = null
@@ -91,6 +95,12 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     private var kioskEngaged = false
     private var screenSaverOn = false
     private var autoDimmedByNightMode = false
+    private var nightModeWasActive = false
+    private var renderQueued = false
+    private var touching = false
+    private var lastRenderedPage: Any? = null
+    private var lastRenderedStatus: ServerStatus? = null
+    private var onSheetDismissed: (() -> Unit)? = null
     private var lastSaverTapMs = 0L
     private var shownCaptchaUrl: String? = null
 
@@ -140,9 +150,10 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         bindViews()
         setupListeners()
 
-        if (intent.getBooleanExtra(EXTRA_AUTO_START, false)) {
-            app.serverManager.startServer(serverId)
-        }
+        // Solo la primera vez: si Android recrea la pantalla horas después, el servidor pudo haberse
+        // apagado a propósito.
+        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_AUTO_START, false)) startThisServer()
+        intent.removeExtra(EXTRA_AUTO_START)
 
         renderHeaderAndBars(app.serverManager.getState(serverId))
         renderContent()
@@ -205,7 +216,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         findViewById<View>(R.id.btnActionScreen).setOnClickListener { toggleScreenSaver(true) }
         findViewById<View>(R.id.btnActionStop).setOnClickListener { showStopKioskSheet() }
         findViewById<View>(R.id.btnStartServer).setOnClickListener {
-            app.serverManager.startServer(serverId)
+            startThisServer()
         }
 
         findViewById<View>(R.id.btnSendCommand).setOnClickListener { sendCurrentCommand() }
@@ -227,7 +238,8 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                 }
                 val r = Runnable {
                     app.serverManager.suggestCommand(serverId, text) { res ->
-                        renderSuggestions(text, res.start, res.suggestions)
+                        // Puede llegar tarde, cuando ya se ha enviado o seguido escribiendo.
+                        if (Ui.alive(this@ServerDetailActivity) && etCommand.text.toString() == text) renderSuggestions(text, res.start, res.suggestions)
                     }
                 }
                 suggestRunnable = r
@@ -235,7 +247,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             }
         })
 
-        sheetScrim.setOnClickListener { hideBottomSheet() }
+        sheetScrim.setOnClickListener { hideBottomSheet(cancelled = true) }
         screenSaverOverlay.setOnClickListener {
             val now = System.currentTimeMillis()
             if (now - lastSaverTapMs < 450L) {
@@ -251,10 +263,23 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         if (!::serverId.isInitialized || nextId == serverId) return
         val nextCfg = app.repository.loadServer(nextId) ?: return
         setIntent(intent)
+        intent.removeExtra(EXTRA_AUTO_START)
         serverId = nextId
         config = nextCfg
         currentSubPage = SubPage.NONE
         currentTab = 0
+        // Nada del servidor anterior: ni borradores, ni listas, ni la hoja «Detener» (pararía este).
+        hideBottomSheet()
+        if (screenSaverOn) toggleScreenSaver(false)
+        panels = ServerSettingsPanels(this)
+        adminPanels = ServerAdminPanels(this)
+        cachedPlayers = emptyList()
+        cachedIpBans = emptyList()
+        lastRenderedOnlinePlayers = emptyList()
+        selectedPlayer = null
+        shownCaptchaUrl = null
+        nightModeWasActive = false
+        etCommand.setText("")
         renderHeaderAndBars(app.serverManager.getState(serverId))
         renderContent(animate = false)
     }
@@ -272,7 +297,8 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         lastTelemetry = app.serverManager.readDeviceTelemetry()
         val st = app.serverManager.getState(serverId)
         renderHeaderAndBars(st)
-        renderContent(animate = false)
+        // Un formulario a medias no se rehace: al volver de copiar una URL se perdía lo escrito.
+        if (contentHost.childCount == 0 || currentSubPage !in EDITABLE_PAGES) renderContent(animate = false)
         maybeEngageKiosk(st)
         if (currentTab == 1 || currentSubPage == SubPage.PLAYER_LIST) {
             refreshPlayersList()
@@ -295,7 +321,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             return
         }
         if (sheetScrim.visibility == View.VISIBLE) {
-            hideBottomSheet()
+            hideBottomSheet(cancelled = true)
             return
         }
         if (currentSubPage != SubPage.NONE) {
@@ -315,7 +341,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         if (active && app.prefs.kioskAutoLock && !kioskEngaged) {
             kioskEngaged = app.kioskManager.enterKiosk(this)
         }
-        if (!active && kioskEngaged) {
+        if (!active && (kioskEngaged || app.kioskManager.isLocked())) {
             app.kioskManager.exitKiosk(this)
             kioskEngaged = false
         }
@@ -327,7 +353,10 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         maybeEngageKiosk(state)
 
         // Night quiet mode screen dimming (auto-restores immediately when a player joins!)
-        if (state.nightModeActive && app.prefs.nightModeDimScreen && !screenSaverOn) {
+        // Solo al entrar en modo noche: si el usuario despierta la pantalla, se queda despierta.
+        val nightModeStarts = state.nightModeActive && !nightModeWasActive
+        nightModeWasActive = state.nightModeActive
+        if (nightModeStarts && app.prefs.nightModeDimScreen && !screenSaverOn) {
             autoDimmedByNightMode = true
             toggleScreenSaver(true)
         } else if (!state.nightModeActive && autoDimmedByNightMode && screenSaverOn) {
@@ -343,15 +372,43 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             return
         }
 
-        if (currentSubPage == SubPage.NONE && currentTab == 0) {
-            renderContent(animate = false)
-        } else if (currentSubPage == SubPage.NONE && currentTab == 1 && state.onlinePlayers != lastRenderedOnlinePlayers) {
+        if (currentSubPage == SubPage.NONE && currentTab == 1 && state.onlinePlayers != lastRenderedOnlinePlayers) {
             lastRenderedOnlinePlayers = state.onlinePlayers
             refreshPlayersList()
-            renderContent(animate = false)
-        } else if (currentSubPage == SubPage.PERFORMANCE || currentSubPage == SubPage.POWER_COST || currentSubPage == SubPage.TUNNEL_QR) {
-            renderContent(animate = false)
+            queueRender()
+        } else if (currentSubPage in LIVE_PAGES || (currentSubPage == SubPage.NONE && currentTab == 0)) {
+            queueRender()
+        } else if (state.status != lastRenderedStatus) {
+            // Paneles que dependen de si el servidor está en línea («Inicia el servidor primero»…).
+            if (state.status == ServerStatus.ONLINE && (currentTab == 1 || currentSubPage == SubPage.PLAYER_LIST)) refreshPlayersList()
+            if (currentSubPage !in EDITABLE_PAGES) queueRender()
         }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        touching = ev.actionMasked != MotionEvent.ACTION_UP && ev.actionMasked != MotionEvent.ACTION_CANCEL
+        return super.dispatchTouchEvent(ev)
+    }
+
+    /** Agrupa los refrescos (llega uno por línea de log) y espera a que se levante el dedo. */
+    private fun queueRender() {
+        if (renderQueued) return
+        renderQueued = true
+        mainHandler.postDelayed(object : Runnable {
+            override fun run() {
+                if (touching) {
+                    mainHandler.postDelayed(this, 150)
+                    return
+                }
+                renderQueued = false
+                if (Ui.alive(this@ServerDetailActivity)) renderContent(animate = false)
+            }
+        }, 350)
+    }
+
+    private fun startThisServer() {
+        Ui.askNotifications(this)
+        app.serverManager.startServer(serverId)
     }
 
     override fun onTelemetryUpdated(telemetry: DeviceTelemetry) {
@@ -359,7 +416,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         lastTelemetry = telemetry
         updateSaverTelemetry(app.serverManager.getState(serverId))
         if (currentSubPage == SubPage.PERFORMANCE || currentSubPage == SubPage.POWER_COST || (currentSubPage == SubPage.NONE && currentTab == 0 && !showLiveConsole)) {
-            renderContent(animate = false)
+            queueRender()
         }
     }
 
@@ -431,7 +488,8 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         consoleInputArea.visibility = if (running && isRootView) View.VISIBLE else View.GONE
         bottomBarDivider.visibility = if (isRootView) View.VISIBLE else View.GONE
         runningActionBar.visibility = if (running && isRootView) View.VISIBLE else View.GONE
-        stoppedActionBar.visibility = if (!running && isRootView) View.VISIBLE else View.GONE
+        val canStart = !running && state.status != ServerStatus.STOPPING
+        stoppedActionBar.visibility = if (canStart && isRootView) View.VISIBLE else View.GONE
 
         // Update tab bar styles
         val mainTabsBar = findViewById<View>(R.id.mainTabsBar)
@@ -471,18 +529,39 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         renderContent(animate = true)
     }
 
+    /** Sale de la ficha solo si sigue abierta: la respuesta puede llegar tras pulsar Atrás. */
+    private fun leavePlayerDetail() {
+        if (currentSubPage == SubPage.PLAYER_DETAIL) popSubPage()
+    }
+
     fun popToRootTab(tab: Int) {
         selectMainTab(tab)
     }
 
+    /** Para respuestas que llegan tarde: si mientras tanto se abrió un formulario, no se toca. */
     fun refreshCurrentView() {
-        renderContent(animate = false)
+        if (currentSubPage !in EDITABLE_PAGES) renderContent(animate = false)
     }
 
-    fun updateServerConfig(updated: ServerConfig) {
-        config = updated
-        app.repository.saveServer(updated)
+    /**
+     * Guarda los cambios de un formulario abierto con [base] y devuelve la configuración resultante,
+     * que pasa a ser la nueva base. `null` si no se ha podido (ya avisa): el borrador sigue en pantalla.
+     */
+    fun updateServerConfig(updated: ServerConfig, base: ServerConfig = config): ServerConfig? {
+        config = try {
+            app.repository.applyChanges(base, updated)
+        } catch (e: Exception) {
+            Ui.toast(this, "No se pudo guardar: ${e.message}", long = true)
+            return null
+        }
         renderHeaderAndBars(app.serverManager.getState(serverId))
+        return config
+    }
+
+    /** «Guardado», avisando de que el motor solo lee estos ajustes al arrancar. */
+    fun toastSaved(what: String) {
+        val active = app.repository.isServerActive(serverId)
+        Ui.toast(this, if (active) "$what · reinicia el servidor para aplicarlo" else what, long = active)
     }
 
     private fun renderContent(animate: Boolean = false) {
@@ -521,9 +600,40 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             SubPage.DATAPACKS -> panels.buildDatapacks(config, state)
             SubPage.KIOSK -> panels.buildKiosk()
         }
+        val page = listOf(serverId, currentSubPage, currentTab, showLiveConsole)
+        val samePage = page == lastRenderedPage
+        val old = contentHost.getChildAt(0)
+        val oldV = old?.let { findScroll(it, ScrollView::class.java) }
+        val oldH = old?.let { findScroll(it, HorizontalScrollView::class.java) }
+        val y = oldV?.scrollY ?: 0
+        val x = oldH?.scrollX ?: 0
+        val isConsole = currentSubPage == SubPage.NONE && currentTab == 0 && showLiveConsole
+        val atBottom = oldV == null || oldV.childCount == 0 || oldV.getChildAt(0).height - oldV.height - y < Ui.dp(this, 48)
         contentHost.removeAllViews()
         contentHost.addView(view)
+        lastRenderedPage = page
+        lastRenderedStatus = state.status
+        // Un refresco no mueve al usuario de donde estaba leyendo.
+        if ((samePage && (y > 0 || x > 0)) || isConsole) {
+            view.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    if (view.viewTreeObserver.isAlive) view.viewTreeObserver.removeOnPreDrawListener(this)
+                    findScroll(view, ScrollView::class.java)?.let { sv ->
+                        val bottom = if (sv.childCount > 0) (sv.getChildAt(0).height - sv.height).coerceAtLeast(0) else 0
+                        sv.scrollTo(0, if (isConsole && (!samePage || atBottom)) bottom else y)
+                    }
+                    if (samePage) findScroll(view, HorizontalScrollView::class.java)?.scrollTo(x, 0)
+                    return true
+                }
+            })
+        }
         if (animate) Ui.fadeSwap(view, this)
+    }
+
+    private fun <T : View> findScroll(v: View, type: Class<T>): T? {
+        if (type.isInstance(v)) return type.cast(v)
+        if (v is ViewGroup) for (i in 0 until v.childCount) findScroll(v.getChildAt(i), type)?.let { return it }
+        return null
     }
 
     private fun buildActivityTab(state: ServerRuntimeState): View {
@@ -761,14 +871,10 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                 }
                 quickChip("Invitar") { shareServerInvite() }
                 quickChip("Día") {
-                    app.serverManager.runCommand(serverId, "time set day") {
-                        Toast.makeText(this, "Hora ajustada a día", Toast.LENGTH_SHORT).show()
-                    }
+                    quickCommand("time set day", "Hora ajustada a día")
                 }
                 quickChip("Despejar") {
-                    app.serverManager.runCommand(serverId, "weather clear") {
-                        Toast.makeText(this, "Clima despejado", Toast.LENGTH_SHORT).show()
-                    }
+                    quickCommand("weather clear", "Clima despejado")
                 }
                 quickChip(if (state.panicModeActive) "Pánico ON" else "Pánico") { openSubPage(SubPage.MAINTENANCE) }
                 quickChip("Limpiar") {
@@ -848,10 +954,17 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             overScrollMode = View.OVER_SCROLL_NEVER
             addView(feed)
-            if (showLiveConsole) post { fullScroll(View.FOCUS_DOWN) }
         }
         container.addView(scroll)
         return container
+    }
+
+    /** Ejecuta una orden y dice [okText] solo si el motor la ha aceptado. */
+    private fun quickCommand(cmd: String, okText: String) {
+        app.serverManager.runCommand(serverId, cmd) { fb ->
+            val (ok, msg) = ServerManager.translateCommandFeedback(cmd, fb)
+            Ui.toast(this, if (ok) okText else msg)
+        }
     }
 
     private fun buildPlayersTab(state: ServerRuntimeState): View {
@@ -922,15 +1035,15 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
 
         list.addView(Ui.divider(this))
         list.addView(Ui.navRow(this, R.drawable.ic_users, "Operadores") {
-            playerListTab = 0; openSubPage(SubPage.PLAYER_LIST); refreshPlayersList()
+            playerQuery = ""; playerListTab = 0; openSubPage(SubPage.PLAYER_LIST); refreshPlayersList()
         })
         list.addView(Ui.divider(this))
         list.addView(Ui.navRow(this, R.drawable.ic_shield, "Lista blanca") {
-            playerListTab = 1; openSubPage(SubPage.PLAYER_LIST); refreshPlayersList()
+            playerQuery = ""; playerListTab = 1; openSubPage(SubPage.PLAYER_LIST); refreshPlayersList()
         })
         list.addView(Ui.divider(this))
         list.addView(Ui.navRow(this, R.drawable.ic_ban, "Baneados") {
-            playerListTab = 2; openSubPage(SubPage.PLAYER_LIST); refreshPlayersList()
+            playerQuery = ""; playerListTab = 2; openSubPage(SubPage.PLAYER_LIST); refreshPlayersList()
         })
         list.addView(Ui.divider(this))
 
@@ -977,7 +1090,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         root.addView(Ui.divider(this))
 
         // Search box
-        var query = ""
+        var query = playerQuery
         val itemsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         fun fillItems() {
@@ -1015,6 +1128,12 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                         setOnClickListener {
                             if (app.serverManager.getState(serverId).status != ServerStatus.ONLINE) {
                                 Toast.makeText(this@ServerDetailActivity, "Inicia el servidor para modificar jugadores", Toast.LENGTH_SHORT).show()
+                                return@setOnClickListener
+                            }
+                            val namesake = app.serverManager.getState(serverId).onlinePlayers.firstOrNull { it.equals(p.name, true) }
+                            if (!config.onlineMode && playerListTab == 0 && namesake != null && namesake != p.name) {
+                                // El motor resolvería el nombre al conectado y le quitaría el OP a él.
+                                Ui.toast(this@ServerDetailActivity, "«$namesake» está conectado y se escribe igual: espera a que salga para quitar a «${p.name}»", long = true)
                                 return@setOnClickListener
                             }
                             val cmd = when (playerListTab) {
@@ -1139,6 +1258,8 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             })
             addView(EditText(this@ServerDetailActivity).apply {
                 hint = "Buscar jugador"
+                setText(playerQuery)
+                setSelection(text.length)
                 background = null
                 setTextColor(getColor(R.color.text_primary))
                 setHintTextColor(getColor(R.color.text_tertiary))
@@ -1148,7 +1269,11 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                 addTextChangedListener(object : TextWatcher {
                     override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
                     override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
-                    override fun afterTextChanged(s: Editable?) { query = s?.toString()?.trim() ?: ""; fillItems() }
+                    override fun afterTextChanged(s: Editable?) {
+                        query = s?.toString()?.trim() ?: ""
+                        playerQuery = query
+                        fillItems()
+                    }
                 })
             })
         }
@@ -1432,11 +1557,13 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                 setOnClickListener {
                     val reason = etReason.text.toString().trim()
                     val cmd = if (reason.isEmpty()) "ban ${currentPlayer.name}" else "ban ${currentPlayer.name} $reason"
-                    app.serverManager.runCommand(serverId, cmd) { fb ->
-                        val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
-                        Toast.makeText(this@ServerDetailActivity, msg, Toast.LENGTH_SHORT).show()
-                        refreshPlayersList()
-                        popSubPage()
+                    Ui.confirm(this@ServerDetailActivity, "Banear a ${currentPlayer.name}", "No podrá volver a entrar hasta que lo quites de Baneados.", "Banear") {
+                        app.serverManager.runCommand(serverId, cmd) { fb ->
+                            val (ok, msg) = ServerManager.translateCommandFeedback(cmd, fb)
+                            Ui.toast(this@ServerDetailActivity, msg)
+                            refreshPlayersList()
+                            if (ok) leavePlayerDetail()
+                        }
                     }
                 }
             })
@@ -1453,10 +1580,12 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                         return@setOnClickListener
                     }
                     val reason = etReason.text.toString().trim()
-                    app.serverManager.banIp(serverId, currentPlayer.name, reason) { ok, msg ->
-                        Toast.makeText(this@ServerDetailActivity, msg, Toast.LENGTH_LONG).show()
-                        refreshPlayersList()
-                        if (ok) popSubPage()
+                    Ui.confirm(this@ServerDetailActivity, "Banear la IP de ${currentPlayer.name}", "Tampoco podrá entrar nadie más que comparta su conexión (su casa, su residencia…).", "Banear IP") {
+                        app.serverManager.banIp(serverId, currentPlayer.name, reason) { ok, msg ->
+                            Ui.toast(this@ServerDetailActivity, msg, long = true)
+                            refreshPlayersList()
+                            if (ok) leavePlayerDetail()
+                        }
                     }
                 }
             })
@@ -1484,13 +1613,13 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                 if (opVal != currentPlayer.isOp || currentPlayer.opCaseMismatch) {
                     applyOp(opVal) {
                         if (wlVal != currentPlayer.isWhitelisted) {
-                            applyWhitelist(wlVal) { popSubPage() }
-                        } else {
-                            popSubPage()
+                            applyWhitelist(wlVal) { ok -> if (ok) leavePlayerDetail() }
+                        } else if (it) {
+                            leavePlayerDetail()
                         }
                     }
                 } else if (wlVal != currentPlayer.isWhitelisted) {
-                    applyWhitelist(wlVal) { popSubPage() }
+                    applyWhitelist(wlVal) { ok -> if (ok) leavePlayerDetail() }
                 } else {
                     Toast.makeText(this@ServerDetailActivity, "Permisos de ${currentPlayer.name} actualizados", Toast.LENGTH_SHORT).show()
                     refreshPlayersList()
@@ -1582,7 +1711,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             setPadding(0, Ui.dp(this@ServerDetailActivity, 10), 0, Ui.dp(this@ServerDetailActivity, 6))
         })
         sheetContainer.addView(TextView(this).apply {
-            text = "Se guardará el mundo antes de salir del modo kiosco."
+            text = if (kioskEngaged) "Se guardará el mundo antes de salir del modo kiosco." else "Se guardará el mundo antes de apagar el servidor."
             setTextColor(getColor(R.color.text_secondary))
             textSize = 13.5f
             gravity = Gravity.CENTER
@@ -1595,6 +1724,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                 hideBottomSheet()
                 Toast.makeText(this@ServerDetailActivity, "Guardando y deteniendo servidor…", Toast.LENGTH_SHORT).show()
                 app.serverManager.stopServer(serverId) {
+                    if (!Ui.alive(this@ServerDetailActivity)) return@stopServer
                     app.kioskManager.exitKiosk(this@ServerDetailActivity)
                     kioskEngaged = false
                     finish()
@@ -1705,6 +1835,8 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         })
         sheetContainer.addView(btnConfirm)
         showBottomSheet()
+        // Cerrar tocando fuera o con Atrás equivale a «Volver a ajustes».
+        onSheetDismissed = onCancel
     }
 
     private fun sheetHandle(): View = View(this).apply {
@@ -1716,12 +1848,16 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     }
 
     private fun showBottomSheet() {
+        onSheetDismissed = null
         sheetScrim.visibility = View.VISIBLE
         Ui.fadeSwap(sheetScrim, this)
     }
 
-    private fun hideBottomSheet() {
+    private fun hideBottomSheet(cancelled: Boolean = false) {
         sheetScrim.visibility = View.GONE
+        val dismissed = onSheetDismissed
+        onSheetDismissed = null
+        if (cancelled) dismissed?.invoke()
     }
 
     private fun updateSaverTelemetry(state: ServerRuntimeState) {
@@ -1772,7 +1908,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             renderHeaderAndBars(app.serverManager.getState(serverId))
         }
         app.serverManager.runCommand(serverId, text) {
-            renderContent(animate = false)
+            refreshCurrentView()
         }
     }
 
@@ -1805,11 +1941,14 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     }
 
     private fun refreshPlayersList() {
-        app.serverManager.queryPlayersAndLists(serverId) { list ->
+        val id = serverId
+        app.serverManager.queryPlayersAndLists(id) { list ->
+            if (id != serverId || !Ui.alive(this)) return@queryPlayersAndLists
             cachedPlayers = list
-            app.serverManager.queryBannedIps(serverId) { ips ->
+            app.serverManager.queryBannedIps(id) { ips ->
+                if (id != serverId || !Ui.alive(this)) return@queryBannedIps
                 cachedIpBans = ips
-                if (currentTab == 1 || currentSubPage == SubPage.PLAYER_LIST) {
+                if ((currentTab == 1 && currentSubPage == SubPage.NONE) || currentSubPage == SubPage.PLAYER_LIST) {
                     renderContent(animate = false)
                 }
             }
@@ -1890,9 +2029,13 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             .setTitle(title)
             .setView(box)
             .setNegativeButton("Cancelar", null)
-            .setPositiveButton("Añadir") { _, _ ->
+            .setPositiveButton(if (playerListTab == 2) "Banear" else "Añadir") { _, _ ->
                 val rawName = input.text.toString().trim()
                 if (rawName.isEmpty()) return@setPositiveButton
+                if (!ServerManager.isValidPlayerName(rawName)) {
+                    Ui.toast(this, "Nombre no válido: escribe un solo jugador, sin espacios ni @", long = true)
+                    return@setPositiveButton
+                }
                 val exactOnline = app.serverManager.getState(serverId).onlinePlayers
                     .firstOrNull { it.equals(rawName, true) }
                 val targetName = exactOnline ?: rawName
@@ -1927,10 +2070,8 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             .setPositiveButton("Enviar") { _, _ ->
                 val text = input.text.toString().trim()
                 if (text.isEmpty()) return@setPositiveButton
-                val json = org.json.JSONObject().put("text", text).put("color", "gold").toString()
-                app.serverManager.runCommand(serverId, "title @a title $json") {
-                    Toast.makeText(this, "Anuncio enviado en pantalla", Toast.LENGTH_SHORT).show()
-                }
+                val json = ServerRepository.mcJson(org.json.JSONObject().put("text", text).put("color", "gold"))
+                quickCommand("title @a title $json", "Anuncio enviado en pantalla")
             }.show()
     }
 
@@ -1987,7 +2128,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         }
         val presets = arrayOf(
             "64 Antorchas (torch)",
-            "16 Chuletas cocinadas (cooked_beef)",
+            "16 Filetes cocinados (cooked_beef)",
             "16 Perlas de Ender (ender_pearl)",
             "1 Cama blanca (white_bed)",
             "1 Bloque de comandos (command_block)",
@@ -2054,8 +2195,22 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_TEXT, text)
                 }
-                startActivity(Intent.createChooser(send, "Compartir invitación"))
+                openExternal(Intent.createChooser(send, "Compartir invitación"))
             }.show()
+    }
+
+    /** Con la pantalla bloqueada (kiosco) Android no deja abrir otra app: se suelta y se retoma al volver. */
+    private fun openExternal(intent: Intent, requestCode: Int = 0) {
+        if (app.kioskManager.isLocked()) {
+            app.kioskManager.exitKiosk(this)
+            kioskEngaged = false
+        }
+        try {
+            @Suppress("DEPRECATION")
+            if (requestCode == 0) startActivity(intent) else startActivityForResult(intent, requestCode)
+        } catch (_: android.content.ActivityNotFoundException) {
+            Ui.toast(this, "Este móvil no tiene ninguna app para abrir eso", long = true)
+        }
     }
 
     fun promptSwitchServer() {
@@ -2071,12 +2226,13 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
                 val target = others[idx]
                 Toast.makeText(this, "Guardando «${config.name}» y cambiando a «${target.name}»…", Toast.LENGTH_LONG).show()
                 app.serverManager.switchToServer(target.id) {
+                    if (!Ui.alive(this)) return@switchToServer
+                    // Esta misma pantalla recibe el cambio en onNewIntent: cerrarla echaba a la lista.
                     val i = Intent(this, ServerDetailActivity::class.java).apply {
                         putExtra(EXTRA_SERVER_ID, target.id)
                         putExtra(EXTRA_AUTO_START, false)
                     }
                     startActivity(i)
-                    finish()
                 }
             }
             .setNegativeButton("Cancelar", null)
@@ -2089,8 +2245,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             type = "*/*"
             putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
         }
-        @Suppress("DEPRECATION")
-        startActivityForResult(i, REQ_PICK_DATAPACK)
+        openExternal(i, REQ_PICK_DATAPACK)
     }
 
     fun launchWorldZipImport() {
@@ -2099,8 +2254,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             type = "*/*"
             putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
         }
-        @Suppress("DEPRECATION")
-        startActivityForResult(i, REQ_IMPORT_WORLD_ZIP)
+        openExternal(i, REQ_IMPORT_WORLD_ZIP)
     }
 
     fun launchServerIconPicker() {
@@ -2108,8 +2262,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "image/*"
         }
-        @Suppress("DEPRECATION")
-        startActivityForResult(i, REQ_PICK_SERVER_ICON)
+        openExternal(i, REQ_PICK_SERVER_ICON)
     }
 
     fun launchResourcePackPicker() {
@@ -2118,8 +2271,7 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
             type = "*/*"
             putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
         }
-        @Suppress("DEPRECATION")
-        startActivityForResult(i, REQ_PICK_RESOURCE_PACK)
+        openExternal(i, REQ_PICK_RESOURCE_PACK)
     }
 
     @Deprecated("Deprecated in Java")
@@ -2129,74 +2281,64 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
         val uri = data?.data ?: return
         when (requestCode) {
             REQ_PICK_DATAPACK -> {
-                var name = "datapack.zip"
-                contentResolver.query(uri, null, null, null, null)?.use { c ->
-                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0 && c.moveToFirst()) name = c.getString(idx) ?: name
+                val id = serverId
+                Ui.work(this, "Importando datapack", { app.repository.importDatapack(id, uri, displayName(uri, "datapack.zip")) }) { f ->
+                    val live = app.serverManager.getState(id).status == ServerStatus.ONLINE
+                    Ui.toast(
+                        this,
+                        when {
+                            f == null -> "No es un datapack válido (falta pack.mcmeta) o no se pudo leer"
+                            live -> "Datapack importado: ${f.name} · pulsa «Recargar datapacks»"
+                            else -> "Datapack importado: ${f.name}"
+                        },
+                        long = true
+                    )
+                    renderContent(animate = false)
                 }
-                val imported = app.repository.importDatapack(serverId, uri, name)
-                Toast.makeText(
-                    this,
-                    if (imported != null) "Datapack importado: ${imported.name}" else "No se pudo importar el datapack",
-                    Toast.LENGTH_SHORT
-                ).show()
-                renderContent(animate = false)
             }
             REQ_IMPORT_WORLD_ZIP -> {
-                Toast.makeText(this, "Importando mundo (.zip)…", Toast.LENGTH_SHORT).show()
-                Thread {
-                    val (_, msg) = app.repository.importWorldZip(serverId, uri)
-                    runOnUiThread {
-                        config = app.repository.loadServer(serverId) ?: config
-                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                        renderContent(animate = false)
-                    }
-                }.start()
+                val id = serverId
+                Ui.work(this, "Importando mundo", { app.repository.importWorldZip(id, uri) }) { (_, msg) ->
+                    if (id == serverId) config = app.repository.loadServer(serverId) ?: config
+                    Ui.toast(this, msg, long = true)
+                    renderContent(animate = false)
+                }
             }
             REQ_PICK_SERVER_ICON -> {
-                val ok = app.repository.saveServerIcon(serverId, uri)
-                Toast.makeText(
-                    this,
-                    if (ok) "Icono 64×64 guardado (reinicia para aplicarlo en la lista)" else "No se pudo procesar la imagen",
-                    Toast.LENGTH_LONG
-                ).show()
-                renderContent(animate = false)
+                val id = serverId
+                Ui.work(this, "Guardando icono", { app.repository.saveServerIcon(id, uri) }) { ok ->
+                    if (ok) toastSaved("Icono 64×64 guardado") else Ui.toast(this, "No se pudo procesar la imagen", long = true)
+                    // No se rehace «Mundo»: se perdería lo que se esté editando.
+                    if (currentSubPage != SubPage.WORLD) renderContent(animate = false) else panels.refreshIcon?.invoke()
+                }
             }
             REQ_PICK_RESOURCE_PACK -> {
-                var name = "resourcepack.zip"
-                contentResolver.query(uri, null, null, null, null)?.use { c ->
-                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (idx >= 0 && c.moveToFirst()) name = c.getString(idx) ?: name
-                }
-                Toast.makeText(this, "Procesando Resource Pack y calculando SHA-1…", Toast.LENGTH_SHORT).show()
-                Thread {
-                    val res = app.repository.importResourcePackZip(serverId, uri, name)
-                    runOnUiThread {
-                        if (res == null) {
-                            Toast.makeText(this, "Archivo inválido (debe ser un .zip válido)", Toast.LENGTH_LONG).show()
-                        } else {
-                            val (file, sha1) = res
-                            if (!app.webPanel.isRunning()) {
-                                app.prefs.webPanelEnabled = true
-                                app.webPanel.start(app.prefs.webPanelPort)
-                            }
-                            val port = app.webPanel.currentPort()
-                            val url = "http://${lastTelemetry.localIp}:$port/rp/$serverId/${file.name}"
-                            updateServerConfig(
-                                config.copy(
-                                    resourcePackUrl = url,
-                                    resourcePackSha1 = sha1,
-                                    resourcePackLocalFile = file.name
-                                )
-                            )
-                            Toast.makeText(this, "Resource Pack listo (SHA-1 calculado). Reinicia el servidor para aplicarlo.", Toast.LENGTH_LONG).show()
-                            renderContent(animate = false)
-                        }
+                val id = serverId
+                Ui.work(this, "Preparando pack de recursos", { app.repository.importResourcePackZip(id, uri, displayName(uri, "resourcepack.zip")) }) { res ->
+                    if (res == null) {
+                        Ui.toast(this, "Archivo inválido (debe ser un .zip de hasta 150 MB)", long = true)
+                        return@work
                     }
-                }.start()
+                    if (id != serverId) return@work
+                    val (file, sha1) = res
+                    val serving = panels.ensurePackServer()
+                    val url = "http://${lastTelemetry.localIp}:${app.webPanel.currentPort()}/rp/$id/${file.name}"
+                    val ok = updateServerConfig(config.copy(resourcePackUrl = url, resourcePackSha1 = sha1, resourcePackLocalFile = file.name)) != null
+                    if (ok && serving) toastSaved("Resource Pack listo (SHA-1 calculado)")
+                    renderContent(animate = false)
+                }
             }
         }
     }
+
+    private fun displayName(uri: android.net.Uri, fallback: String): String = try {
+        contentResolver.query(uri, null, null, null, null)?.use { c ->
+            val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+        }
+    } catch (_: Exception) {
+        null
+    } ?: fallback
 
     private fun emptyHint(text: String): TextView = TextView(this).apply {
         this.text = text
@@ -2207,6 +2349,12 @@ class ServerDetailActivity : Activity(), ServerManager.Listener {
     companion object {
         const val EXTRA_SERVER_ID = "server_id"
         const val EXTRA_AUTO_START = "auto_start"
+        /** Con campos a medio rellenar: no se rehacen solas. */
+        private val EDITABLE_PAGES = setOf(
+            SubPage.WORLD, SubPage.ACCESS, SubPage.CONNECTION, SubPage.RESOURCES, SubPage.MEMORY,
+            SubPage.RESOURCE_PACK, SubPage.BOSSBAR, SubPage.PLAYER_DETAIL, SubPage.PLAYER_LIST
+        )
+        private val LIVE_PAGES = setOf(SubPage.PERFORMANCE, SubPage.POWER_COST, SubPage.TUNNEL_QR)
         private const val REQ_PICK_DATAPACK = 401
         private const val REQ_IMPORT_WORLD_ZIP = 402
         private const val REQ_PICK_SERVER_ICON = 403

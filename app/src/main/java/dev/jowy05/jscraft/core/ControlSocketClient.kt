@@ -29,6 +29,7 @@ class ControlSocketClient(
 
     fun isConnected(): Boolean = connected.get()
 
+    @Synchronized
     fun connect(): Boolean {
         if (connected.get()) return true
         val isAbstract = socketSpec.startsWith("@")
@@ -89,8 +90,18 @@ class ControlSocketClient(
         }
     }
 
-    fun request(op: String, extras: Map<String, Any?> = emptyMap(), timeoutMs: Long = 4000): JSONObject? {
-        if (!connected.get() && !connect()) return null
+    /** Resultado de una petición. [TimedOut] significa que el motor la tiene y la ejecutará. */
+    sealed class Reply {
+        class Answer(val json: JSONObject) : Reply()
+        object TimedOut : Reply()
+        object NotSent : Reply()
+    }
+
+    fun request(op: String, extras: Map<String, Any?> = emptyMap(), timeoutMs: Long = 4000): JSONObject? =
+        (send(op, extras, timeoutMs) as? Reply.Answer)?.json
+
+    fun send(op: String, extras: Map<String, Any?> = emptyMap(), timeoutMs: Long = 4000): Reply {
+        if (!connected.get() && !connect()) return Reply.NotSent
         val id = nextId.getAndIncrement()
         val payload = JSONObject().apply {
             put("id", id)
@@ -103,16 +114,20 @@ class ControlSocketClient(
         val box = arrayOfNulls<JSONObject>(1)
         pending[id] = latch to box
         try {
-            synchronized(writeLock) {
-                val w = writer ?: return null
-                w.write(payload.toString())
-                w.newLine()
-                w.flush()
+            try {
+                synchronized(writeLock) {
+                    val w = writer ?: return Reply.NotSent
+                    w.write(payload.toString())
+                    w.newLine()
+                    w.flush()
+                }
+            } catch (_: Exception) {
+                return Reply.NotSent
             }
             latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-            return box[0]
-        } catch (_: Exception) {
-            return null
+            return box[0]?.let { Reply.Answer(it) } ?: Reply.TimedOut
+        } catch (_: InterruptedException) {
+            return Reply.TimedOut
         } finally {
             pending.remove(id)
         }

@@ -14,6 +14,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
 import dev.jowy05.jscraft.ui.MainActivity
 
@@ -36,10 +37,18 @@ class ServerService : Service() {
         } else {
             startForeground(NOTIF_ID, notif)
         }
+        inForeground = true
+        // Sin servidor en marcha (Android recreó el servicio tras matar la app, o el motor falló nada más
+        // arrancar) no debe quedarse el móvil despierto anunciando «Servidor activo».
+        if (!JsCraftApp.instance.serverManager.hasRunningServers()) {
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        inForeground = false
         releaseLocks()
         super.onDestroy()
     }
@@ -103,6 +112,11 @@ class ServerService : Service() {
         const val ACTION_START = "dev.jowy05.jscraft.START_SERVER_SVC"
         const val EXTRA_SERVER_NAME = "server_name"
         const val EXTRA_STATUS_TEXT = "status_text"
+
+        /** Ya se ha llamado a `startForeground`: desde aquí se puede detener sin que Android se queje. */
+        @Volatile
+        var inForeground = false
+            private set
 
         @Volatile
         private var cachedLargeIcon: Bitmap? = null

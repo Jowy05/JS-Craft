@@ -12,12 +12,14 @@ import java.util.Locale
  */
 class TelemetryHistoryStore(private val file: File) {
     private val lock = Any()
-    private var lastWriteMs = 0L
+    /** Por servidor: con dos encendidos, uno le quitaba las muestras al otro. */
+    private val lastWriteMs = HashMap<String, Long>()
 
     fun recordIfDue(sample: TelemetrySample, minIntervalMs: Long = SAMPLE_INTERVAL_MS): Boolean {
         synchronized(lock) {
-            if (lastWriteMs > 0L && (sample.timestampMs - lastWriteMs) < minIntervalMs) return false
-            lastWriteMs = sample.timestampMs
+            val last = lastWriteMs[sample.serverId]
+            if (last != null && (sample.timestampMs - last) in 0 until minIntervalMs) return false
+            lastWriteMs[sample.serverId] = sample.timestampMs
             appendInternal(sample)
             return true
         }
@@ -25,7 +27,7 @@ class TelemetryHistoryStore(private val file: File) {
 
     fun recordNow(sample: TelemetrySample) {
         synchronized(lock) {
-            lastWriteMs = sample.timestampMs
+            lastWriteMs[sample.serverId] = sample.timestampMs
             appendInternal(sample)
         }
     }
@@ -52,7 +54,7 @@ class TelemetryHistoryStore(private val file: File) {
                 .mapNotNull { parseCsvLine(it) }
                 .filter { it.timestampMs >= cutoff }
                 .takeLast(MAX_SAMPLES)
-            file.writeText(kept.joinToString("\n") { formatCsvLine(it) } + if (kept.isNotEmpty()) "\n" else "")
+            SafeFiles.writeAtomically(file, kept.joinToString("\n") { formatCsvLine(it) } + if (kept.isNotEmpty()) "\n" else "")
         } catch (_: Exception) {
         }
     }
@@ -72,11 +74,18 @@ class TelemetryHistoryStore(private val file: File) {
         }
     }
 
-    fun clear() {
+    /** Borra el histórico de un servidor (o todo, con `null`). */
+    fun clear(serverId: String? = null) {
         synchronized(lock) {
             try {
-                file.delete()
-                lastWriteMs = 0L
+                if (serverId == null) {
+                    file.delete()
+                    lastWriteMs.clear()
+                } else if (file.exists()) {
+                    val kept = file.readLines().filter { l -> parseCsvLine(l)?.let { it.serverId != serverId } == true }
+                    SafeFiles.writeAtomically(file, kept.joinToString("\n") + if (kept.isNotEmpty()) "\n" else "")
+                    lastWriteMs.remove(serverId)
+                }
             } catch (_: Exception) {
             }
         }

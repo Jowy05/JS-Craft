@@ -40,12 +40,14 @@ class JsCraftApp : Application() {
         instance = this
         prefs = AppPrefs(this)
         repository = ServerRepository(this)
+        repository.sweepLeftoversAsync()
         repository.migrateEnableTunnelByDefault(prefs)
         historyStore = TelemetryHistoryStore(File(filesDir, "telemetry_history.csv"))
         adminAlerts = AdminAlertNotifier(this, prefs)
         kioskManager = KioskManager(this, prefs)
         serverManager = ServerManager(this, repository, prefs, historyStore, adminAlerts)
         webPanel = LocalWebPanelServer(repository, serverManager, prefs, historyStore)
+        kioskManager.resumeSuspendedApps()
         if (prefs.webPanelEnabled) {
             webPanel.start(prefs.webPanelPort)
         }

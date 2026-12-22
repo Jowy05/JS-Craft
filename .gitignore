@@ -12,3 +12,5 @@ native/soulshale/target/
 native/soulshale/
 apk/
 *.apk
+native/emulador/
+tools/pruebas-en-vivo/salida/

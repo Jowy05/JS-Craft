@@ -21,6 +21,9 @@ import android.widget.TextView
 import android.widget.Toast
 import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
+import dev.jowy05.jscraft.core.SafeFiles
+import dev.jowy05.jscraft.core.ServerManager
+import dev.jowy05.jscraft.core.ServerRepository
 import dev.jowy05.jscraft.model.DeviceTelemetry
 import dev.jowy05.jscraft.model.ServerConfig
 import dev.jowy05.jscraft.model.ServerProfile
@@ -38,6 +41,19 @@ class ServerSettingsPanels(
     private val activity: ServerDetailActivity
 ) {
     private val app get() = JsCraftApp.instance
+
+    /** Repinta solo la miniatura del icono si «Mundo» está abierto. */
+    var refreshIcon: (() -> Unit)? = null
+
+    /** El pack local lo sirve el panel web: lo enciende y avisa si no se puede. */
+    fun ensurePackServer(): Boolean {
+        if (app.webPanel.isRunning()) return true
+        app.prefs.webPanelEnabled = true
+        if (app.webPanel.start(app.prefs.webPanelPort)) return true
+        app.prefs.webPanelEnabled = false
+        Ui.toast(activity, "El pack no se podrá descargar: no se pudo abrir el puerto ${app.prefs.webPanelPort} (${app.webPanel.lastError}). Cámbialo en Panel web local.", long = true)
+        return false
+    }
 
     private fun wrapScroll(content: LinearLayout): View {
         return ScrollView(activity).apply {
@@ -106,13 +122,19 @@ class ServerSettingsPanels(
 
     fun buildConnection(cfg: ServerConfig, state: ServerRuntimeState, tel: DeviceTelemetry): View {
         var draft = cfg
+        var base = cfg
+        fun saveDraft(): Boolean {
+            draft = activity.updateServerConfig(draft, base) ?: return false
+            base = draft
+            return true
+        }
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
         fun rebuild() {
             list.removeAllViews()
             list.addView(Ui.navRow(activity, R.drawable.ic_database, "Puerto Java", "TCP ${draft.javaPort}", monoSubtitle = true) {
                 editTextDialog("Puerto Java (TCP)", draft.javaPort.toString(), numeric = true) { v ->
-                    v.toIntOrNull()?.coerceIn(1024, 65535)?.let { draft = draft.copy(javaPort = it); rebuild() }
+                    checkPort(cfg.id, v, except = draft.bedrockPort.takeIf { draft.bedrockEnabled })?.let { draft = draft.copy(javaPort = it); rebuild() }
                 }
             })
             list.addView(Ui.divider(activity))
@@ -123,7 +145,7 @@ class ServerSettingsPanels(
                         initialWhitelist = draft.whitelist,
                         onConfirm = { enableWl ->
                             draft = draft.copy(tunnelEnabled = true, tunnelConfirmOffline = true, whitelist = enableWl)
-                            saveAndApplyTunnel(draft)
+                            if (saveDraft()) applyTunnel(draft)
                             rebuild()
                         },
                         onCancel = { rebuild() }
@@ -137,9 +159,13 @@ class ServerSettingsPanels(
 
             list.addView(Ui.navRow(activity, R.drawable.ic_globe, "Subdominio", draft.tunnelName.ifEmpty { "Automático" }, monoSubtitle = draft.tunnelName.isNotEmpty()) {
                 editTextDialog("Subdominio del túnel (a-z, 0-9, -)", draft.tunnelName) { v ->
-                    val clean = v.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9-]"), "").take(32)
-                    draft = draft.copy(tunnelName = clean)
-                    rebuild()
+                    val clean = v.trim().lowercase(Locale.ROOT)
+                    if (clean.isEmpty() || ServerRepository.isValidTunnelName(clean)) {
+                        draft = draft.copy(tunnelName = clean)
+                        rebuild()
+                    } else {
+                        Ui.toast(activity, "De 3 a 32 caracteres: letras a-z, números y guiones (no al principio ni al final)", long = true)
+                    }
                 }
             })
             list.addView(Ui.divider(activity))
@@ -183,7 +209,8 @@ class ServerSettingsPanels(
                 list.addView(Ui.divider(activity))
             }
 
-            val localAddr = "${tel.localIp}:${draft.javaPort}"
+            // Con el servidor en marcha vale el puerto con el que arrancó, no el que se está editando.
+            val localAddr = "${tel.localIp}:${app.serverManager.runningConfig(cfg.id)?.javaPort ?: draft.javaPort}"
             list.addView(Ui.navRow(activity, R.drawable.ic_monitor, "IP local", localAddr, showChevron = false, monoSubtitle = true) {
                 Ui.copyToClipboard(activity, "IP local", localAddr)
             })
@@ -200,13 +227,15 @@ class ServerSettingsPanels(
             list.addView(Ui.divider(activity))
 
             list.addView(Ui.switchRow(activity, R.drawable.ic_gamepad, "Bedrock", "Activado", "Desactivado", draft.bedrockEnabled) {
-                draft = draft.copy(bedrockEnabled = it); rebuild()
+                val taken = it && draft.bedrockPort in app.repository.usedPorts(exceptId = cfg.id)
+                draft = draft.copy(bedrockEnabled = it, bedrockPort = if (taken) app.repository.nextFreeBedrockPort(cfg.id) else draft.bedrockPort)
+                rebuild()
             })
             list.addView(Ui.divider(activity))
 
             list.addView(Ui.navRow(activity, R.drawable.ic_database, "Puerto UDP/TCP", draft.bedrockPort.toString(), monoSubtitle = true) {
                 editTextDialog("Puerto Bedrock (UDP/TCP)", draft.bedrockPort.toString(), numeric = true) { v ->
-                    v.toIntOrNull()?.coerceIn(1024, 65535)?.let { draft = draft.copy(bedrockPort = it); rebuild() }
+                    checkPort(cfg.id, v, except = draft.javaPort)?.let { draft = draft.copy(bedrockPort = it); rebuild() }
                 }
             })
             list.addView(Ui.divider(activity))
@@ -218,7 +247,11 @@ class ServerSettingsPanels(
 
             list.addView(Ui.navRow(activity, R.drawable.ic_sliders, "Prefijo", draft.bedrockPrefix.ifEmpty { "(ninguno)" }) {
                 editTextDialog("Prefijo de nombres Bedrock", draft.bedrockPrefix) { v ->
-                    draft = draft.copy(bedrockPrefix = v.take(4)); rebuild()
+                    if (ServerRepository.isValidBedrockPrefix(v)) {
+                        draft = draft.copy(bedrockPrefix = v); rebuild()
+                    } else {
+                        Ui.toast(activity, "De 1 a 8 caracteres y al menos un símbolo (ej. «.» o «*»): evita que un jugador Bedrock se llame igual que uno de Java", long = true)
+                    }
                 }
             })
             list.addView(Ui.divider(activity))
@@ -242,8 +275,10 @@ class ServerSettingsPanels(
             })
 
             list.addView(bottomSaveButton("Guardar") {
-                saveAndApplyTunnel(draft)
-                Toast.makeText(activity, "Conexión guardada", Toast.LENGTH_SHORT).show()
+                if (saveDraft()) {
+                    applyTunnel(draft)
+                    activity.toastSaved("Conexión guardada")
+                }
             })
         }
 
@@ -251,19 +286,39 @@ class ServerSettingsPanels(
         return wrapScroll(list)
     }
 
-    private fun saveAndApplyTunnel(cfg: ServerConfig) {
-        activity.updateServerConfig(cfg)
-        val state = app.serverManager.getState(cfg.id)
-        if (state.status == ServerStatus.ONLINE) {
-            if (cfg.tunnelEnabled) {
-                if (cfg.tunnelName.isNotEmpty()) {
-                    app.serverManager.runCommand(cfg.id, "soulshale tunnel name ${cfg.tunnelName}") {}
-                }
-                val cmd = if (cfg.onlineMode) "soulshale tunnel on" else "soulshale tunnel on confirm"
-                app.serverManager.runCommand(cfg.id, cmd) {}
-            } else {
-                app.serverManager.runCommand(cfg.id, "soulshale tunnel off") {}
-            }
+    /** Puerto válido y libre, o `null` tras explicar qué pasa. */
+    private fun checkPort(serverId: String, raw: String, except: Int?): Int? {
+        val port = raw.trim().toIntOrNull()
+        val problem = when {
+            port == null || port !in 1024..65535 -> "El puerto debe estar entre 1024 y 65535"
+            port == except -> "Ese puerto ya lo usa este mismo servidor"
+            port in app.repository.usedPorts(exceptId = serverId) -> "El puerto $port ya lo usa otro servidor"
+            app.webPanel.isRunning() && port == app.webPanel.currentPort() -> "El puerto $port lo usa el panel web"
+            else -> return port
+        }
+        Ui.toast(activity, problem, long = true)
+        return null
+    }
+
+    private fun applyTunnel(cfg: ServerConfig) {
+        if (app.serverManager.getState(cfg.id).status != ServerStatus.ONLINE) return
+        val sm = app.serverManager
+        if (!cfg.tunnelEnabled) {
+            sm.runCommand(cfg.id, "soulshale tunnel off") {}
+            return
+        }
+        val open = {
+            if (cfg.tunnelName.isNotEmpty()) sm.runCommand(cfg.id, "soulshale tunnel name ${cfg.tunnelName}") {}
+            sm.runCommand(cfg.id, if (cfg.onlineMode) "soulshale tunnel on" else "soulshale tunnel on confirm") {}
+        }
+        if (!cfg.whitelist) {
+            open()
+            return
+        }
+        // Primero cerrar la puerta y después abrir el servidor a internet.
+        sm.runCommand(cfg.id, "whitelist on") { fb ->
+            val (ok, msg) = ServerManager.translateCommandFeedback("whitelist on", fb)
+            if (ok) open() else Ui.toast(activity, "No se abre el túnel: la lista blanca no se pudo activar ($msg)", long = true)
         }
     }
 
@@ -482,8 +537,8 @@ class ServerSettingsPanels(
             val hours = app.prefs.electricityHoursPerDay
             val dimmed = app.prefs.electricityAssumeDimmed
             val est = app.serverManager.estimateServerPowerCost(price, hours, dimmed)
-            val estDimmed = dev.jowy05.jscraft.core.ServerManager.computePowerCost(320, price, hours, false)
-            val estBright = dev.jowy05.jscraft.core.ServerManager.computePowerCost(500, price, hours, false)
+            val estDimmed = ServerManager.computePowerCost(320, price, hours, false)
+            val estBright = ServerManager.computePowerCost(500, price, hours, false)
 
             // Hero summary card
             list.addView(LinearLayout(activity).apply {
@@ -596,7 +651,7 @@ class ServerSettingsPanels(
                         .setMessage("¿Borrar el consumo medido (${est.drawMa} mA) para volver a la estimación o recalibrar?")
                         .setNegativeButton("Cancelar", null)
                         .setPositiveButton("Restablecer") { _, _ ->
-                            app.prefs.measuredDischargeMaActive = 0
+                            app.serverManager.resetPowerCalibration()
                             rebuild()
                         }.show()
                 })
@@ -673,6 +728,12 @@ class ServerSettingsPanels(
 
     fun buildResources(cfg: ServerConfig): View {
         var draft = cfg
+        var base = cfg
+        fun saveDraft(): Boolean {
+            draft = activity.updateServerConfig(draft, base) ?: return false
+            base = draft
+            return true
+        }
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
         fun radioRow(profile: ServerProfile, selected: Boolean, onPick: () -> Unit): LinearLayout {
@@ -765,13 +826,12 @@ class ServerSettingsPanels(
             })
             list.addView(Ui.divider(activity))
             list.addView(Ui.navRow(activity, R.drawable.ic_database, "Memoria y reposo") {
-                activity.updateServerConfig(draft)
+                saveDraft()
                 activity.openSubPage(ServerDetailActivity.SubPage.MEMORY)
             })
             list.addView(Ui.divider(activity))
             list.addView(bottomSaveButton("Guardar") {
-                activity.updateServerConfig(draft)
-                Toast.makeText(activity, "Recursos guardados (reinicia para aplicar hilos)", Toast.LENGTH_SHORT).show()
+                if (saveDraft()) activity.toastSaved("Recursos guardados")
             })
         }
 
@@ -781,6 +841,12 @@ class ServerSettingsPanels(
 
     fun buildMemory(cfg: ServerConfig): View {
         var draft = cfg
+        var base = cfg
+        fun saveDraft(): Boolean {
+            draft = activity.updateServerConfig(draft, base) ?: return false
+            base = draft
+            return true
+        }
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
         fun radioItem(title: String, desc: String, selected: Boolean, onPick: () -> Unit): LinearLayout {
@@ -857,15 +923,19 @@ class ServerSettingsPanels(
                 textSize = 15f
                 setPadding(Ui.dp(activity, 16), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 4))
             })
-            for (wf in WorldFormat.entries) {
-                list.addView(radioItem(wf.label, wf.desc, draft.worldFormat == wf) {
-                    draft = draft.copy(worldFormat = wf); rebuild()
-                })
+            if (app.repository.hasWorld(cfg.id)) {
+                // El motor respeta el formato de un mundo que ya existe: cambiarlo aquí no hacía nada.
+                list.addView(Ui.navRow(activity, 0, cfg.worldFormat.label, "Se elige al crear el mundo. Para abrirlo en PC: Copias y migración → Exportar mundo a Vanilla", showChevron = false) {})
+            } else {
+                for (wf in WorldFormat.entries) {
+                    list.addView(radioItem(wf.label, wf.desc, draft.worldFormat == wf) {
+                        draft = draft.copy(worldFormat = wf); rebuild()
+                    })
+                }
             }
 
             list.addView(bottomSaveButton("Guardar") {
-                activity.updateServerConfig(draft)
-                Toast.makeText(activity, "Memoria y reposo guardados", Toast.LENGTH_SHORT).show()
+                if (saveDraft()) activity.toastSaved("Memoria y reposo guardados")
             })
         }
 
@@ -875,7 +945,17 @@ class ServerSettingsPanels(
 
     fun buildWorld(cfg: ServerConfig, state: ServerRuntimeState): View {
         var draft = cfg
+        var base = cfg
+        fun saveDraft(): Boolean {
+            draft = activity.updateServerConfig(draft, base) ?: return false
+            base = draft
+            return true
+        }
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+
+        val hasWorld = app.repository.hasWorld(cfg.id)
+        var worldSize = "Calculando tamaño…"
+        var sizeView: TextView? = null
 
         fun rebuild() {
             list.removeAllViews()
@@ -901,32 +981,40 @@ class ServerSettingsPanels(
                     .setTitle("Dificultad")
                     .setItems(diffs) { _, i ->
                         draft = draft.copy(difficulty = diffs[i])
-                        if (state.status == ServerStatus.ONLINE) {
+                        if (app.serverManager.getState(cfg.id).status == ServerStatus.ONLINE) {
                             app.serverManager.runCommand(draft.id, "difficulty ${diffs[i]}") {}
                         }
                         rebuild()
                     }.show()
             })
             list.addView(Ui.divider(activity))
-            list.addView(Ui.switchRow(activity, R.drawable.ic_warning, "Modo Hardcore", "Activado", "Desactivado", draft.hardcore) {
-                draft = draft.copy(hardcore = it)
-            })
+            if (hasWorld) {
+                list.addView(Ui.navRow(activity, R.drawable.ic_warning, "Modo Hardcore", if (draft.hardcore) "Activado · se fija al crear el mundo" else "Desactivado · se fija al crear el mundo", showChevron = false) {})
+            } else {
+                list.addView(Ui.switchRow(activity, R.drawable.ic_warning, "Modo Hardcore", "Activado", "Desactivado", draft.hardcore) {
+                    draft = draft.copy(hardcore = it)
+                })
+            }
             list.addView(Ui.divider(activity))
             list.addView(Ui.navRow(activity, R.drawable.ic_globe, "Semilla", draft.seed.ifEmpty { "Aleatoria" }) {
                 editTextDialog("Semilla (para mundos nuevos)", draft.seed) { draft = draft.copy(seed = it); rebuild() }
             })
             list.addView(Ui.divider(activity))
             list.addView(Ui.navRow(activity, R.drawable.ic_server_stack, "Versiones Java aceptadas", draft.multiversion) {
-                editTextDialog("Versiones (\"all\" = 1.20 a 26.4.1)", draft.multiversion) {
-                    draft = draft.copy(multiversion = it.ifEmpty { "all" }); rebuild()
+                editTextDialog("Versiones: «all» (1.20 a 26.4.1), «none» o una lista: 1.21.4, 26.3", draft.multiversion) {
+                    val v = ServerRepository.normalizeVersions(it)
+                    if (v != null) {
+                        draft = draft.copy(multiversion = v); rebuild()
+                    } else {
+                        Ui.toast(activity, "Escribe «all», «none» o versiones separadas por comas (ej. 1.21.4, 26.3). Admitidas: ${ServerRepository.SUPPORTED_VERSIONS.first()} a ${ServerRepository.SUPPORTED_VERSIONS.last()}", long = true)
+                    }
                 }
             })
             list.addView(Ui.divider(activity))
 
-            val sizeMb = app.repository.worldSizeBytes(draft.id) / (1024 * 1024)
-            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Almacenamiento del servidor", "$sizeMb MB en el mundo · toca para limpiar logs o copias") {
+            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Almacenamiento del servidor", worldSize) {
                 activity.openSubPage(ServerDetailActivity.SubPage.STORAGE)
-            })
+            }.also { row -> sizeView = ((row.getChildAt(1) as LinearLayout).getChildAt(1) as TextView) })
             list.addView(Ui.divider(activity))
 
             // Server icon 64x64 editor (server-icon.png)
@@ -971,7 +1059,7 @@ class ServerSettingsPanels(
                                     activity.launchServerIconPicker()
                                 } else {
                                     app.repository.deleteServerIcon(draft.id)
-                                    Toast.makeText(activity, "Icono eliminado", Toast.LENGTH_SHORT).show()
+                                    activity.toastSaved("Icono eliminado")
                                     rebuild()
                                 }
                             }.show()
@@ -1013,24 +1101,15 @@ class ServerSettingsPanels(
                     .setPositiveButton("Clonar") { _, _ ->
                         val newName = input.text.toString().trim()
                         val copyWorld = cbWorld.isChecked && cbWorld.isEnabled
-                        Toast.makeText(activity, "Clonando servidor…", Toast.LENGTH_SHORT).show()
-                        Thread {
-                            val cloned = app.repository.cloneServer(draft.id, newName, copyWorld)
-                            activity.runOnUiThread {
-                                Toast.makeText(
-                                    activity,
-                                    if (cloned != null) "Clonado como «${cloned.name}» (puerto ${cloned.javaPort})" else "No se pudo clonar",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
-                        }.start()
+                        Ui.work(activity, "Clonando servidor", { app.repository.cloneServer(draft.id, newName, copyWorld) }) { (_, msg) ->
+                            Ui.toast(activity, msg, long = true)
+                        }
                     }.show()
             })
             list.addView(Ui.divider(activity))
 
             list.addView(bottomSaveButton("Guardar") {
-                activity.updateServerConfig(draft)
-                Toast.makeText(activity, "Ajustes de mundo guardados", Toast.LENGTH_SHORT).show()
+                if (saveDraft()) activity.toastSaved("Ajustes de mundo guardados")
             })
 
             if (state.status == ServerStatus.STOPPED || state.status == ServerStatus.ERROR) {
@@ -1040,8 +1119,10 @@ class ServerSettingsPanels(
                         .setMessage("Se borrarán el mundo, copias de seguridad y configuración. Esta acción no se puede deshacer.")
                         .setNegativeButton("Cancelar", null)
                         .setPositiveButton("Eliminar") { _, _ ->
-                            app.repository.deleteServer(draft.id)
-                            activity.finish()
+                            Ui.work(activity, "Eliminando «${draft.name}»", { app.repository.deleteServer(draft.id) }) { ok ->
+                                if (ok) activity.finish()
+                                else Ui.toast(activity, "No se pudo eliminar: detén el servidor o espera a que termine lo que está haciendo", long = true)
+                            }
                         }.show()
                 }.apply {
                     ((this as LinearLayout).getChildAt(0) as TextView).setTextColor(activity.getColor(R.color.status_danger))
@@ -1049,24 +1130,54 @@ class ServerSettingsPanels(
             }
         }
 
+        refreshIcon = { rebuild() }
         rebuild()
+        Thread {
+            val mb = app.repository.worldSizeBytes(cfg.id) / (1024 * 1024)
+            activity.runOnUiThread {
+                worldSize = "$mb MB en el mundo · toca para limpiar logs o copias"
+                sizeView?.text = worldSize
+            }
+        }.start()
         return wrapScroll(list)
     }
 
     fun buildAccess(cfg: ServerConfig, state: ServerRuntimeState): View {
         var draft = cfg
+        var base = cfg
+        fun saveDraft(): Boolean {
+            draft = activity.updateServerConfig(draft, base) ?: return false
+            base = draft
+            return true
+        }
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
         fun rebuild() {
             list.removeAllViews()
-            list.addView(Ui.switchRow(activity, R.drawable.ic_lock, "Modo Online (Premium)", "Autenticación Mojang", "Sin verificación (LAN/no-premium)", draft.onlineMode) {
-                draft = draft.copy(onlineMode = it)
+            list.addView(Ui.switchRow(activity, R.drawable.ic_lock, "Modo Online (Premium)", "Autenticación Mojang", "Sin verificación (LAN/no-premium)", draft.onlineMode) { on ->
+                if (!on && draft.tunnelEnabled && !draft.tunnelConfirmOffline) {
+                    // Sin verificar y abierto a internet: la misma advertencia que al activar el túnel.
+                    activity.showOfflineTunnelSheet(
+                        initialWhitelist = true,
+                        onConfirm = { wl ->
+                            draft = draft.copy(onlineMode = false, tunnelConfirmOffline = true, whitelist = wl || draft.whitelist)
+                            rebuild()
+                        },
+                        onCancel = { rebuild() }
+                    )
+                } else {
+                    draft = draft.copy(onlineMode = on)
+                }
             })
             list.addView(Ui.divider(activity))
             list.addView(Ui.switchRow(activity, R.drawable.ic_shield, "Lista blanca (Whitelist)", "Solo jugadores permitidos", "Abierto", draft.whitelist) {
                 draft = draft.copy(whitelist = it)
-                if (state.status == ServerStatus.ONLINE) {
-                    app.serverManager.runCommand(draft.id, if (it) "whitelist on" else "whitelist off") {}
+                if (app.serverManager.getState(cfg.id).status == ServerStatus.ONLINE) {
+                    val cmd = if (it) "whitelist on" else "whitelist off"
+                    app.serverManager.runCommand(draft.id, cmd) { fb ->
+                        val (ok, msg) = ServerManager.translateCommandFeedback(cmd, fb)
+                        if (!ok) Ui.toast(activity, msg, long = true)
+                    }
                 }
             })
             list.addView(Ui.divider(activity))
@@ -1132,7 +1243,7 @@ class ServerSettingsPanels(
                         "Probar saludo ahora",
                         "Envía el título y sonido a todos los conectados"
                     ) {
-                        activity.updateServerConfig(draft)
+                        saveDraft()
                         app.serverManager.sendWelcomeGreeting(draft.id, "@a") { _, msg ->
                             Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
                         }
@@ -1142,8 +1253,7 @@ class ServerSettingsPanels(
             }
 
             list.addView(bottomSaveButton("Guardar") {
-                activity.updateServerConfig(draft)
-                Toast.makeText(activity, "Ajustes de acceso guardados", Toast.LENGTH_SHORT).show()
+                if (saveDraft()) activity.toastSaved("Ajustes de acceso guardados")
             })
         }
 
@@ -1233,9 +1343,9 @@ class ServerSettingsPanels(
                         setOnClickListener {
                             val cmd = "gamerule players_sleeping_percentage ${pair.second}"
                             app.serverManager.runCommand(cfg.id, cmd) { fb ->
-                                currentSleepPct = pair.second
+                                val (ok, msg) = ServerManager.translateCommandFeedback(cmd, fb)
+                                if (ok) currentSleepPct = pair.second
                                 rebuildSleepCard()
-                                val (_, msg) = dev.jowy05.jscraft.core.ServerManager.translateCommandFeedback(cmd, fb)
                                 Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
                             }
                         }
@@ -1252,7 +1362,7 @@ class ServerSettingsPanels(
                 list.addView(Ui.switchRow(activity, R.drawable.ic_sliders, title, "Activado ($key)", "Desactivado ($key)", cur) { on ->
                     val cmd = "gamerule $key $on"
                     app.serverManager.runCommand(cfg.id, cmd) { fb ->
-                        val (_, msg) = dev.jowy05.jscraft.core.ServerManager.translateCommandFeedback(cmd, fb)
+                        val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
                         Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
                     }
                 })
@@ -1264,6 +1374,12 @@ class ServerSettingsPanels(
 
     fun buildBackups(cfg: ServerConfig, state: ServerRuntimeState): View {
         var draft = cfg
+        var base = cfg
+        fun saveDraft(): Boolean {
+            draft = activity.updateServerConfig(draft, base) ?: return false
+            base = draft
+            return true
+        }
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val fmt = SimpleDateFormat("dd/MM HH:mm", Locale.getDefault())
 
@@ -1283,39 +1399,46 @@ class ServerSettingsPanels(
                 "Exportar servidor completo (.zip)",
                 "Para migrar al 11 Pro 5G u otro móvil (mundo + config + datapacks + waypoints + ops + icono)"
             ) {
-                if (state.status == ServerStatus.ONLINE) {
+                if (app.repository.isServerActive(cfg.id)) {
                     Toast.makeText(activity, "Detén el servidor primero para exportar una migración limpia", Toast.LENGTH_LONG).show()
                     return@navRow
                 }
                 val outDir = File(activity.getExternalFilesDir(null) ?: activity.filesDir, "exports").apply { mkdirs() }
                 val dest = File(outDir, "${cfg.id}-completo-${System.currentTimeMillis() / 1000}.zip")
-                Toast.makeText(activity, "Empaquetando servidor completo…", Toast.LENGTH_SHORT).show()
-                Thread {
-                    val (ok, msg) = app.repository.exportFullServerBundle(cfg.id, dest)
-                    activity.runOnUiThread {
-                        if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-                        if (ok) {
-                            AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
-                                .setTitle("Paquete de migración listo")
-                                .setMessage("$msg\n\nArchivo:\n${dest.absolutePath}\n\nTambién puedes descargarlo sin cables desde el Panel Web Local → «Servidor completo (.zip)».")
-                                .setNegativeButton("Cerrar", null)
-                                .setPositiveButton("Copiar ruta") { _, _ ->
-                                    Ui.copyToClipboard(activity, "Ruta paquete", dest.absolutePath)
-                                }.show()
-                        } else {
-                            Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
-                        }
+                Ui.work(activity, "Empaquetando servidor completo", { app.repository.exportFullServerBundle(cfg.id, dest) }) { (ok, msg) ->
+                    if (ok) {
+                        AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                            .setTitle("Paquete de migración listo")
+                            .setMessage("$msg\n\nArchivo:\n${dest.absolutePath}\n\nTambién puedes descargarlo sin cables desde el Panel Web Local → «Servidor completo (.zip)».")
+                            .setNegativeButton("Cerrar", null)
+                            .setPositiveButton("Copiar ruta") { _, _ ->
+                                Ui.copyToClipboard(activity, "Ruta paquete", dest.absolutePath)
+                            }.show()
+                    } else {
+                        Ui.toast(activity, msg, long = true)
                     }
-                }.start()
+                }
             })
             list.addView(Ui.divider(activity))
 
-            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Exportar mundo a Vanilla (.zip)", "Formato Anvil compatible con PC / oficial") {
+            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Exportar mundo a Vanilla (.zip)", "Formato Anvil: se abre tal cual en Minecraft de PC (con el servidor detenido)") {
+                if (app.repository.isServerActive(cfg.id)) {
+                    Ui.toast(activity, "Detén el servidor primero para exportar a Vanilla", long = true)
+                    return@navRow
+                }
                 val outDir = File(activity.getExternalFilesDir(null) ?: activity.filesDir, "exports").apply { mkdirs() }
                 val dest = File(outDir, "${cfg.id}-vanilla-${System.currentTimeMillis() / 1000}.zip")
-                Toast.makeText(activity, "Exportando mundo…", Toast.LENGTH_SHORT).show()
-                app.serverManager.exportWorldZip(cfg.id, dest) { _, msg ->
-                    Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                Ui.work(activity, "Exportando mundo a Vanilla", { app.serverManager.exportVanillaZipSync(cfg.id, dest) }) { (ok, msg) ->
+                    if (ok) {
+                        AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                            .setTitle("Mundo exportado")
+                            .setMessage("$msg\n\nArchivo:\n${dest.absolutePath}\n\nDescomprímelo en .minecraft/saves/ del PC.")
+                            .setNegativeButton("Cerrar", null)
+                            .setPositiveButton("Copiar ruta") { _, _ -> Ui.copyToClipboard(activity, "Ruta mundo", dest.absolutePath) }
+                            .show()
+                    } else {
+                        Ui.toast(activity, msg, long = true)
+                    }
                 }
             })
             list.addView(Ui.divider(activity))
@@ -1329,7 +1452,7 @@ class ServerSettingsPanels(
                 else
                     "Detén el servidor primero para importar un mundo"
             ) {
-                if (state.status != ServerStatus.STOPPED && state.status != ServerStatus.ERROR) {
+                if (app.repository.isServerActive(cfg.id)) {
                     Toast.makeText(activity, "Detén el servidor antes de importar un mundo", Toast.LENGTH_SHORT).show()
                 } else {
                     activity.launchWorldZipImport()
@@ -1346,7 +1469,7 @@ class ServerSettingsPanels(
                 editTextDialog("Intervalo en minutos (0 = desactivada)", draft.backupIntervalMin.toString(), numeric = true) { v ->
                     v.toIntOrNull()?.coerceIn(0, 10080)?.let {
                         draft = draft.copy(backupIntervalMin = it)
-                        activity.updateServerConfig(draft)
+                        if (saveDraft()) activity.toastSaved("Copia automática guardada")
                         rebuild()
                     }
                 }
@@ -1369,9 +1492,9 @@ class ServerSettingsPanels(
                 })
             } else {
                 for (b in backups) {
-                    val mb = (b.walkTopDown().filter { it.isFile }.sumOf { it.length() } / (1024 * 1024)).coerceAtLeast(1)
+                    val mb = (app.repository.backupSizeBytes(b) / (1024 * 1024)).coerceAtLeast(1)
                     list.addView(Ui.navRow(activity, R.drawable.ic_database, b.name, "${fmt.format(Date(b.lastModified()))} · $mb MB", trailingText = "Restaurar", showChevron = false) {
-                        if (state.status != ServerStatus.STOPPED) {
+                        if (app.repository.isServerActive(cfg.id)) {
                             Toast.makeText(activity, "Detén el servidor antes de restaurar", Toast.LENGTH_SHORT).show()
                         } else {
                             AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
@@ -1379,6 +1502,7 @@ class ServerSettingsPanels(
                                 .setMessage("¿Restaurar ${b.name}? Se guardará antes el estado actual.")
                                 .setNegativeButton("Cancelar", null)
                                 .setPositiveButton("Restaurar") { _, _ ->
+                                    Ui.toast(activity, "Restaurando copia…")
                                     app.serverManager.restoreBackupOffline(cfg.id, b.name) { _, msg ->
                                         Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
                                     }
@@ -1450,9 +1574,11 @@ class ServerSettingsPanels(
         } else {
             for (p in packs) {
                 list.addView(Ui.navRow(activity, R.drawable.ic_puzzle, p.name, "${p.length() / 1024} KB", trailingText = "Quitar", showChevron = false) {
-                    p.deleteRecursively()
-                    Toast.makeText(activity, "Eliminado ${p.name}", Toast.LENGTH_SHORT).show()
-                    activity.refreshCurrentView()
+                    Ui.confirm(activity, "Quitar ${p.name}", "Las estructuras ya generadas se quedan; lo nuevo dejará de aparecer tras reiniciar.", "Quitar") {
+                        SafeFiles.deleteTree(p)
+                        Toast.makeText(activity, "Eliminado ${p.name}", Toast.LENGTH_SHORT).show()
+                        activity.refreshCurrentView()
+                    }
                 })
                 list.addView(Ui.divider(activity))
             }
@@ -1505,8 +1631,9 @@ class ServerSettingsPanels(
                         if (ok) okCount++
                     }
                     activity.runOnUiThread {
+                        if (!Ui.alive(activity)) return@runOnUiThread
                         dlg.dismiss()
-                        if (okCount > 0 && state.status == ServerStatus.ONLINE) {
+                        if (okCount > 0 && app.serverManager.getState(cfg.id).status == ServerStatus.ONLINE) {
                             app.serverManager.runCommand(cfg.id, "reload") {}
                             Toast.makeText(activity, "$okCount/${chosen.size} instalados y /reload enviado", Toast.LENGTH_LONG).show()
                         } else {
@@ -1523,6 +1650,12 @@ class ServerSettingsPanels(
     // -------------------------------------------------------------------------
     fun buildResourcePack(cfg: ServerConfig, state: ServerRuntimeState, tel: DeviceTelemetry): View {
         var draft = cfg
+        var base = cfg
+        fun saveDraft(): Boolean {
+            draft = activity.updateServerConfig(draft, base) ?: return false
+            base = draft
+            return true
+        }
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
         fun rebuild() {
@@ -1572,10 +1705,19 @@ class ServerSettingsPanels(
             ) {
                 editTextDialog("URL directa al archivo .zip", draft.resourcePackUrl) { v ->
                     val clean = v.trim()
-                    draft = draft.copy(
-                        resourcePackUrl = clean,
-                        resourcePackLocalFile = if (clean.contains("/rp/")) draft.resourcePackLocalFile else ""
-                    )
+                    if (clean.isNotEmpty() && !clean.startsWith("https://", true) && !clean.startsWith("http://", true)) {
+                        Ui.toast(activity, "El enlace debe empezar por https://", long = true)
+                        return@editTextDialog
+                    }
+                    if (clean != draft.resourcePackUrl) {
+                        // El SHA-1 es del pack anterior: con otro enlace el cliente rechazaría la descarga.
+                        val local = if (clean.contains("/rp/")) draft.resourcePackLocalFile else ""
+                        draft = draft.copy(
+                            resourcePackUrl = clean,
+                            resourcePackLocalFile = local,
+                            resourcePackSha1 = if (local.isNotEmpty()) draft.resourcePackSha1 else ""
+                        )
+                    }
                     rebuild()
                 }
             })
@@ -1628,10 +1770,12 @@ class ServerSettingsPanels(
                     .setItems(opts) { _, i ->
                         if (draft.resourcePackUrl.startsWith("http") && i == 0) {
                             Toast.makeText(activity, "Descargando pack para calcular SHA-1…", Toast.LENGTH_SHORT).show()
+                            val asked = draft
                             Thread {
-                                val (ok, res) = app.repository.computeSha1FromRemoteUrl(draft.resourcePackUrl)
+                                val (ok, res) = app.repository.packSha1(asked)
                                 activity.runOnUiThread {
-                                    if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                                    // Si el enlace ha cambiado mientras se descargaba, ese SHA-1 ya no le corresponde.
+                                    if (!Ui.alive(activity) || draft.resourcePackUrl != asked.resourcePackUrl) return@runOnUiThread
                                     if (ok) {
                                         draft = draft.copy(resourcePackSha1 = res)
                                         Toast.makeText(activity, "SHA-1 calculado correctamente", Toast.LENGTH_SHORT).show()
@@ -1695,12 +1839,8 @@ class ServerSettingsPanels(
             })
 
             list.addView(bottomSaveButton("Guardar (reinicia para aplicar)") {
-                activity.updateServerConfig(draft)
-                if (draft.resourcePackLocalFile.isNotBlank() && !app.webPanel.isRunning()) {
-                    app.prefs.webPanelEnabled = true
-                    app.webPanel.start(app.prefs.webPanelPort)
-                }
-                Toast.makeText(activity, "Pack de recursos guardado en server.properties", Toast.LENGTH_LONG).show()
+                if (!saveDraft()) return@bottomSaveButton
+                if (draft.resourcePackLocalFile.isBlank() || ensurePackServer()) activity.toastSaved("Pack de recursos guardado")
             })
 
             if (hasPack) {
@@ -1712,7 +1852,7 @@ class ServerSettingsPanels(
                         resourcePackPrompt = "",
                         resourcePackLocalFile = ""
                     )
-                    activity.updateServerConfig(draft)
+                    saveDraft()
                     Toast.makeText(activity, "Resource Pack eliminado", Toast.LENGTH_SHORT).show()
                     rebuild()
                 }.apply {
@@ -1741,6 +1881,16 @@ class ServerSettingsPanels(
             if (!isOwner) Ui.copyToClipboard(activity, "ADB", app.kioskManager.adbProvisionCommand())
         })
         list.addView(Ui.divider(activity))
+
+        if (isOwner) {
+            list.addView(Ui.navRow(activity, R.drawable.ic_close, "Quitar Device Owner", "Necesario para poder desinstalar JS-Craft") {
+                Ui.confirm(activity, "Quitar Device Owner", "El modo kiosco pasará a ser la fijación de pantalla normal de Android. Para recuperarlo habrá que repetir el comando ADB.", "Quitar") {
+                    Ui.toast(activity, if (app.kioskManager.removeDeviceOwner(activity)) "JS-Craft ya no es Device Owner" else "Android no ha permitido quitarlo", long = true)
+                    activity.refreshCurrentView()
+                }
+            })
+            list.addView(Ui.divider(activity))
+        }
 
         list.addView(Ui.switchRow(activity, R.drawable.ic_lock, "Bloquear pantalla al iniciar server", "Entra en modo kiosco automáticamente", "Sin bloqueo automático", app.prefs.kioskAutoLock) {
             app.prefs.kioskAutoLock = it

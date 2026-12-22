@@ -244,37 +244,15 @@ object ModrinthCatalog {
                     conn.disconnect()
                     continue
                 }
-                var totalBytes = 0L
                 BufferedInputStream(conn.inputStream).use { input ->
-                    val magic = ByteArray(4)
-                    val firstRead = input.read(magic)
-                    val isZip = firstRead == 4 &&
-                        magic[0] == 0x50.toByte() && magic[1] == 0x4B.toByte() &&
-                        (magic[2] == 0x03.toByte() || magic[2] == 0x05.toByte())
-                    if (!isZip) {
-                        conn.disconnect()
-                        return@use
-                    }
-                    FileOutputStream(temp).use { out ->
-                        out.write(magic, 0, firstRead)
-                        totalBytes += firstRead
-                        val buf = ByteArray(16 * 1024)
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n <= 0) break
-                            out.write(buf, 0, n)
-                            totalBytes += n
-                        }
-                    }
+                    FileOutputStream(temp).use { out -> input.copyTo(out, 16 * 1024) }
                 }
                 conn.disconnect()
-                if (temp.exists() && totalBytes >= 100) {
-                    if (target.exists()) target.delete()
-                    if (!temp.renameTo(target)) {
-                        temp.copyTo(target, overwrite = true)
-                        temp.delete()
-                    }
-                    return true to "${pack.title} instalado (${totalBytes / 1024} KB)"
+                // Se comprueba entero (índice del ZIP y pack.mcmeta): una descarga cortada no pasa.
+                if (ServerRepository.isDatapackZip(temp)) {
+                    val kb = temp.length() / 1024
+                    SafeFiles.moveReplacing(temp, target)
+                    return true to "${pack.title} instalado ($kb KB)"
                 }
             } catch (_: Exception) {
                 temp.delete()

@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Pruebas en vivo con el motor real en emulador x86_64: -PengineTestLibs=<carpeta con x86_64/libsoulshale.so>
+val engineTestLibs = project.findProperty("engineTestLibs") as String?
+
 android {
     namespace = "dev.jowy05.jscraft"
     compileSdk = 34
@@ -11,17 +14,29 @@ android {
         applicationId = "dev.jowy05.jscraft"
         minSdk = 29
         targetSdk = 34
-        versionCode = 10
-        versionName = "0.5.2"
+        versionCode = 11
+        versionName = "0.5.3"
 
-        if (!project.hasProperty("uiTestAllAbis")) {
+        testInstrumentationRunner = "dev.jowy05.jscraft.live.EngineLiveRunner"
+
+        if (engineTestLibs != null) {
+            ndk {
+                abiFilters += "x86_64"
+            }
+        } else if (!project.hasProperty("uiTestAllAbis")) {
             ndk {
                 abiFilters += "arm64-v8a"
             }
         }
     }
 
-    if (project.hasProperty("uiTestAllAbis")) {
+    if (engineTestLibs != null) {
+        sourceSets {
+            getByName("main") {
+                jniLibs.setSrcDirs(listOf(engineTestLibs))
+            }
+        }
+    } else if (project.hasProperty("uiTestAllAbis")) {
         sourceSets {
             getByName("main") {
                 jniLibs.setSrcDirs(emptyList<String>())
@@ -42,6 +57,10 @@ android {
         debug {
             isMinifyEnabled = false
         }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     compileOptions {

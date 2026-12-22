@@ -25,7 +25,7 @@ import dev.jowy05.jscraft.model.ServerProfile
 import dev.jowy05.jscraft.model.WorldFormat
 import java.io.File
 
-class CreateServerActivity : Activity() {
+class CreateServerActivity : BaseActivity() {
     private val app get() = JsCraftApp.instance
 
     private var serverEdition = "vanilla" // "vanilla" or "modpack"
@@ -269,7 +269,7 @@ class CreateServerActivity : Activity() {
             tunnelEnabled
         ) { tunnelEnabled = it })
         form.addView(Ui.divider(this))
-        form.addView(Ui.switchRow(this, R.drawable.ic_gamepad, "Permitir Bedrock", "Cross-play (puerto UDP 19132)", "Solo Minecraft Java", bedrockEnabled) { bedrockEnabled = it })
+        form.addView(Ui.switchRow(this, R.drawable.ic_gamepad, "Permitir Bedrock", "Cross-play (puerto UDP ${app.repository.nextFreeBedrockPort()})", "Solo Minecraft Java", bedrockEnabled) { bedrockEnabled = it })
         form.addView(Ui.divider(this))
 
         // EULA acceptance block
@@ -320,51 +320,84 @@ class CreateServerActivity : Activity() {
                     Toast.makeText(this@CreateServerActivity, "Debes aceptar el EULA de Minecraft", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                creating = true
-                val name = etName.text.toString().trim().ifEmpty { "Mi mundo" }
-                val port = etPort.text.toString().toIntOrNull()?.coerceIn(1024, 65535) ?: 25565
-                val maxP = etMaxPlayers.text.toString().toIntOrNull()?.coerceIn(1, 64) ?: 8
-                val id = app.repository.slugify(name)
-                app.prefs.eulaAccepted = true
-
-                val cfg = ServerConfig(
-                    id = id,
-                    name = name,
-                    motd = etMotd.text.toString().trim().ifEmpty { "Servidor $name" },
-                    gamemode = gamemode,
-                    difficulty = difficulty,
-                    hardcore = hardcore,
-                    seed = etSeed.text.toString().trim(),
-                    maxPlayers = maxP,
-                    onlineMode = onlineMode,
-                    whitelist = whitelist,
-                    javaPort = port,
-                    tunnelEnabled = tunnelEnabled,
-                    tunnelConfirmOffline = tunnelEnabled && !onlineMode,
-                    bedrockEnabled = bedrockEnabled,
-                    profile = profile,
-                    viewDistance = 8,
-                    simulationDistance = 6,
-                    computeThreads = 3,
-                    autoMemory = true,
-                    worldFormat = WorldFormat.SOULSHALE
-                )
-                app.repository.saveServer(cfg)
-
-                val packsToInstall = if (serverEdition == "modpack") {
-                    ModrinthCatalog.TOP_10_PACKS.filter { selectedPackSlugs.contains(it.slug) }
-                } else {
-                    emptyList()
+                val port = etPort.text.toString().trim().ifEmpty { app.repository.nextFreePort().toString() }.toIntOrNull()
+                if (port == null || port !in 1024..65535) {
+                    Ui.toast(this@CreateServerActivity, "El puerto debe estar entre 1024 y 65535", long = true)
+                    return@setOnClickListener
                 }
-                if (packsToInstall.isEmpty()) {
-                    launchCreatedServer(id)
+                if (port in app.repository.usedPorts() || (app.webPanel.isRunning() && port == app.webPanel.currentPort())) {
+                    Ui.toast(this@CreateServerActivity, "El puerto $port ya lo usa otro servidor. Libre: ${app.repository.nextFreePort()}", long = true)
+                    return@setOnClickListener
+                }
+                val create = {
+                    val name = etName.text.toString().trim().ifEmpty { "Mi mundo" }
+                    createServer(
+                        name = name,
+                        motd = etMotd.text.toString().trim().ifEmpty { "Servidor $name" },
+                        seed = etSeed.text.toString().trim(),
+                        maxPlayers = etMaxPlayers.text.toString().toIntOrNull()?.coerceIn(1, 64) ?: 8,
+                        port = port
+                    )
+                }
+                if (tunnelEnabled && !onlineMode) {
+                    AlertDialog.Builder(this@CreateServerActivity, android.R.style.Theme_Material_Dialog_Alert)
+                        .setTitle("Abierto a internet sin verificar")
+                        .setMessage("Con el túnel activado y sin Modo Online, cualquiera podría entrar con el nombre de otro jugador, incluso de un operador. Lo recomendable es usar la lista blanca o dejarlo solo en tu Wi-Fi.")
+                        .setNegativeButton("Volver", null)
+                        .setNeutralButton("Entiendo el riesgo") { _, _ -> create() }
+                        .setPositiveButton("Con lista blanca") { _, _ -> whitelist = true; create() }
+                        .show()
                 } else {
-                    downloadPacksAndStart(id, packsToInstall)
+                    create()
                 }
             }
         }
         root.addView(btnCreate)
         setContentView(root)
+    }
+
+    private fun createServer(name: String, motd: String, seed: String, maxPlayers: Int, port: Int) {
+        if (creating) return
+        creating = true
+        val id = app.repository.slugify(name)
+        app.prefs.eulaAccepted = true
+        val cfg = ServerConfig(
+            id = id,
+            name = name,
+            motd = motd,
+            gamemode = gamemode,
+            difficulty = difficulty,
+            hardcore = hardcore,
+            seed = seed,
+            maxPlayers = maxPlayers,
+            onlineMode = onlineMode,
+            whitelist = whitelist,
+            javaPort = port,
+            tunnelEnabled = tunnelEnabled,
+            tunnelConfirmOffline = tunnelEnabled && !onlineMode,
+            bedrockEnabled = bedrockEnabled,
+            bedrockPort = app.repository.nextFreeBedrockPort(),
+            profile = profile,
+            viewDistance = 8,
+            simulationDistance = 6,
+            computeThreads = 3,
+            autoMemory = true,
+            worldFormat = WorldFormat.SOULSHALE
+        )
+        try {
+            app.repository.saveServer(cfg)
+        } catch (e: Exception) {
+            creating = false
+            Ui.toast(this, "No se pudo crear el servidor: ${e.message}", long = true)
+            return
+        }
+
+        val packs = if (serverEdition == "modpack") {
+            ModrinthCatalog.TOP_10_PACKS.filter { selectedPackSlugs.contains(it.slug) }
+        } else {
+            emptyList()
+        }
+        if (packs.isEmpty()) launchCreatedServer(id) else downloadPacksAndStart(id, packs)
     }
 
     private fun showCuratedSeedsDialog(targetInput: EditText) {
@@ -445,6 +478,7 @@ class CreateServerActivity : Activity() {
                 if (ok) okCount++
             }
             runOnUiThread {
+                if (!Ui.alive(this)) return@runOnUiThread
                 dlg.dismiss()
                 val msg = if (okCount == packs.size) {
                     "$okCount/${packs.size} packs instalados correctamente"

@@ -1,9 +1,40 @@
-# Estado de JS-Craft (`v0.5.2`)
+# Estado de JS-Craft (`v0.5.3`)
 
-- **Última actualización**: 21-12-2026
+- **Última actualización**: 22-12-2026
 - **Proyecto**: `js-craft`
-- **APK Release**: `apk/JS-Craft-0.5.2.apk` (`versionCode = 10`, `27,20 MB`, `classes.dex` único de `495 KB`, alineación 16 KB `zipalign -P 16` verificada, certificado de firma idéntico a `v0.4.1`, SHA-256 `fba5202d20dead9165f2d32fd5c5231f91a8f750c62c65a2fdea7753524e6510`; pendiente de copiar al Redmi Note 8T `<serie>` cuando se enchufe por USB; actualiza en caliente sin perder mundos ni caché Vanilla)
-- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, licencia Apache-2.0) **intacto** (SHA-256 `c44c32ae8f935feff5e258fcece44877d84d45e9ccdfe05d1c138c8178112849`, 100 % compatible con futuras actualizaciones del core; todas las mejoras de `v0.2.0`–`v0.5.2` son externas).
+- **APK Release**: `apk/JS-Craft-0.5.3.apk` (`versionCode = 11`, `27,25 MB`, `classes.dex` único, `zipalign -P 16` OK, misma firma que `v0.4.1`–`v0.5.2`, SHA-256 `ba2290c249d2d416ace84a4d4152d6c0fba2f77280ce9712a53deedaa2a50d81`). Pendiente de pasar al Redmi Note 8T `<serie>` (no conectado) y de probar en móvil real.
+- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, Apache-2.0) **intacto** (SHA-256 `c44c32ae8f935feff5e258fcece44877d84d45e9ccdfe05d1c138c8178112849`).
+- **Pruebas en vivo**: ver `tools/pruebas-en-vivo/LEEME.md`. **Mods**: ver `docs/SOPORTE-MODS.md`.
+
+## Novedades de `v0.5.3` (revisión con el motor real encendido)
+**Por qué salieron tantos fallos**: las pruebas en emulador de `0.2.0`–`0.5.2` usaban una APK sin `libsoulshale.so`; nada de lo que habla con el motor se había ejecutado desde `0.1.x`. Ahora el motor se compila también para x86_64 y las pruebas corren dentro de la app, con jugadores-bot.
+
+- **Pérdida de datos**
+  - «Limpiar copias antiguas» borraba `backups/objects/`, donde están los datos de TODAS las copias incrementales: ninguna se podía restaurar. Ahora solo cuenta `.manifest`/`.zip` y limpia únicamente lo que no usa ninguna copia.
+  - Eliminar un servidor vaciaba la caché Vanilla común (`cache` es un enlace simbólico): los demás no arrancaban sin internet.
+  - Se podía iniciar el servidor mientras se importaba un mundo. Ahora hay una reserva en exclusiva (`acquireStopped`) para importar, exportar, restaurar, clonar y borrar.
+  - Descargar una copia desde el panel web daba un índice de texto, no la copia.
+  - «Exportar a Vanilla» daba una carpeta o un mundo `.vwr`; ahora, un ZIP Anvil de verdad.
+  - El paquete de migración metía 10 000 ficheros de caché y el otro móvil lo rechazaba por tamaño.
+  - `jscraft.json`, `waypoints.json`… se escriben de forma atómica.
+- **Seguridad**
+  - Un jugador sin permisos podía falsear con `/me` o `/msg` la dirección del túnel y abrir un QR falso en el móvil.
+  - Pánico y lista blanca se perdían al reiniciar. Ahora sobreviven, y cada jugador recupera su modo de juego.
+  - Quitar «Modo Online» con el túnel puesto dejaba el servidor abierto a internet sin avisar.
+  - Cualquiera en el Wi-Fi podía cerrar la app (y el servidor) con un JSON anidado, sin PIN.
+- **Funcionamiento**
+  - Órdenes de más de 5 s (y las lanzadas durante una copia) se ejecutaban dos veces.
+  - Saludo, aviso de entrada y pánico se saltaban si el sondeo veía al jugador antes que el registro.
+  - Títulos, barras y saludos con «/» no salían, aunque la app dijera que sí.
+  - El reinicio automático no saltaba si el motor avisaba antes de caerse; «Detener» no cancelaba uno pendiente; un ajuste imposible entraba en bucle (ahora explica el motivo).
+  - Ajustes hechos por consola (`soulshale config set`, `setidletimeout`) se borraban en cada arranque.
+  - Modo noche: la pantalla se volvía a apagar cada 2,5 s y no dejaba ni desactivarlo.
+  - La alerta «bloqueado por whitelist» no podía saltar nunca (el motor no lo registra): retirada.
+  - Android 13+: nunca se pedía el permiso de notificaciones. Android 12+: la app se cerraba al reanudar en segundo plano.
+- **Interfaz**: listas y consola ya no saltan al refrescar; los formularios no se borran al salir un momento; confirmación en lo destructivo; trabajo pesado fuera del hilo principal; la tecla MENÚ dejaba muerta la pantalla en Android 10; botón para quitar Device Owner.
+- **Ficheros nuevos**: `core/SafeFiles.kt`, `core/EngineConfigFiles.kt` (fusiona `server.properties` y `soulshale.toml` sin pisar lo ajeno), `core/EngineLog.kt` (plantillas exactas del log), `ui/BaseActivity.kt`.
+- **Pruebas**: 56 JUnit (1 omitida en Windows por los enlaces simbólicos; comprobada en Android), 0 errores de Lint, **192/192 comprobaciones en vivo × 2 pasadas** en Android 10 y 16 con los papeles cambiados, release con R8 instalada encima de una `0.5.2` con datos y Monkey de 1000 eventos en cada Android sin cierres.
+- **Sin probar en móvil real**: consumo, calor, kiosco con Device Owner y túnel público.
 
 ## Novedades de `v0.5.2` (ronda 2 de pruebas destructivas, vistas custom y compatibilidad Android 13–15)
 - **10 fallos adicionales detectados y corregidos**:

@@ -1,0 +1,31 @@
+package dev.jowy05.jscraft.core
+
+/**
+ * Lee lo que el motor escribe en el log, anclado a sus plantillas exactas. Un jugador puede meter
+ * texto en el log con el chat, `/me`, `/msg` o el nombre de un mob, así que nunca se busca «en
+ * cualquier parte» de la línea.
+ */
+object EngineLog {
+    private const val RELAY_HOST = """(?:[a-z0-9-]+\.)*soulshale\.org"""
+    private val captchaRegex = Regex("""^Tunnel: .*?(https://$RELAY_HOST(?::\d{1,5})?/[^\s"'<>]*captcha\?[^\s"'<>]+)""", RegexOption.IGNORE_CASE)
+    private val onlineRegex = Regex("""^Tunnel online via (.+): players join (\S+) \(up to \d+ at once\)$""")
+    private val doneRegex = Regex("""^Done \([\d.,]+\s*m?s\)!""")
+    private val relayMsRegex = Regex("""(\d+)\s*ms""")
+    private val stoppedRegex = Regex("""^Tunnel stopped: (.+)$""")
+
+    fun captchaUrl(line: String): String? = captchaRegex.find(line)?.groupValues?.get(1)
+
+    /** Dirección pública del túnel cuando el motor anuncia que ya está en línea. */
+    fun tunnelAddress(line: String): String? =
+        onlineRegex.find(line)?.groupValues?.get(2)?.takeIf { it.contains('.') && it.length <= 253 }
+
+    fun tunnelRelayMs(line: String): Int? =
+        onlineRegex.find(line)?.groupValues?.get(1)?.let { relayMsRegex.find(it) }?.groupValues?.get(1)?.toIntOrNull()
+
+    /** El túnel se ha apagado o el relay lo ha rechazado: la dirección anterior ya no vale. */
+    fun tunnelEnded(line: String): Boolean = line == "Tunnel off" || stoppedRegex.matches(line)
+
+    fun tunnelStopReason(line: String): String? = stoppedRegex.find(line)?.groupValues?.get(1)
+
+    fun isDone(line: String): Boolean = doneRegex.containsMatchIn(line)
+}

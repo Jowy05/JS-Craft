@@ -33,6 +33,42 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 class ServerRepository(private val context: Context) {
+    /** Protege «arrancar» frente a «importar / restaurar / borrar» el mismo servidor. */
+    val lifecycleLock = Any()
+    private val busy = HashMap<String, String>()
+    private val metaLock = Any()
+
+    /** Lo pone [ServerManager]: indica si el motor de ese servidor está en marcha (o arrancando). */
+    @Volatile
+    var isServerActive: (String) -> Boolean = { false }
+
+    fun busyReason(id: String): String? = synchronized(lifecycleLock) { busy[id] }
+
+    /**
+     * Reserva en exclusiva los ficheros de un servidor detenido. Devuelve `null` si ya está
+     * reservado, o el mensaje de por qué no se puede.
+     */
+    fun acquireStopped(id: String, reason: String): String? = synchronized(lifecycleLock) {
+        busy[id]?.let { return "Espera a que termine: $it" }
+        if (isServerActive(id)) return "Detén el servidor primero"
+        busy[id] = reason
+        null
+    }
+
+    fun release(id: String) {
+        synchronized(lifecycleLock) { busy.remove(id) }
+    }
+
+    /** Borra lo que una descarga, subida o importación dejó a medias al cerrarse la app. */
+    fun sweepLeftoversAsync() {
+        // La lista se toma ya, antes de que empiece ninguna operación nueva; el borrado va aparte.
+        val dirs = listOf(serversRoot) + serversRoot.listFiles().orEmpty().filter { it.isDirectory && isValidServerId(it.name) }
+        val junk = dirs.flatMap { d ->
+            d.listFiles().orEmpty().filter { f -> LEFTOVER_PREFIXES.any { f.name.startsWith(it) } || (f.name.startsWith(".") && f.name.endsWith(".tmp")) }
+        }
+        if (junk.isNotEmpty()) Thread { junk.forEach { SafeFiles.deleteTree(it) } }.start()
+    }
+
     val serversRoot: File
         get() = File(context.filesDir, "servers").apply { mkdirs() }
 
@@ -78,67 +114,95 @@ class ServerRepository(private val context: Context) {
         val metaFile = File(dir, "jscraft.json")
         if (!metaFile.exists()) return null
         return try {
-            val j = JSONObject(metaFile.readText())
-            val rawGm = j.optString("gamemode", "survival").lowercase(Locale.ROOT)
-            val safeGm = if (rawGm in setOf("survival", "creative", "adventure", "spectator")) rawGm else "survival"
-            val rawDiff = j.optString("difficulty", "normal").lowercase(Locale.ROOT)
-            val safeDiff = if (rawDiff in setOf("peaceful", "easy", "normal", "hard")) rawDiff else "normal"
-            ServerConfig(
-                id = id,
-                name = sanitizeSingleLine(j.optString("name", id)).ifEmpty { id }.take(64),
-                motd = sanitizeSingleLine(j.optString("motd", "Servidor JS-Craft")).ifEmpty { "Servidor JS-Craft" }.take(160),
-                gamemode = safeGm,
-                difficulty = safeDiff,
-                hardcore = j.optBoolean("hardcore", false),
-                seed = sanitizeSingleLine(j.optString("seed", "")).take(64),
-                levelType = sanitizeSingleLine(j.optString("levelType", "minecraft:normal")).ifEmpty { "minecraft:normal" }.take(64),
-                generateStructures = j.optBoolean("generateStructures", true),
-                maxPlayers = j.optInt("maxPlayers", 8).coerceIn(1, 100),
-                onlineMode = j.optBoolean("onlineMode", true),
-                whitelist = j.optBoolean("whitelist", false),
-                enforceWhitelist = j.optBoolean("enforceWhitelist", false),
-                spawnProtection = j.optInt("spawnProtection", 0).coerceIn(0, 256),
-                multiversion = sanitizeSingleLine(j.optString("multiversion", "all")).ifEmpty { "all" }.take(48),
-                javaPort = j.optInt("javaPort", 25565).coerceIn(1024, 65535),
-                tunnelEnabled = j.optBoolean("tunnelEnabled", true),
-                tunnelName = sanitizeSingleLine(j.optString("tunnelName", "")).take(48),
-                tunnelConfirmOffline = j.optBoolean("tunnelConfirmOffline", false),
-                bedrockEnabled = j.optBoolean("bedrockEnabled", false),
-                bedrockPort = j.optInt("bedrockPort", 19132).coerceIn(1024, 65535),
-                bedrockOnlineMode = j.optBoolean("bedrockOnlineMode", true),
-                bedrockPrefix = sanitizeSingleLine(j.optString("bedrockPrefix", ".")).take(8),
-                profile = ServerProfile.entries.firstOrNull { it.key == j.optString("profile") }
-                    ?: ServerProfile.BALANCED,
-                viewDistance = j.optInt("viewDistance", 8).coerceIn(2, 32),
-                simulationDistance = j.optInt("simulationDistance", 6).coerceIn(2, 32),
-                computeThreads = j.optInt("computeThreads", 3).coerceIn(1, 16),
-                autoMemory = j.optBoolean("autoMemory", true),
-                manualMemoryMb = j.optInt("manualMemoryMb", 768).coerceIn(128, 8192),
-                pauseWhenEmptySec = j.optInt("pauseWhenEmptySec", 60).coerceIn(0, 86400),
-                releaseWhenEmpty = j.optBoolean("releaseWhenEmpty", true),
-                worldFormat = WorldFormat.entries.firstOrNull { it.key == j.optString("worldFormat") }
-                    ?: WorldFormat.SOULSHALE,
-                backupIntervalMin = j.optInt("backupIntervalMin", 0).coerceIn(0, 10080),
-                backupKeep = j.optInt("backupKeep", 5).coerceIn(1, 50),
-                backupFormat = sanitizeSingleLine(j.optString("backupFormat", "incremental")).ifEmpty { "incremental" }.take(24),
-                welcomeGreetingEnabled = j.optBoolean("welcomeGreetingEnabled", true),
-                welcomeGreetingEveryJoin = j.optBoolean("welcomeGreetingEveryJoin", false),
-                welcomeGreetingText = sanitizeSingleLine(j.optString("welcomeGreetingText", ServerConfig.DEFAULT_WELCOME_GREETING)).take(180),
-                resourcePackUrl = sanitizeSingleLine(j.optString("resourcePackUrl", "")).take(512),
-                resourcePackSha1 = j.optString("resourcePackSha1", "").lowercase(Locale.ROOT).replace(Regex("[^0-9a-f]"), "").take(40),
-                resourcePackRequired = j.optBoolean("resourcePackRequired", false),
-                resourcePackPrompt = sanitizeSingleLine(j.optString("resourcePackPrompt", "")).take(180),
-                resourcePackLocalFile = File(j.optString("resourcePackLocalFile", "")).name.takeIf { !it.contains("..") } ?: ""
-            )
+            parseConfig(id, JSONObject(metaFile.readText()))
         } catch (_: Exception) {
             null
         }
     }
 
+    /**
+     * Guarda solo lo que se cambió en un formulario. [base] es la configuración con la que se abrió:
+     * lo que haya cambiado mientras tanto por otro lado (lista blanca desde la consola, formato al
+     * importar un mundo…) se respeta.
+     */
+    fun applyChanges(base: ServerConfig, edited: ServerConfig): ServerConfig {
+        val current = loadServer(base.id) ?: edited
+        val from = configJson(base)
+        val to = configJson(edited)
+        val out = configJson(current)
+        for (k in to.keys()) if (to.get(k) != from.opt(k)) out.put(k, to.get(k))
+        return parseConfig(base.id, out).also { saveServer(it) }
+    }
+
+    private fun parseConfig(id: String, j: JSONObject): ServerConfig {
+        val rawGm = j.optString("gamemode", "survival").lowercase(Locale.ROOT)
+        val safeGm = if (rawGm in setOf("survival", "creative", "adventure", "spectator")) rawGm else "survival"
+        val rawDiff = j.optString("difficulty", "normal").lowercase(Locale.ROOT)
+        val safeDiff = if (rawDiff in setOf("peaceful", "easy", "normal", "hard")) rawDiff else "normal"
+        return ServerConfig(
+            id = id,
+            name = sanitizeSingleLine(j.optString("name", id)).ifEmpty { id }.take(64),
+            motd = sanitizeSingleLine(j.optString("motd", "Servidor JS-Craft")).ifEmpty { "Servidor JS-Craft" }.take(160),
+            gamemode = safeGm,
+            difficulty = safeDiff,
+            hardcore = j.optBoolean("hardcore", false),
+            seed = sanitizeSingleLine(j.optString("seed", "")).take(64),
+            levelType = sanitizeSingleLine(j.optString("levelType", "minecraft:normal")).ifEmpty { "minecraft:normal" }.take(64),
+            generateStructures = j.optBoolean("generateStructures", true),
+            maxPlayers = j.optInt("maxPlayers", 8).coerceIn(1, 100),
+            onlineMode = j.optBoolean("onlineMode", true),
+            whitelist = j.optBoolean("whitelist", false),
+            enforceWhitelist = j.optBoolean("enforceWhitelist", false),
+            spawnProtection = j.optInt("spawnProtection", 0).coerceIn(0, 256),
+            multiversion = sanitizeSingleLine(j.optString("multiversion", "all")).ifEmpty { "all" }.take(200),
+            javaPort = j.optInt("javaPort", 25565).coerceIn(1024, 65535),
+            tunnelEnabled = j.optBoolean("tunnelEnabled", true),
+            tunnelName = sanitizeSingleLine(j.optString("tunnelName", "")).take(48),
+            tunnelConfirmOffline = j.optBoolean("tunnelConfirmOffline", false),
+            bedrockEnabled = j.optBoolean("bedrockEnabled", false),
+            bedrockPort = j.optInt("bedrockPort", 19132).coerceIn(1024, 65535),
+            bedrockOnlineMode = j.optBoolean("bedrockOnlineMode", true),
+            bedrockPrefix = sanitizeSingleLine(j.optString("bedrockPrefix", ".")).take(8),
+            profile = ServerProfile.entries.firstOrNull { it.key == j.optString("profile") }
+                ?: ServerProfile.BALANCED,
+            viewDistance = j.optInt("viewDistance", 8).coerceIn(2, 32),
+            simulationDistance = j.optInt("simulationDistance", 6).coerceIn(2, 32),
+            computeThreads = j.optInt("computeThreads", 3).coerceIn(1, 16),
+            autoMemory = j.optBoolean("autoMemory", true),
+            manualMemoryMb = j.optInt("manualMemoryMb", 768).coerceIn(128, 8192),
+            pauseWhenEmptySec = j.optInt("pauseWhenEmptySec", 60).coerceIn(0, 86400),
+            releaseWhenEmpty = j.optBoolean("releaseWhenEmpty", true),
+            worldFormat = WorldFormat.entries.firstOrNull { it.key == j.optString("worldFormat") }
+                ?: WorldFormat.SOULSHALE,
+            backupIntervalMin = j.optInt("backupIntervalMin", 0).coerceIn(0, 10080),
+            backupKeep = j.optInt("backupKeep", 5).coerceIn(1, 50),
+            backupFormat = sanitizeSingleLine(j.optString("backupFormat", "incremental")).ifEmpty { "incremental" }.take(24),
+            welcomeGreetingEnabled = j.optBoolean("welcomeGreetingEnabled", true),
+            welcomeGreetingEveryJoin = j.optBoolean("welcomeGreetingEveryJoin", false),
+            welcomeGreetingText = sanitizeSingleLine(j.optString("welcomeGreetingText", ServerConfig.DEFAULT_WELCOME_GREETING)).take(180),
+            resourcePackUrl = sanitizeSingleLine(j.optString("resourcePackUrl", "")).take(512),
+            resourcePackSha1 = j.optString("resourcePackSha1", "").lowercase(Locale.ROOT).replace(Regex("[^0-9a-f]"), "").take(40),
+            resourcePackRequired = j.optBoolean("resourcePackRequired", false),
+            resourcePackPrompt = sanitizeSingleLine(j.optString("resourcePackPrompt", "")).take(180),
+            resourcePackLocalFile = File(j.optString("resourcePackLocalFile", "")).name.takeIf { !it.contains("..") } ?: ""
+        )
+    }
+
     fun nextFreePort(): Int {
-        val used = listServers().map { it.javaPort }.toSet()
+        val used = usedPorts()
         var p = 25565
         while (p in used && p < 25650) p++
+        return p
+    }
+
+    /** Puertos ya asignados: Java de todos y Bedrock de quien lo tenga activado. */
+    fun usedPorts(exceptId: String? = null): Set<Int> = listServers().filter { it.id != exceptId }
+        .flatMap { listOfNotNull(it.javaPort, it.bedrockPort.takeIf { _ -> it.bedrockEnabled }) }.toSet()
+
+    fun nextFreeBedrockPort(exceptId: String? = null): Int {
+        val used = usedPorts(exceptId)
+        var p = 19132
+        while (p in used && p < 19232) p++
         return p
     }
 
@@ -160,60 +224,90 @@ class ServerRepository(private val context: Context) {
     fun saveServer(config: ServerConfig) {
         val dir = serverDir(config.id).apply { mkdirs() }
         ensureSharedCacheLink(dir)
+        SafeFiles.writeAtomically(File(dir, "jscraft.json"), configJson(config).toString(2))
+        // Con el motor en marcha esos ficheros son suyos (guarda en ellos whitelist, tareas o
+        // `config set`): se regeneran en el siguiente arranque.
+        if (!isServerActive(config.id)) writeEngineFiles(config)
+    }
 
-        val j = JSONObject().apply {
-            put("name", config.name)
-            put("motd", config.motd)
-            put("gamemode", config.gamemode)
-            put("difficulty", config.difficulty)
-            put("hardcore", config.hardcore)
-            put("seed", config.seed)
-            put("levelType", config.levelType)
-            put("generateStructures", config.generateStructures)
-            put("maxPlayers", config.maxPlayers)
-            put("onlineMode", config.onlineMode)
-            put("whitelist", config.whitelist)
-            put("enforceWhitelist", config.enforceWhitelist)
-            put("spawnProtection", config.spawnProtection)
-            put("multiversion", config.multiversion)
-            put("javaPort", config.javaPort)
-            put("tunnelEnabled", config.tunnelEnabled)
-            put("tunnelName", config.tunnelName)
-            put("tunnelConfirmOffline", config.tunnelConfirmOffline)
-            put("bedrockEnabled", config.bedrockEnabled)
-            put("bedrockPort", config.bedrockPort)
-            put("bedrockOnlineMode", config.bedrockOnlineMode)
-            put("bedrockPrefix", config.bedrockPrefix)
-            put("profile", config.profile.key)
-            put("viewDistance", config.viewDistance)
-            put("simulationDistance", config.simulationDistance)
-            put("computeThreads", config.computeThreads)
-            put("autoMemory", config.autoMemory)
-            put("manualMemoryMb", config.manualMemoryMb)
-            put("pauseWhenEmptySec", config.pauseWhenEmptySec)
-            put("releaseWhenEmpty", config.releaseWhenEmpty)
-            put("worldFormat", config.worldFormat.key)
-            put("backupIntervalMin", config.backupIntervalMin)
-            put("backupKeep", config.backupKeep)
-            put("backupFormat", config.backupFormat)
-            put("welcomeGreetingEnabled", config.welcomeGreetingEnabled)
-            put("welcomeGreetingEveryJoin", config.welcomeGreetingEveryJoin)
-            put("welcomeGreetingText", config.welcomeGreetingText)
-            put("resourcePackUrl", config.resourcePackUrl)
-            put("resourcePackSha1", config.resourcePackSha1)
-            put("resourcePackRequired", config.resourcePackRequired)
-            put("resourcePackPrompt", config.resourcePackPrompt)
-            put("resourcePackLocalFile", config.resourcePackLocalFile)
-        }
-        File(dir, "jscraft.json").writeText(j.toString(2))
+    private fun configJson(config: ServerConfig): JSONObject = JSONObject().apply {
+        put("name", config.name)
+        put("motd", config.motd)
+        put("gamemode", config.gamemode)
+        put("difficulty", config.difficulty)
+        put("hardcore", config.hardcore)
+        put("seed", config.seed)
+        put("levelType", config.levelType)
+        put("generateStructures", config.generateStructures)
+        put("maxPlayers", config.maxPlayers)
+        put("onlineMode", config.onlineMode)
+        put("whitelist", config.whitelist)
+        put("enforceWhitelist", config.enforceWhitelist)
+        put("spawnProtection", config.spawnProtection)
+        put("multiversion", config.multiversion)
+        put("javaPort", config.javaPort)
+        put("tunnelEnabled", config.tunnelEnabled)
+        put("tunnelName", config.tunnelName)
+        put("tunnelConfirmOffline", config.tunnelConfirmOffline)
+        put("bedrockEnabled", config.bedrockEnabled)
+        put("bedrockPort", config.bedrockPort)
+        put("bedrockOnlineMode", config.bedrockOnlineMode)
+        put("bedrockPrefix", config.bedrockPrefix)
+        put("profile", config.profile.key)
+        put("viewDistance", config.viewDistance)
+        put("simulationDistance", config.simulationDistance)
+        put("computeThreads", config.computeThreads)
+        put("autoMemory", config.autoMemory)
+        put("manualMemoryMb", config.manualMemoryMb)
+        put("pauseWhenEmptySec", config.pauseWhenEmptySec)
+        put("releaseWhenEmpty", config.releaseWhenEmpty)
+        put("worldFormat", config.worldFormat.key)
+        put("backupIntervalMin", config.backupIntervalMin)
+        put("backupKeep", config.backupKeep)
+        put("backupFormat", config.backupFormat)
+        put("welcomeGreetingEnabled", config.welcomeGreetingEnabled)
+        put("welcomeGreetingEveryJoin", config.welcomeGreetingEveryJoin)
+        put("welcomeGreetingText", config.welcomeGreetingText)
+        put("resourcePackUrl", config.resourcePackUrl)
+        put("resourcePackSha1", config.resourcePackSha1)
+        put("resourcePackRequired", config.resourcePackRequired)
+        put("resourcePackPrompt", config.resourcePackPrompt)
+        put("resourcePackLocalFile", config.resourcePackLocalFile)
+    }
+
+    /** Escribe lo que lee el motor al arrancar. */
+    fun writeEngineFiles(config: ServerConfig) {
+        val dir = serverDir(config.id)
         writeEula(dir)
         writeServerProperties(dir, config)
         writeSoulshaleToml(dir, config)
     }
 
+    /**
+     * El motor guarda `whitelist on/off` en su propio fichero. Si alguien la cambió desde el juego o la
+     * consola ([startedWith] es el valor con el que arrancó), se copia a la configuración. Si el motor
+     * no la ha tocado manda lo que diga la app: puede haberse activado ahí para el próximo arranque.
+     */
+    fun syncWhitelistFromEngine(id: String, startedWith: Boolean) {
+        try {
+            val cfg = loadServer(id) ?: return
+            val live = EngineConfigFiles.readProperty(File(serverDir(id), "server.properties").readText(), "white-list")
+                ?.toBooleanStrictOrNull() ?: return
+            if (live != startedWith && live != cfg.whitelist) saveServer(cfg.copy(whitelist = live))
+        } catch (_: Exception) {
+        }
+    }
+
     fun deleteServer(id: String): Boolean {
         if (!isValidServerId(id)) return false
-        return serverDir(id).deleteRecursively()
+        if (acquireStopped(id, "eliminando el servidor") != null) return false
+        return try {
+            // `cache` es un enlace a la caché Vanilla de todos los servidores: solo se quita el enlace.
+            synchronized(metaLock) { panicMemory.remove(id) }
+            SafeFiles.deleteTree(serverDir(id))
+        } finally {
+            release(id)
+        }
     }
 
     fun ensureSharedCacheLink(serverDir: File) {
@@ -234,121 +328,83 @@ class ServerRepository(private val context: Context) {
     }
 
     private fun writeServerProperties(dir: File, c: ServerConfig) {
-        val sb = StringBuilder()
-        sb.appendLine("# Generated by JS-Craft")
-        sb.appendLine("motd=${sanitizeSingleLine(c.motd)}")
-        sb.appendLine("gamemode=${sanitizeSingleLine(c.gamemode)}")
-        sb.appendLine("difficulty=${sanitizeSingleLine(c.difficulty)}")
-        sb.appendLine("hardcore=${c.hardcore}")
-        sb.appendLine("level-name=world")
-        sb.appendLine("level-seed=${sanitizeSingleLine(c.seed)}")
-        sb.appendLine("level-type=${sanitizeSingleLine(c.levelType)}")
-        sb.appendLine("generate-structures=${c.generateStructures}")
-        sb.appendLine("max-players=${c.maxPlayers.coerceIn(1, 100)}")
-        sb.appendLine("online-mode=${c.onlineMode}")
-        sb.appendLine("white-list=${c.whitelist}")
-        sb.appendLine("enforce-whitelist=${c.enforceWhitelist}")
-        sb.appendLine("spawn-protection=${c.spawnProtection.coerceIn(0, 256)}")
-        sb.appendLine("server-port=${c.javaPort.coerceIn(1024, 65535)}")
-        sb.appendLine("view-distance=${c.viewDistance.coerceIn(2, 32)}")
-        sb.appendLine("simulation-distance=${c.simulationDistance.coerceIn(2, 32)}")
-        sb.appendLine("pause-when-empty-seconds=${c.pauseWhenEmptySec.coerceIn(0, 86400)}")
-        sb.appendLine("enforce-secure-profile=${c.onlineMode}")
-        sb.appendLine("op-permission-level=4")
-        sb.appendLine("function-permission-level=2")
-        sb.appendLine("enable-status=true")
-        sb.appendLine("sync-chunk-writes=true")
-        sb.appendLine("resource-pack=${escapePropertiesValue(sanitizeSingleLine(c.resourcePackUrl))}")
-        sb.appendLine("resource-pack-sha1=${c.resourcePackSha1.trim().lowercase(Locale.ROOT).replace(Regex("[^0-9a-f]"), "").take(40)}")
-        sb.appendLine("require-resource-pack=${c.resourcePackRequired}")
+        val file = File(dir, "server.properties")
         val cleanPrompt = sanitizeSingleLine(c.resourcePackPrompt)
-        if (cleanPrompt.isNotBlank()) {
-            val promptJson = JSONObject().put("text", cleanPrompt).toString()
-            sb.appendLine("resource-pack-prompt=${escapePropertiesValue(promptJson)}")
-        } else {
-            sb.appendLine("resource-pack-prompt=")
-        }
-        File(dir, "server.properties").writeText(sb.toString())
+        val owned = linkedMapOf(
+            "motd" to decodeUnicodeEscapes(sanitizeSingleLine(c.motd)),
+            "gamemode" to sanitizeSingleLine(c.gamemode),
+            "difficulty" to sanitizeSingleLine(c.difficulty),
+            "hardcore" to c.hardcore.toString(),
+            "level-name" to "world",
+            "level-seed" to sanitizeSingleLine(c.seed),
+            "level-type" to sanitizeSingleLine(c.levelType),
+            "generate-structures" to c.generateStructures.toString(),
+            "max-players" to c.maxPlayers.coerceIn(1, 100).toString(),
+            "online-mode" to c.onlineMode.toString(),
+            "white-list" to c.whitelist.toString(),
+            "enforce-whitelist" to c.enforceWhitelist.toString(),
+            "spawn-protection" to c.spawnProtection.coerceIn(0, 256).toString(),
+            "server-port" to c.javaPort.coerceIn(1024, 65535).toString(),
+            "view-distance" to c.viewDistance.coerceIn(2, 32).toString(),
+            "simulation-distance" to c.simulationDistance.coerceIn(2, 32).toString(),
+            "pause-when-empty-seconds" to c.pauseWhenEmptySec.coerceIn(0, 86400).toString(),
+            "enforce-secure-profile" to c.onlineMode.toString(),
+            "op-permission-level" to "4",
+            "function-permission-level" to "2",
+            "enable-status" to "true",
+            "sync-chunk-writes" to "true",
+            // Las órdenes de la app no deben llenar de avisos grises el chat de los operadores.
+            "broadcast-rcon-to-ops" to "false",
+            "resource-pack" to sanitizeSingleLine(c.resourcePackUrl),
+            "resource-pack-sha1" to c.resourcePackSha1.trim().lowercase(Locale.ROOT).replace(Regex("[^0-9a-f]"), "").take(40),
+            "require-resource-pack" to c.resourcePackRequired.toString(),
+            "resource-pack-prompt" to if (cleanPrompt.isBlank()) "" else mcJson(JSONObject().put("text", cleanPrompt))
+        )
+        val existing = if (file.exists()) file.readText() else null
+        SafeFiles.writeAtomically(file, EngineConfigFiles.mergeProperties(existing, owned), durable = false)
     }
 
     private fun writeSoulshaleToml(dir: File, c: ServerConfig) {
-        val releaseLine = if (c.releaseWhenEmpty) "60" else "\"disabled\""
-        val backupIntervalLine = if (c.backupIntervalMin > 0) "${c.backupIntervalMin.coerceIn(1, 10080)}" else "\"disabled\""
-        val tunnelEscaped = escapeTomlString(c.tunnelName.trim().lowercase(Locale.ROOT))
-        val prefixEscaped = escapeTomlString(c.bedrockPrefix)
-        val multiEscaped = escapeTomlString(c.multiversion)
-        val fmtEscaped = escapeTomlString(c.backupFormat)
-        val tomlFile = File(dir, "soulshale.toml")
-        val preservedTail = extractPreservedTomlSections(tomlFile)
-        val toml = """
-            # Generated by JS-Craft
-            profile = "${c.profile.key}"
-
-            [admin]
-            control-socket = "@jscraft-${c.id}"
-
-            [performance.threads]
-            compute = ${c.computeThreads.coerceIn(1, 16)}
-
-            [performance.budget]
-            cpu = ${c.computeThreads.coerceIn(1, 16)}.0
-            memory = ${if (c.autoMemory) 0 else c.manualMemoryMb.coerceIn(128, 8192)}
-
-            [performance.memory]
-            release-when-empty = $releaseLine
-
-            [performance.sleep]
-            after = "disabled"
-
-            [storage]
-            world-format = "${c.worldFormat.key}"
-
-            [backup]
-            interval = $backupIntervalLine
-            keep = ${c.backupKeep.coerceIn(1, 50)}
-            format = "$fmtEscaped"
-
-            [multiversion]
-            versions = "$multiEscaped"
-
-            [bedrock]
-            enabled = ${c.bedrockEnabled}
-            port = ${c.bedrockPort.coerceIn(1024, 65535)}
-            online-mode = ${c.bedrockOnlineMode}
-            name-prefix = "$prefixEscaped"
-
-            [tunnel]
-            enabled = ${c.tunnelEnabled}
-            name = "$tunnelEscaped"
-
-            [updates]
-            check = false
-            auto-update = false
-
-            [plugins]
-            enabled = false
-        """.trimIndent() + "\n" + preservedTail
-        tomlFile.writeText(toml)
-    }
-
-    private fun extractPreservedTomlSections(file: File): String {
-        if (!file.exists()) return ""
-        return try {
-            val lines = file.readLines()
-            val out = StringBuilder()
-            var keeping = false
-            for (line in lines) {
-                val trimmed = line.trim()
-                if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-                    keeping = trimmed.startsWith("[schedule") || trimmed.startsWith("[pregen")
-                    if (keeping) out.append('\n')
-                }
-                if (keeping) out.appendLine(line)
-            }
-            out.toString()
-        } catch (_: Exception) {
-            ""
-        }
+        fun str(v: String) = "\"${escapeTomlString(v)}\""
+        val owned = linkedMapOf<String, Map<String, String>>(
+            "" to linkedMapOf("profile" to str(c.profile.key)),
+            "admin" to linkedMapOf("control-socket" to str("@jscraft-${c.id}")),
+            "performance.threads" to linkedMapOf("compute" to "${c.computeThreads.coerceIn(1, 16)}"),
+            "performance.budget" to linkedMapOf(
+                "cpu" to "${c.computeThreads.coerceIn(1, 16)}.0",
+                "memory" to "${if (c.autoMemory) 0 else c.manualMemoryMb.coerceIn(128, 8192)}"
+            ),
+            "performance.memory" to linkedMapOf("release-when-empty" to if (c.releaseWhenEmpty) "60" else str("disabled")),
+            "performance.sleep" to linkedMapOf("after" to str("disabled")),
+            "storage" to linkedMapOf("world-format" to str(c.worldFormat.key)),
+            "backup" to linkedMapOf(
+                "interval" to if (c.backupIntervalMin > 0) "${c.backupIntervalMin.coerceIn(1, 10080)}" else str("disabled"),
+                "keep" to "${c.backupKeep.coerceIn(1, 50)}",
+                "format" to str(c.backupFormat)
+            ),
+            "multiversion" to linkedMapOf("versions" to str(normalizeVersions(c.multiversion) ?: "all")),
+            "bedrock" to linkedMapOf(
+                "enabled" to "${c.bedrockEnabled}",
+                "port" to "${c.bedrockPort.coerceIn(1024, 65535)}",
+                "online-mode" to "${c.bedrockOnlineMode}",
+                "name-prefix" to str(c.bedrockPrefix.takeIf(::isValidBedrockPrefix) ?: ".")
+            ),
+            "tunnel" to linkedMapOf(
+                "enabled" to "${c.tunnelEnabled}",
+                "name" to str(c.tunnelName.trim().lowercase(Locale.ROOT).takeIf(::isValidTunnelName) ?: "")
+            ),
+            "updates" to linkedMapOf("check" to "false", "auto-update" to "false"),
+            "plugins" to linkedMapOf("enabled" to "false")
+        )
+        // La protección térmica y el modo noche bajan estas distancias en caliente; si el servidor se
+        // corta en ese momento no deben quedarse bajas para siempre.
+        val temporary = setOf(
+            "performance.distances.view-distance",
+            "performance.distances.simulation-distance"
+        )
+        val file = File(dir, "soulshale.toml")
+        val existing = if (file.exists()) file.readText() else null
+        SafeFiles.writeAtomically(file, EngineConfigFiles.mergeToml(existing, owned, temporary), durable = false)
     }
 
     fun listDatapacks(id: String): List<File> {
@@ -358,27 +414,45 @@ class ServerRepository(private val context: Context) {
     }
 
     fun importDatapack(id: String, uri: Uri, displayName: String): File? {
-        val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_").trimStart('.').ifBlank { "datapack" }
             .let { if (it.endsWith(".zip", true)) it else "$it.zip" }
-        val dpDir = File(serverDir(id), "world/datapacks").apply { mkdirs() }
-        val target = File(dpDir, safeName)
+        val temp = File(serverDir(id), ".import_dp_${UUID.randomUUID().toString().take(8)}.zip")
         return try {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(target).use { output -> input.copyTo(output) }
-            }
-            target
+            val input = context.contentResolver.openInputStream(uri) ?: return null
+            input.use { i -> FileOutputStream(temp).use { o -> i.copyTo(o) } }
+            installDatapack(id, temp, safeName)
         } catch (_: Exception) {
             null
+        } finally {
+            temp.delete()
         }
     }
 
+    /** Comprueba que [zip] es un datapack de verdad y lo deja en su sitio sin pasar por un estado a medias. */
+    fun installDatapack(id: String, zip: File, fileName: String): File? {
+        if (!isDatapackZip(zip)) return null
+        val target = File(File(serverDir(id), "world/datapacks").apply { mkdirs() }, fileName)
+        SafeFiles.moveReplacing(zip, target)
+        return target
+    }
+
     fun listBackups(id: String): List<File> {
-        val bDir = File(serverDir(id), "backups")
-        if (!bDir.exists()) return emptyList()
-        return bDir.listFiles()
-            ?.filter { !it.name.startsWith(".") && it.name != "exports" }
+        // En `backups/` el motor guarda además `objects/` (los datos de TODAS las copias) y `exports/`:
+        // una copia es solo un `.manifest` (incremental) o un `.zip`.
+        return File(serverDir(id), "backups").listFiles()
+            ?.filter { it.isFile && !it.name.startsWith(".") && (it.name.endsWith(".manifest") || it.name.endsWith(".zip")) }
             ?.sortedByDescending { it.lastModified() }
             ?: emptyList()
+    }
+
+    /** Tamaño del mundo que guarda una copia (no el de su índice). */
+    fun backupSizeBytes(backup: File): Long {
+        if (!backup.name.endsWith(".manifest")) return SafeFiles.sizeBytes(backup)
+        return try {
+            backup.useLines { ls -> ls.take(8).firstOrNull { it.startsWith("size ") } }?.substring(5)?.trim()?.toLongOrNull()
+        } catch (_: Exception) {
+            null
+        } ?: backup.length()
     }
 
     fun loadOfflineLists(id: String): List<PlayerRecord> {
@@ -495,10 +569,17 @@ class ServerRepository(private val context: Context) {
         }
     }
 
+    /** SHA-1 del pack: del fichero local si lo sirve este móvil, o descargándolo si es un enlace. */
+    fun packSha1(cfg: ServerConfig): Pair<Boolean, String> {
+        val local = cfg.resourcePackLocalFile.takeIf { it.isNotBlank() }?.let { File(resourcePacksDir(cfg.id), it) }
+        if (local?.isFile == true) return true to computeSha1Hex(local)
+        return computeSha1FromRemoteUrl(cfg.resourcePackUrl)
+    }
+
     fun computeSha1FromRemoteUrl(urlStr: String): Pair<Boolean, String> {
         val cleanUrl = urlStr.trim()
-        if (!cleanUrl.startsWith("https://", true) && !cleanUrl.startsWith("http://", true)) {
-            return false to "Solo se permiten enlaces http:// o https://"
+        if (!cleanUrl.startsWith("https://", true)) {
+            return false to "Para calcularlo hace falta un enlace https:// (Android bloquea http://)"
         }
         return try {
             val conn = (URL(cleanUrl).openConnection() as HttpURLConnection).apply {
@@ -506,7 +587,7 @@ class ServerRepository(private val context: Context) {
                 instanceFollowRedirects = true
                 connectTimeout = 8000
                 readTimeout = 25000
-                setRequestProperty("User-Agent", "Jowy05/JS-Craft/0.5.0")
+                setRequestProperty("User-Agent", "JS-Craft/${dev.jowy05.jscraft.BuildConfig.VERSION_NAME}")
             }
             if (conn.responseCode !in 200..299) {
                 conn.disconnect()
@@ -540,52 +621,31 @@ class ServerRepository(private val context: Context) {
     // -------------------------------------------------------------------------
     fun exportFullServerBundle(serverId: String, destZip: File): Pair<Boolean, String> {
         val cfg = loadServer(serverId) ?: return false to "Servidor no encontrado"
+        acquireStopped(serverId, "exportando el servidor completo")?.let { return false to it }
         val srcDir = serverDir(serverId)
         return try {
             destZip.parentFile?.mkdirs()
             val manifest = JSONObject()
                 .put("bundleVersion", 1)
-                .put("appVersion", "0.5.0")
+                .put("appVersion", dev.jowy05.jscraft.BuildConfig.VERSION_NAME)
                 .put("serverId", cfg.id)
                 .put("serverName", cfg.name)
                 .put("exportedAtMs", System.currentTimeMillis())
                 .toString(2)
 
             var fileCount = 0
-            FileOutputStream(destZip).use { fos ->
-                ZipOutputStream(fos).use { zos ->
-                    zos.putNextEntry(ZipEntry("jscraft-bundle.json"))
-                    zos.write(manifest.toByteArray(Charsets.UTF_8))
+            ZipOutputStream(FileOutputStream(destZip).buffered()).use { zos ->
+                zos.putNextEntry(ZipEntry("jscraft-bundle.json"))
+                zos.write(manifest.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+                for (f in SafeFiles.walkFiles(srcDir, ::isExcludedFromBundle)) {
+                    if (f == destZip) continue
+                    val rel = f.relativeTo(srcDir).invariantSeparatorsPath
+                    if (rel == "jscraft-bundle.json") continue
+                    zos.putNextEntry(ZipEntry(rel))
+                    FileInputStream(f).use { it.copyTo(zos, 16 * 1024) }
                     zos.closeEntry()
-
-                    val basePath = srcDir.canonicalPath
-                    val buf = ByteArray(16 * 1024)
-                    val skipTopDirs = setOf("cache", "logs", "backups")
-                    srcDir.walkTopDown()
-                        .onEnter { dir ->
-                            if (dir == srcDir) return@onEnter true
-                            val rel = dir.canonicalPath.removePrefix(basePath).trimStart(File.separatorChar, '/')
-                            val top = rel.substringBefore(File.separatorChar).substringBefore('/')
-                            !top.startsWith(".") && !skipTopDirs.contains(top.lowercase(Locale.ROOT))
-                        }
-                        .filter { it.isFile && !it.name.startsWith(".tmp") && !it.name.startsWith(".web_upload") }
-                        .forEach { f ->
-                            val rel = f.canonicalPath.removePrefix(basePath)
-                                .trimStart(File.separatorChar, '/')
-                                .replace('\\', '/')
-                            if (rel.isNotEmpty() && rel != "jscraft-bundle.json") {
-                                zos.putNextEntry(ZipEntry(rel))
-                                FileInputStream(f).use { fis ->
-                                    while (true) {
-                                        val n = fis.read(buf)
-                                        if (n <= 0) break
-                                        zos.write(buf, 0, n)
-                                    }
-                                }
-                                zos.closeEntry()
-                                fileCount++
-                            }
-                        }
+                    fileCount++
                 }
             }
             val sizeMb = String.format(Locale.US, "%.1f MB", destZip.length() / (1024.0 * 1024.0))
@@ -593,6 +653,8 @@ class ServerRepository(private val context: Context) {
         } catch (e: Exception) {
             destZip.delete()
             false to "Error al exportar servidor: ${e.message}"
+        } finally {
+            release(serverId)
         }
     }
 
@@ -609,7 +671,7 @@ class ServerRepository(private val context: Context) {
     fun importFullServerBundleFromStream(rawIn: InputStream): Pair<ServerConfig?, String> {
         val stageDir = File(serversRoot, ".bundle_import_${UUID.randomUUID().toString().take(8)}").apply { mkdirs() }
         return try {
-            val extracted = extractZipSafely(rawIn, stageDir, maxBytes = MAX_EXTRACT_BYTES, maxFiles = MAX_EXTRACT_FILES)
+            val extracted = extractZipSafely(rawIn, stageDir, maxBytes = importLimitBytes(), maxFiles = MAX_IMPORT_FILES)
             if (extracted == 0) return null to "El archivo ZIP está vacío"
 
             val metaFile = stageDir.walkTopDown().maxDepth(3)
@@ -620,21 +682,17 @@ class ServerRepository(private val context: Context) {
             val rawJson = JSONObject(metaFile.readText())
             val origName = rawJson.optString("name", "Servidor importado").trim().ifEmpty { "Servidor importado" }
             val newId = slugify(origName)
-            val destDir = serverDir(newId).apply { mkdirs() }
 
-            // Copy all files from bundleRoot except cache symlink & temporary files
-            bundleRoot.listFiles()?.forEach { child ->
-                if (child.name == "cache" || child.name == "jscraft-bundle.json") return@forEach
-                val target = File(destDir, child.name)
-                if (child.isDirectory) {
-                    child.copyRecursively(target, overwrite = true)
-                } else {
-                    child.copyTo(target, overwrite = true)
-                }
-            }
+            // Paquetes de versiones anteriores metían toda la caché Vanilla en `data/data/…`.
+            for (junk in listOf("cache", "jscraft-bundle.json")) SafeFiles.deleteTree(File(bundleRoot, junk))
+            val oldCache = File(bundleRoot, "data")
+            if (oldCache.walkTopDown().maxDepth(7).any { it.isDirectory && it.name == "shared_cache" }) SafeFiles.deleteTree(oldCache)
+            bundleRoot.listFiles()?.filter { it.name.startsWith("world_prev_") }?.forEach { SafeFiles.deleteTree(it) }
+            // Un solo renombrado: o aparece entero o no aparece (y no hace falta el doble de espacio).
+            SafeFiles.moveReplacing(bundleRoot, serverDir(newId))
 
             // Load parsed config, resolve any port collision on the target phone, fix local RP slug, and rewrite configs
-            val usedPorts = listServers().filter { it.id != newId }.map { it.javaPort }.toSet()
+            val usedPorts = usedPorts(exceptId = newId)
             val loaded = loadServer(newId) ?: ServerConfig(id = newId, name = origName)
             val finalPort = if (loaded.javaPort in usedPorts) nextFreePort() else loaded.javaPort
             val localRpFile = loaded.resourcePackLocalFile
@@ -648,6 +706,7 @@ class ServerRepository(private val context: Context) {
             val finalCfg = loaded.copy(
                 id = newId,
                 javaPort = finalPort,
+                bedrockPort = if (loaded.bedrockPort in usedPorts) nextFreeBedrockPort(newId) else loaded.bedrockPort,
                 resourcePackUrl = migratedRpUrl,
                 resourcePackSha1 = migratedRpSha
             )
@@ -657,9 +716,11 @@ class ServerRepository(private val context: Context) {
         } catch (e: Exception) {
             null to "Error al importar servidor completo: ${e.message}"
         } finally {
-            stageDir.deleteRecursively()
+            SafeFiles.deleteTree(stageDir)
         }
     }
+
+    fun hasWorld(id: String): Boolean = File(serverDir(id), "world/level.dat").isFile
 
     fun worldSizeBytes(id: String): Long = dirSizeBytes(File(serverDir(id), "world"))
 
@@ -706,46 +767,47 @@ class ServerRepository(private val context: Context) {
         return !f.exists() || f.delete()
     }
 
-    fun cloneServer(sourceId: String, newName: String, includeWorld: Boolean): ServerConfig? {
-        val srcCfg = loadServer(sourceId) ?: return null
+    /** Clona un servidor. Si algo falla (p. ej. falta espacio) no deja una copia a medias. */
+    fun cloneServer(sourceId: String, newName: String, includeWorld: Boolean): Pair<ServerConfig?, String> {
+        val srcCfg = loadServer(sourceId) ?: return null to "Servidor no encontrado"
+        if (includeWorld) acquireStopped(sourceId, "clonando el mundo")?.let { return null to it }
         val cleanName = newName.trim().ifEmpty { "${srcCfg.name} (copia)" }
         val newId = slugify(cleanName)
-        val newCfg = srcCfg.copy(
-            id = newId,
-            name = cleanName,
-            javaPort = nextFreePort(),
-            tunnelName = ""
-        )
-        saveServer(newCfg)
-
-        val srcDir = serverDir(sourceId)
-        val dstDir = serverDir(newId)
-        for (fileName in listOf("ops.json", "whitelist.json", "banned-players.json", "server-icon.png")) {
-            val f = File(srcDir, fileName)
-            if (f.exists() && f.isFile) {
-                try {
-                    f.copyTo(File(dstDir, fileName), overwrite = true)
-                } catch (_: Exception) {
-                }
+        return try {
+            val srcDir = serverDir(sourceId)
+            val dstDir = serverDir(newId).apply { mkdirs() }
+            for (fileName in listOf("ops.json", "whitelist.json", "banned-players.json", "banned-ips.json", "server-icon.png")) {
+                val f = File(srcDir, fileName)
+                if (f.isFile) f.copyTo(File(dstDir, fileName), overwrite = true)
             }
-        }
-        if (includeWorld) {
-            val srcWorld = File(srcDir, "world")
-            val dstWorld = File(dstDir, "world")
-            if (srcWorld.exists() && srcWorld.isDirectory) {
-                try {
-                    srcWorld.copyRecursively(dstWorld, overwrite = true)
-                } catch (_: Exception) {
-                }
+            for (dirName in listOfNotNull("resourcepacks", "world".takeIf { includeWorld })) {
+                val from = File(srcDir, dirName)
+                if (from.isDirectory) from.copyRecursively(File(dstDir, dirName), overwrite = true)
             }
+            val newCfg = srcCfg.copy(
+                id = newId,
+                name = cleanName,
+                javaPort = nextFreePort(),
+                bedrockPort = nextFreeBedrockPort(),
+                tunnelName = "",
+                resourcePackUrl = rewriteMigratedLocalPackUrl(srcCfg.resourcePackUrl, newId, srcCfg.resourcePackLocalFile)
+            )
+            saveServer(newCfg)
+            newCfg to "Clonado como «${newCfg.name}» (puerto ${newCfg.javaPort})"
+        } catch (e: Exception) {
+            SafeFiles.deleteTree(serverDir(newId))
+            null to "No se pudo clonar: ${e.message ?: "error de disco"}"
+        } finally {
+            if (includeWorld) release(sourceId)
         }
-        return newCfg
     }
 
     fun importWorldZip(serverId: String, uri: Uri): Pair<Boolean, String> {
         return try {
             context.contentResolver.openInputStream(uri)?.use { rawIn ->
-                importWorldZipFromStream(serverId, rawIn)
+                // Si el archivo está en la nube, la espera es aquí: antes de reservar el servidor.
+                val input = BufferedInputStream(rawIn).apply { mark(8); read(); reset() }
+                importWorldZipFromStream(serverId, input)
             } ?: (false to "No se pudo abrir el archivo ZIP")
         } catch (e: Exception) {
             false to "Error al importar mundo: ${e.message ?: "formato inválido"}"
@@ -754,14 +816,13 @@ class ServerRepository(private val context: Context) {
 
     fun importWorldZipFromStream(serverId: String, rawIn: InputStream): Pair<Boolean, String> {
         if (!isValidServerId(serverId)) return false to "ID de servidor inválido"
+        // Mientras dure la importación no se puede arrancar: el motor escribiría en el mundo que se cambia.
+        acquireStopped(serverId, "importando un mundo")?.let { return false to it }
         val dir = serverDir(serverId)
         val stageDir = File(dir, ".import_stage_${UUID.randomUUID().toString().take(8)}").apply { mkdirs() }
         return try {
-            val extractedFiles = extractZipSafely(rawIn, stageDir, maxBytes = MAX_EXTRACT_BYTES, maxFiles = MAX_EXTRACT_FILES)
-
-            if (extractedFiles == 0) {
-                return false to "El archivo ZIP está vacío"
-            }
+            val extractedFiles = extractZipSafely(rawIn, stageDir, maxBytes = importLimitBytes(), maxFiles = MAX_IMPORT_FILES)
+            if (extractedFiles == 0) return false to "El archivo ZIP está vacío"
 
             // Locate the folder containing level.dat (works for root or nested single folder)
             val levelDat = stageDir.walkTopDown()
@@ -771,21 +832,20 @@ class ServerRepository(private val context: Context) {
 
             val worldSourceDir = levelDat.parentFile ?: stageDir
             val targetWorld = File(dir, "world")
-            if (targetWorld.exists()) {
-                val backupPrev = File(dir, "world_prev_${System.currentTimeMillis() / 1000}")
-                if (!targetWorld.renameTo(backupPrev)) {
-                    targetWorld.deleteRecursively()
-                }
-            }
-            if (!worldSourceDir.renameTo(targetWorld)) {
-                worldSourceDir.copyRecursively(targetWorld, overwrite = true)
+            val previous = File(dir, "world_prev_${System.currentTimeMillis() / 1000}")
+            val hadWorld = targetWorld.exists()
+            if (hadWorld) SafeFiles.moveReplacing(targetWorld, previous)
+            try {
+                SafeFiles.moveReplacing(worldSourceDir, targetWorld)
+            } catch (e: Exception) {
+                if (hadWorld) SafeFiles.moveReplacing(previous, targetWorld)
+                throw e
             }
 
             // Detect Anvil (.mca) vs Soulshale (.vwr) and keep config aligned
-            val hasVwr = targetWorld.walkTopDown().any { it.isFile && it.name.endsWith(".vwr", true) }
-            val hasMca = targetWorld.walkTopDown().any { it.isFile && it.name.endsWith(".mca", true) }
-            val cfg = loadServer(serverId)
-            if (cfg != null) {
+            val hasVwr = SafeFiles.walkFiles(targetWorld).any { it.name.endsWith(".vwr", true) }
+            val hasMca = SafeFiles.walkFiles(targetWorld).any { it.name.endsWith(".mca", true) }
+            loadServer(serverId)?.let { cfg ->
                 val fmt = when {
                     hasVwr -> WorldFormat.SOULSHALE
                     hasMca -> WorldFormat.ANVIL
@@ -794,12 +854,38 @@ class ServerRepository(private val context: Context) {
                 if (fmt != cfg.worldFormat) saveServer(cfg.copy(worldFormat = fmt))
             }
             val fmtLabel = if (hasVwr) "Soulshale (.vwr)" else "Anvil / Vanilla"
-            true to "Mundo importado ($fmtLabel · $extractedFiles archivos). Inicia el servidor para cargarlo."
+            val prevNote = if (hadWorld) " El mundo anterior queda guardado (Almacenamiento → Mundos anteriores)." else ""
+            true to "Mundo importado ($fmtLabel · $extractedFiles archivos). Inicia el servidor para cargarlo.$prevNote"
         } catch (e: Exception) {
             false to "Error al importar mundo: ${e.message ?: "formato inválido"}"
         } finally {
-            stageDir.deleteRecursively()
+            SafeFiles.deleteTree(stageDir)
+            release(serverId)
         }
+    }
+
+    /** Mundos que había antes de cada importación. */
+    fun listPreviousWorlds(id: String): List<File> = serverDir(id)
+        .listFiles { f -> f.isDirectory && f.name.startsWith("world_prev_") }
+        ?.sortedByDescending { it.name } ?: emptyList()
+
+    fun deletePreviousWorlds(id: String): Long {
+        var freed = 0L
+        for (w in listPreviousWorlds(id)) {
+            val size = SafeFiles.sizeBytes(w)
+            if (SafeFiles.deleteTree(w)) freed += size
+        }
+        return freed
+    }
+
+    /** Límite al descomprimir un ZIP elegido por el usuario: lo que cabe dejando 512 MB libres. */
+    private fun importLimitBytes(): Long {
+        val free = try {
+            StatFs(serversRoot.absolutePath).availableBytes
+        } catch (_: Exception) {
+            MAX_EXTRACT_BYTES
+        }
+        return (free - 512L * 1024 * 1024).coerceIn(16L * 1024 * 1024, MAX_IMPORT_BYTES)
     }
 
     // -------------------------------------------------------------------------
@@ -830,17 +916,17 @@ class ServerRepository(private val context: Context) {
         }
     }
 
-    fun saveWaypoint(serverId: String, wp: Waypoint): List<Waypoint> {
+    fun saveWaypoint(serverId: String, wp: Waypoint): List<Waypoint> = synchronized(metaLock) {
         val existing = listWaypoints(serverId).filterNot { it.id == wp.id }
         val list = (existing + wp).takeLast(MAX_WAYPOINTS_PER_SERVER)
         writeWaypoints(serverId, list)
-        return list
+        list
     }
 
-    fun deleteWaypoint(serverId: String, wpId: String): List<Waypoint> {
+    fun deleteWaypoint(serverId: String, wpId: String): List<Waypoint> = synchronized(metaLock) {
         val list = listWaypoints(serverId).filterNot { it.id == wpId }
         writeWaypoints(serverId, list)
-        return list
+        list
     }
 
     private fun writeWaypoints(serverId: String, list: List<Waypoint>) {
@@ -856,9 +942,7 @@ class ServerRepository(private val context: Context) {
                     .put("dimension", wp.dimension)
             )
         }
-        val f = File(serverDir(serverId), "waypoints.json")
-        f.parentFile?.mkdirs()
-        f.writeText(arr.toString(2))
+        SafeFiles.writeAtomically(File(serverDir(serverId), "waypoints.json"), arr.toString(2))
     }
 
     // -------------------------------------------------------------------------
@@ -875,7 +959,7 @@ class ServerRepository(private val context: Context) {
         }
     }
 
-    fun markPlayerSeen(serverId: String, name: String) {
+    fun markPlayerSeen(serverId: String, name: String): Unit = synchronized(metaLock) {
         val f = File(serverDir(serverId), "known_players.json")
         val obj = try {
             if (f.exists()) JSONObject(f.readText()) else JSONObject()
@@ -890,8 +974,50 @@ class ServerRepository(private val context: Context) {
                 .put("offlineUuid", offlineUuid)
                 .put("lastSeen", System.currentTimeMillis())
         )
-        f.parentFile?.mkdirs()
-        f.writeText(obj.toString(2))
+        SafeFiles.writeAtomically(f, obj.toString(2))
+    }
+
+    // -------------------------------------------------------------------------
+    // Modo pánico: sobrevive a reinicios y recuerda el modo de juego de cada jugador
+    // -------------------------------------------------------------------------
+    /** [active]: pánico en vigor. [frozen]: jugador en minúsculas → modo de juego que tenía. */
+    data class PanicState(val active: Boolean = false, val frozen: Map<String, String> = emptyMap())
+
+    /** Copia en memoria: con el disco lleno el pánico sigue valiendo hasta cerrar la app. */
+    private val panicMemory = HashMap<String, PanicState>()
+
+    fun loadPanic(serverId: String): PanicState = synchronized(metaLock) {
+        panicMemory.getOrPut(serverId) {
+            try {
+                val f = File(serverDir(serverId), "panic.json")
+                if (!f.exists()) return@getOrPut PanicState()
+                val o = JSONObject(f.readText())
+                val frozen = LinkedHashMap<String, String>()
+                o.optJSONObject("frozen")?.let { m -> m.keys().forEach { k -> frozen[k] = m.optString(k, "survival") } }
+                PanicState(o.optBoolean("active", false), frozen)
+            } catch (_: Exception) {
+                PanicState()
+            }
+        }
+    }
+
+    /** Cambia el estado de una vez. `false` si no se ha podido guardar en disco. */
+    fun updatePanic(serverId: String, change: (PanicState) -> PanicState): Boolean = synchronized(metaLock) {
+        val state = change(loadPanic(serverId))
+        panicMemory[serverId] = state
+        val f = File(serverDir(serverId), "panic.json")
+        try {
+            if (!state.active && state.frozen.isEmpty()) {
+                f.delete()
+            } else {
+                val o = JSONObject().put("active", state.active)
+                    .put("frozen", JSONObject().apply { state.frozen.forEach { (k, v) -> put(k, v) } })
+                SafeFiles.writeAtomically(f, o.toString(2))
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun loadKnownPlayerUuids(serverId: String): Map<String, String> {
@@ -927,23 +1053,13 @@ class ServerRepository(private val context: Context) {
         )
     }
 
-    fun zipDirectoryToStream(sourceDir: File, out: OutputStream) {
-        ZipOutputStream(out).use { zos ->
-            val basePath = sourceDir.canonicalPath
-            val buf = ByteArray(16 * 1024)
-            sourceDir.walkTopDown().filter { it.isFile }.forEach { f ->
-                val rel = f.canonicalPath.removePrefix(basePath).trimStart(File.separatorChar, '/').replace('\\', '/')
-                if (rel.isNotEmpty()) {
-                    zos.putNextEntry(ZipEntry(rel))
-                    FileInputStream(f).use { fis ->
-                        while (true) {
-                            val n = fis.read(buf)
-                            if (n <= 0) break
-                            zos.write(buf, 0, n)
-                        }
-                    }
-                    zos.closeEntry()
-                }
+    /** [prefix]: carpeta en la que quedan los ficheros dentro del ZIP (p. ej. "world/"). */
+    fun zipDirectoryToStream(sourceDir: File, out: OutputStream, prefix: String = "") {
+        ZipOutputStream(out.buffered()).use { zos ->
+            for (f in SafeFiles.walkFiles(sourceDir)) {
+                zos.putNextEntry(ZipEntry(prefix + f.relativeTo(sourceDir).invariantSeparatorsPath))
+                FileInputStream(f).use { it.copyTo(zos, 16 * 1024) }
+                zos.closeEntry()
             }
         }
     }
@@ -951,6 +1067,11 @@ class ServerRepository(private val context: Context) {
     companion object {
         const val MAX_EXTRACT_FILES = 25_000
         const val MAX_EXTRACT_BYTES = 768L * 1024L * 1024L // 768 MB max uncompressed (stops ZIP bombs)
+        const val MAX_IMPORT_FILES = 200_000
+        const val MAX_IMPORT_BYTES = 8L * 1024L * 1024L * 1024L
+        private const val BOMB_CHECK_BYTES = 64L * 1024L * 1024L
+        private const val BOMB_RATIO = 150L // un mundo real rara vez comprime más de 20 a 1
+        private val LEFTOVER_PREFIXES = listOf(".tmp_dl_", ".web_upload_", ".import_stage_", ".import_dp_", ".bundle_import_", ".export_")
         const val MAX_RESOURCE_PACK_BYTES = 150L * 1024L * 1024L
         const val MAX_WAYPOINTS_PER_SERVER = 100
         private val serverIdRegex = Regex("^[a-z0-9][a-z0-9_-]{0,40}$")
@@ -962,6 +1083,50 @@ class ServerRepository(private val context: Context) {
         }
 
         fun isValidServerId(id: String): Boolean = serverIdRegex.matches(id)
+
+        private fun isExcludedFromBundle(name: String): Boolean =
+            name.startsWith(".") || name.startsWith("world_prev_") || name.lowercase(Locale.ROOT) in setOf("cache", "logs", "backups")
+
+        /**
+         * JSON para órdenes de Minecraft: `org.json` de Android escribe «/» como «\/», y el motor
+         * rechaza ese escape (una URL o «24/7» rompían títulos y barras).
+         */
+        fun mcJson(o: JSONObject): String = o.toString().replace("\\/", "/")
+
+        /** `\u00A7a` escrito a mano en el MOTD → `§a`. */
+        fun decodeUnicodeEscapes(value: String): String =
+            Regex("""\\u([0-9a-fA-F]{4})""").replace(value) { it.groupValues[1].toInt(16).toChar().toString() }
+                .replace(Regex("[\\x00-\\x1f]"), " ")
+
+        /** El motor exige de 1 a 8 caracteres ASCII con algún símbolo que no valga en un nombre Java. */
+        fun isValidBedrockPrefix(prefix: String): Boolean = prefix.length in 1..8 &&
+            prefix.all { it.code in 0x21..0x7e } && prefix.any { !it.isLetterOrDigit() && it != '_' } && prefix.none { it == '"' || it == '\\' }
+
+        fun isValidTunnelName(name: String): Boolean = Regex("^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$").matches(name)
+
+        /** Versiones Java que entiende el motor (`soulshale-multiversion`), de la más antigua a la más nueva. */
+        val SUPPORTED_VERSIONS = listOf(
+            "1.20", "1.20.1", "1.20.2", "1.20.3", "1.20.4", "1.20.5", "1.20.6", "1.21", "1.21.1", "1.21.2", "1.21.3",
+            "1.21.4", "1.21.5", "1.21.6", "1.21.7", "1.21.8", "1.21.9", "1.21.10", "1.21.11",
+            "26.1", "26.1.1", "26.1.2", "26.2", "26.3", "26.4"
+        )
+
+        /** «all», «none» o lista «1.21.4, 26.1». `null` si el motor no la aceptaría. */
+        fun normalizeVersions(raw: String): String? {
+            val v = raw.trim().lowercase(Locale.ROOT)
+            if (v.isEmpty() || v == "all" || v == "none") return v.ifEmpty { "all" }
+            val parts = v.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            if (parts.isEmpty() || parts.any { it !in SUPPORTED_VERSIONS }) return null
+            return parts.distinct().joinToString(",")
+        }
+
+        fun isDatapackZip(zip: File): Boolean = try {
+            java.util.zip.ZipFile(zip).use { z ->
+                z.entries().asSequence().any { it.name == "pack.mcmeta" || it.name.count { c -> c == '/' } == 1 && it.name.endsWith("/pack.mcmeta") }
+            }
+        } catch (_: Exception) {
+            false
+        }
 
         fun sanitizeSingleLine(value: String): String =
             value.replace("\r", " ").replace("\n", " ").replace("\u0000", "").trim()
@@ -979,10 +1144,15 @@ class ServerRepository(private val context: Context) {
             maxBytes: Long = MAX_EXTRACT_BYTES,
             maxFiles: Int = MAX_EXTRACT_FILES
         ): Int {
+            val counted = object : java.io.FilterInputStream(rawIn) {
+                var count = 0L
+                override fun read(): Int = super.read().also { if (it >= 0) count++ }
+                override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, len).also { if (it > 0) count += it }
+            }
             val canonicalStage = stageDir.canonicalPath + File.separator
             var extractedFiles = 0
             var totalBytes = 0L
-            ZipInputStream(BufferedInputStream(rawIn)).use { zis ->
+            ZipInputStream(BufferedInputStream(counted)).use { zis ->
                 val buf = ByteArray(16 * 1024)
                 while (true) {
                     val entry = zis.nextEntry ?: break
@@ -1011,6 +1181,9 @@ class ServerRepository(private val context: Context) {
                                 if (totalBytes > maxBytes) {
                                     throw SecurityException("ZIP rechazado: tamaño descomprimido supera el límite seguro (${maxBytes / (1024 * 1024)} MB)")
                                 }
+                                if (totalBytes > BOMB_CHECK_BYTES && totalBytes / BOMB_RATIO > counted.count) {
+                                    throw SecurityException("ZIP rechazado: compresión anormal (parece una bomba ZIP)")
+                                }
                                 fos.write(buf, 0, n)
                             }
                         }
@@ -1019,6 +1192,40 @@ class ServerRepository(private val context: Context) {
                 }
             }
             return extractedFiles
+        }
+
+        /**
+         * Quita de `objects/` lo que no menciona ningún `.manifest`. Ante cualquier índice que no se
+         * entienda no borra nada.
+         */
+        fun deleteOrphanBackupObjects(backupsDir: File): Long {
+            val hash = Regex("^[0-9a-f]{64}$")
+            val used = HashSet<String>()
+            val manifests = backupsDir.listFiles()?.filter { it.isFile && it.name.endsWith(".manifest") }.orEmpty()
+            if (manifests.isEmpty()) return 0L
+            for (m in manifests) {
+                val lines = try {
+                    m.readLines()
+                } catch (_: Exception) {
+                    return 0L
+                }
+                if (lines.firstOrNull() != "soulshale-backup 1") return 0L
+                for (l in lines) {
+                    if (!l.startsWith("file ")) continue
+                    val h = l.split(' ').getOrNull(1).orEmpty()
+                    if (!hash.matches(h)) return 0L
+                    used.add(h)
+                }
+            }
+            var freed = 0L
+            for (f in SafeFiles.walkFiles(File(backupsDir, "objects")).toList()) {
+                val name = f.name.removeSuffix(".zst")
+                if (hash.matches(name) && name !in used) {
+                    val size = f.length()
+                    if (f.delete()) freed += size
+                }
+            }
+            return freed
         }
 
         fun computeSha1Hex(file: File): String {
@@ -1110,6 +1317,8 @@ class ServerRepository(private val context: Context) {
         }
         return StorageBreakdown(
             worldBytes = dirSizeBytes(worldDir),
+            previousWorldsBytes = listPreviousWorlds(id).sumOf { SafeFiles.sizeBytes(it) },
+            previousWorldsCount = listPreviousWorlds(id).size,
             backupsBytes = dirSizeBytes(backupsDir),
             logsBytes = dirSizeBytes(logsDir),
             sharedCacheBytes = dirSizeBytes(sharedCacheDir),
@@ -1132,25 +1341,29 @@ class ServerRepository(private val context: Context) {
         return freed
     }
 
+    /**
+     * Borra las copias más antiguas y, con el servidor detenido, los datos que ya no usa ninguna.
+     * (Encendido, el motor limpia esos datos él solo al hacer la siguiente copia.)
+     */
     fun pruneOldBackups(id: String, keepCount: Int): Pair<Int, Long> {
-        val backups = listBackups(id)
-        val keep = keepCount.coerceAtLeast(1)
-        if (backups.size <= keep) return 0 to 0L
         var removed = 0
         var freed = 0L
-        for (b in backups.drop(keep)) {
-            val sz = dirSizeBytes(b)
-            if (b.deleteRecursively()) {
+        for (b in listBackups(id).drop(keepCount.coerceAtLeast(1))) {
+            val sz = b.length()
+            if (b.delete()) {
                 removed++
                 freed += sz
+            }
+        }
+        if (removed > 0 && acquireStopped(id, "limpiando copias") == null) {
+            try {
+                freed += deleteOrphanBackupObjects(File(serverDir(id), "backups"))
+            } finally {
+                release(id)
             }
         }
         return removed to freed
     }
 
-    private fun dirSizeBytes(file: File): Long {
-        if (!file.exists()) return 0L
-        if (file.isFile) return file.length()
-        return file.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-    }
+    private fun dirSizeBytes(file: File): Long = SafeFiles.sizeBytes(file)
 }

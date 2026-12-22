@@ -21,8 +21,6 @@ class KioskManager(
     val adminComponent: ComponentName =
         ComponentName(context, JsCraftDeviceAdminReceiver::class.java)
 
-    private var suspendedPackages: List<String> = emptyList()
-
     fun isDeviceOwner(): Boolean = try {
         dpm.isDeviceOwnerApp(context.packageName)
     } catch (_: Exception) {
@@ -97,20 +95,48 @@ class KioskManager(
                 isUserApp && pkg != context.packageName && !pkg.startsWith("com.google.android.inputmethod")
             }.map { it.packageName }
             if (targets.isNotEmpty()) {
+                // Se apunta antes: Android mantiene la suspensión aunque la app se cierre o se reinicie.
+                prefs.suspendedPackages = prefs.suspendedPackages + targets
                 dpm.setPackagesSuspended(adminComponent, targets.toTypedArray(), true)
-                suspendedPackages = targets
             }
         } catch (_: Exception) {
         }
     }
 
     fun resumeSuspendedApps() {
-        if (!isDeviceOwner() || suspendedPackages.isEmpty()) return
+        val pending = prefs.suspendedPackages
+        if (!isDeviceOwner() || pending.isEmpty()) return
         try {
-            dpm.setPackagesSuspended(adminComponent, suspendedPackages.toTypedArray(), false)
+            val failed = dpm.setPackagesSuspended(adminComponent, pending.toTypedArray(), false)
+            // Solo quedan pendientes las que Android no ha podido liberar y siguen instaladas.
+            prefs.suspendedPackages = failed.filter { pkg ->
+                try {
+                    context.packageManager.getApplicationInfo(pkg, 0)
+                    true
+                } catch (_: PackageManager.NameNotFoundException) {
+                    false
+                }
+            }.toSet()
         } catch (_: Exception) {
-        } finally {
-            suspendedPackages = emptyList()
+        }
+    }
+
+    fun isLocked(): Boolean = try {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        am.lockTaskModeState != android.app.ActivityManager.LOCK_TASK_MODE_NONE
+    } catch (_: Exception) {
+        false
+    }
+
+    /** Deja de ser Device Owner. Sin esto la app no se podría desinstalar sin restablecer el móvil. */
+    fun removeDeviceOwner(activity: Activity): Boolean {
+        exitKiosk(activity)
+        return try {
+            @Suppress("DEPRECATION")
+            dpm.clearDeviceOwnerApp(context.packageName)
+            !isDeviceOwner()
+        } catch (_: Exception) {
+            false
         }
     }
 

@@ -17,7 +17,7 @@ import android.widget.Toast
 import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
 
-class AppSettingsActivity : Activity() {
+class AppSettingsActivity : BaseActivity() {
     private val app get() = JsCraftApp.instance
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -210,7 +210,12 @@ class AppSettingsActivity : Activity() {
             app.webPanel.isRunning()
         ) { on ->
             app.prefs.webPanelEnabled = on
-            if (on) app.webPanel.start(app.prefs.webPanelPort) else app.webPanel.stop()
+            if (!on) {
+                app.webPanel.stop()
+            } else if (!app.webPanel.start(app.prefs.webPanelPort)) {
+                app.prefs.webPanelEnabled = false
+                Ui.toast(this, "No se pudo abrir el puerto ${app.prefs.webPanelPort}: ${app.webPanel.lastError}", long = true)
+            }
             render()
         })
         body.addView(Ui.divider(this))
@@ -259,22 +264,12 @@ class AppSettingsActivity : Activity() {
         ) { app.prefs.alertOnHighTemp = it })
         body.addView(Ui.divider(this))
 
-        body.addView(Ui.switchRow(
-            this, R.drawable.ic_shield,
-            "Alertas: bloqueados por whitelist",
-            "Avisa si alguien intenta entrar sin permiso",
-            "Desactivado",
-            app.prefs.alertOnWhitelistBlocked
-        ) { app.prefs.alertOnWhitelistBlocked = it })
-        body.addView(Ui.divider(this))
-
         body.addView(Ui.navRow(
             this, R.drawable.ic_warning,
             "Probar notificación de alerta",
             "Envía una alerta de prueba a la barra de Android"
         ) {
-            app.adminAlerts.sendTestNotification(app.prefs.lastActiveServerId, "JS-Craft")
-            Toast.makeText(this, "Notificación enviada", Toast.LENGTH_SHORT).show()
+            Ui.testNotification(this, app.prefs.lastActiveServerId, "JS-Craft")
         })
         body.addView(Ui.divider(this))
 
@@ -329,14 +324,10 @@ class AppSettingsActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_IMPORT_FULL_BUNDLE && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
-            Toast.makeText(this, "Importando servidor completo…", Toast.LENGTH_SHORT).show()
-            Thread {
-                val (cfg, msg) = app.repository.importFullServerBundle(uri)
-                runOnUiThread {
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                    if (cfg != null) finish()
-                }
-            }.start()
+            Ui.work(this, "Importando servidor completo", { app.repository.importFullServerBundle(uri) }) { (cfg, msg) ->
+                Ui.toast(this, msg, long = true)
+                if (cfg != null) finish()
+            }
         }
     }
 

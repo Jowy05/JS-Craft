@@ -99,11 +99,12 @@ class LocalWebPanelServer(
     }
 
     private fun acceptLoop(ss: ServerSocket) {
-        while (running.get()) {
+        // `running` puede volver a ser cierto con OTRO socket (cambio de puerto): este hilo se va con el suyo.
+        while (running.get() && !ss.isClosed) {
             val client = try {
                 ss.accept()
             } catch (_: Exception) {
-                if (!running.get()) break
+                if (!running.get() || ss.isClosed) break
                 continue
             }
             try {
@@ -182,10 +183,12 @@ class LocalWebPanelServer(
                 if (method == "POST" && (path == "/api/files/upload-datapack" || path == "/api/files/upload-world")) {
                     if (!isAuthenticated(headers)) {
                         writeJson(out, 401, JSONObject().put("ok", false).put("error", "PIN requerido"))
+                        drain(s, input)
                         return
                     }
                     s.soTimeout = 60_000
                     handleBinaryUpload(out, input, path, query, rawContentLen)
+                    drain(s, input)
                     return
                 }
 
@@ -193,9 +196,18 @@ class LocalWebPanelServer(
                     writeJson(out, 413, JSONObject().put("ok", false).put("error", "Cuerpo de petición demasiado grande"))
                     return
                 }
+                // Sin PIN solo se acepta el cuerpo mínimo del login.
+                if (rawContentLen > MAX_LOGIN_BYTES && !isAuthenticated(headers)) {
+                    writeJson(out, 413, JSONObject().put("ok", false).put("error", "Cuerpo de petición demasiado grande"))
+                    return
+                }
                 val contentLen = rawContentLen.toInt()
                 val bodyBytes = if (contentLen > 0) readExact(input, contentLen) else ByteArray(0)
                 val bodyText = String(bodyBytes, Charsets.UTF_8)
+                if (isTooNested(bodyText)) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "JSON demasiado anidado"))
+                    return
+                }
 
                 when {
                     method == "GET" && (path == "/" || path == "/index.html") -> {
@@ -216,7 +228,42 @@ class LocalWebPanelServer(
                     else -> writeResponse(out, 404, "text/plain; charset=utf-8", "Not found".toByteArray())
                 }
             } catch (_: Exception) {
+            } catch (_: StackOverflowError) {
+                // Un `Error` en un hilo cierra la app entera, y con ella el servidor de Minecraft.
             }
+        }
+    }
+
+    /** `[[[[…` agota la pila del lector de JSON. Ninguna petición de este panel pasa de 3 niveles. */
+    private fun isTooNested(body: String): Boolean {
+        var depth = 0
+        for (c in body) {
+            if (c == '[' || c == '{') {
+                if (++depth > 32) return true
+            } else if (c == ']' || c == '}') {
+                depth--
+            }
+        }
+        return false
+    }
+
+    /**
+     * Al rechazar una subida hay que leer lo que el navegador ya estaba mandando; si no, la conexión se
+     * corta y él solo ve «Failed to fetch» en vez del motivo.
+     */
+    private fun drain(s: Socket, input: BufferedInputStream) {
+        try {
+            s.shutdownOutput()
+            s.soTimeout = 1500
+            val buf = ByteArray(64 * 1024)
+            val end = System.currentTimeMillis() + 8000
+            var total = 0L
+            while (System.currentTimeMillis() < end && total < 256L * 1024 * 1024) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -321,7 +368,9 @@ class LocalWebPanelServer(
                     writeJson(out, 404, JSONObject().put("ok", false).put("error", "Servidor no encontrado"))
                 } else {
                     serverManager.startServer(id)
-                    writeJson(out, 200, JSONObject().put("ok", true).put("message", "Iniciando servidor…"))
+                    val st = serverManager.getState(id)
+                    val started = repository.isServerActive(id)
+                    writeJson(out, 200, JSONObject().put("ok", started).put("message", if (started) "Iniciando servidor…" else st.lastError ?: "No se pudo iniciar"))
                 }
             }
             method == "POST" && path == "/api/server/stop" -> {
@@ -345,7 +394,7 @@ class LocalWebPanelServer(
                 serverManager.saveWorld(id) { ok, msg ->
                     resOk = ok; resMsg = msg; latch.countDown()
                 }
-                latch.await(12, TimeUnit.SECONDS)
+                if (!latch.await(125, TimeUnit.SECONDS)) resMsg = "El guardado sigue en curso"
                 writeJson(out, 200, JSONObject().put("ok", resOk).put("message", resMsg))
             }
             method == "POST" && path == "/api/server/backup" -> {
@@ -360,7 +409,7 @@ class LocalWebPanelServer(
                 serverManager.createBackup(id) { ok, msg ->
                     resOk = ok; resMsg = msg; latch.countDown()
                 }
-                latch.await(30, TimeUnit.SECONDS)
+                if (!latch.await(180, TimeUnit.SECONDS)) resMsg = "La copia sigue en curso: aparecerá en la lista al terminar"
                 writeJson(out, 200, JSONObject().put("ok", resOk).put("message", resMsg))
             }
             method == "POST" && path == "/api/server/command" -> {
@@ -399,7 +448,7 @@ class LocalWebPanelServer(
                         val latch = CountDownLatch(1)
                         var ok = false; var msg = "Timeout"
                         serverManager.activatePanicMode(id) { o, m -> ok = o; msg = m; latch.countDown() }
-                        latch.await(30, TimeUnit.SECONDS)
+                        if (!latch.await(180, TimeUnit.SECONDS)) msg = "Pánico activado; la copia sigue en curso"
                         writeJson(out, 200, JSONObject().put("ok", ok).put("message", msg))
                         return
                     }
@@ -407,7 +456,7 @@ class LocalWebPanelServer(
                         val latch = CountDownLatch(1)
                         var ok = false; var msg = "Timeout"
                         serverManager.deactivatePanicMode(id, disableWhitelist = false) { o, m -> ok = o; msg = m; latch.countDown() }
-                        latch.await(10, TimeUnit.SECONDS)
+                        latch.await(60, TimeUnit.SECONDS)
                         writeJson(out, 200, JSONObject().put("ok", ok).put("message", msg))
                         return
                     }
@@ -415,7 +464,7 @@ class LocalWebPanelServer(
                         val latch = CountDownLatch(1)
                         var ok = false; var msg = "Timeout"
                         serverManager.cleanGroundItemsWithCountdown(id) { o, m -> ok = o; msg = m; latch.countDown() }
-                        latch.await(5, TimeUnit.SECONDS)
+                        latch.await(20, TimeUnit.SECONDS)
                         writeJson(out, 200, JSONObject().put("ok", ok).put("message", msg))
                         return
                     }
@@ -423,7 +472,7 @@ class LocalWebPanelServer(
                         val latch = CountDownLatch(1)
                         var ok = false; var msg = "Timeout"
                         serverManager.cleanHostileMobs(id) { o, m -> ok = o; msg = m; latch.countDown() }
-                        latch.await(10, TimeUnit.SECONDS)
+                        latch.await(60, TimeUnit.SECONDS)
                         writeJson(out, 200, JSONObject().put("ok", ok).put("message", msg))
                         return
                     }
@@ -431,7 +480,7 @@ class LocalWebPanelServer(
                         val latch = CountDownLatch(1)
                         var ok = false; var msg = "Timeout"
                         serverManager.healAllPlayers(id) { o, m -> ok = o; msg = m; latch.countDown() }
-                        latch.await(5, TimeUnit.SECONDS)
+                        latch.await(20, TimeUnit.SECONDS)
                         writeJson(out, 200, JSONObject().put("ok", ok).put("message", msg))
                         return
                     }
@@ -471,7 +520,7 @@ class LocalWebPanelServer(
             feedback = fb
             latch.countDown()
         }
-        latch.await(6, TimeUnit.SECONDS)
+        if (!latch.await(14, TimeUnit.SECONDS)) return Triple(false, "El motor no contesta todavía", emptyList())
         val (ok, msg) = ServerManager.translateCommandFeedback(cmd, feedback)
         return Triple(ok, msg, feedback)
     }
@@ -764,7 +813,7 @@ class LocalWebPanelServer(
                 val latch = CountDownLatch(1)
                 var ok = false; var msg = "Timeout"
                 serverManager.teleportToWaypoint(id, target, wp) { o, m -> ok = o; msg = m; latch.countDown() }
-                latch.await(6, TimeUnit.SECONDS)
+                latch.await(14, TimeUnit.SECONDS)
                 writeJson(out, 200, JSONObject().put("ok", ok).put("message", msg))
             }
             else -> writeJson(out, 400, JSONObject().put("ok", false).put("error", "Acción no válida"))
@@ -777,7 +826,7 @@ class LocalWebPanelServer(
         val latestLog = File(dir, "logs/latest.log")
         val backupsArr = JSONArray()
         for (b in repository.listBackups(serverId)) {
-            val sz = if (b.isFile) b.length() else b.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            val sz = repository.backupSizeBytes(b)
             backupsArr.put(JSONObject().put("name", b.name).put("sizeBytes", sz))
         }
         val dpArr = JSONArray()
@@ -823,16 +872,13 @@ class LocalWebPanelServer(
                     writeJson(out, 404, JSONObject().put("ok", false).put("error", "Copia no encontrada"))
                     return
                 }
-                if (target.isFile) {
+                if (safeName.endsWith(".zip")) {
                     streamFileDownload(out, target, "application/zip", safeName)
+                } else if (!safeName.endsWith(".manifest")) {
+                    writeJson(out, 404, JSONObject().put("ok", false).put("error", "Copia no encontrada"))
                 } else {
-                    val tmpZip = File(dir, ".tmp_dl_backup_${UUID.randomUUID().toString().take(8)}.zip")
-                    try {
-                        FileOutputStream(tmpZip).use { fos -> repository.zipDirectoryToStream(target, fos) }
-                        streamFileDownload(out, tmpZip, "application/zip", "$safeName.zip")
-                    } finally {
-                        tmpZip.delete()
-                    }
+                    // Una copia incremental es solo un índice: el motor la reúne en un ZIP completo.
+                    sendTempZip(out, dir, "${safeName.removeSuffix(".manifest")}.zip") { serverManager.exportBackupZip(id, target, it) }
                 }
             }
             "world" -> {
@@ -841,28 +887,46 @@ class LocalWebPanelServer(
                     writeJson(out, 404, JSONObject().put("ok", false).put("error", "El mundo aún no existe"))
                     return
                 }
-                val tmpZip = File(dir, ".tmp_dl_world_${UUID.randomUUID().toString().take(8)}.zip")
-                try {
-                    FileOutputStream(tmpZip).use { fos -> repository.zipDirectoryToStream(worldDir, fos) }
-                    streamFileDownload(out, tmpZip, "application/zip", "$id-world.zip")
-                } finally {
-                    tmpZip.delete()
-                }
-            }
-            "bundle" -> {
-                val tmpZip = File(dir, ".tmp_dl_bundle_${UUID.randomUUID().toString().take(8)}.zip")
-                try {
-                    val (ok, msg) = repository.exportFullServerBundle(id, tmpZip)
-                    if (!ok) {
-                        writeJson(out, 500, JSONObject().put("ok", false).put("error", msg))
-                        return
+                sendTempZip(out, dir, "$id-world.zip") { zip ->
+                    if (repository.isServerActive(id)) {
+                        // En marcha lo empaqueta el motor tras guardar: copiarlo a mano mezclaría momentos.
+                        serverManager.exportLiveWorld(id, zip)
+                    } else {
+                        val blocked = repository.acquireStopped(id, "descargando el mundo")
+                        if (blocked != null) {
+                            false to blocked
+                        } else {
+                            try {
+                                FileOutputStream(zip).use { repository.zipDirectoryToStream(worldDir, it, prefix = "world/") }
+                                true to ""
+                            } finally {
+                                repository.release(id)
+                            }
+                        }
                     }
-                    streamFileDownload(out, tmpZip, "application/zip", "$id-servidor-completo.zip")
-                } finally {
-                    tmpZip.delete()
                 }
             }
+            "bundle" -> sendTempZip(out, dir, "$id-servidor-completo.zip") { repository.exportFullServerBundle(id, it) }
             else -> writeJson(out, 400, JSONObject().put("ok", false).put("error", "Tipo de descarga no válido"))
+        }
+    }
+
+    /** Prepara un ZIP temporal, lo envía y lo borra. Si no se puede, responde con el motivo. */
+    private fun sendTempZip(out: OutputStream, dir: File, downloadName: String, build: (File) -> Pair<Boolean, String>) {
+        val tmp = File(dir, ".tmp_dl_${UUID.randomUUID().toString().take(8)}.zip")
+        try {
+            val (ok, msg) = build(tmp)
+            if (ok && tmp.isFile) {
+                streamFileDownload(out, tmp, "application/zip", downloadName)
+            } else {
+                writeJson(out, 409, JSONObject().put("ok", false).put("error", msg.ifBlank { "No se pudo preparar la descarga" }))
+            }
+        } catch (e: java.net.SocketException) {
+            throw e
+        } catch (e: Exception) {
+            writeJson(out, 500, JSONObject().put("ok", false).put("error", "No se pudo preparar la descarga: ${e.message}"))
+        } finally {
+            tmp.delete()
         }
     }
 
@@ -923,7 +987,7 @@ class LocalWebPanelServer(
                 progressPct = j.optInt("progress", 100)
             ) { o, m -> ok = o; msg = m; latch.countDown() }
         }
-        latch.await(8, TimeUnit.SECONDS)
+        latch.await(30, TimeUnit.SECONDS)
         writeJson(out, 200, JSONObject().put("ok", ok).put("message", msg))
     }
 
@@ -945,9 +1009,8 @@ class LocalWebPanelServer(
             return
         }
         if (path.endsWith("upload-world")) {
-            val st = serverManager.getState(id).status
-            if (st != ServerStatus.STOPPED && st != ServerStatus.ERROR) {
-                writeJson(out, 400, JSONObject().put("ok", false).put("error", "Detén el servidor antes de subir un mundo"))
+            if (repository.isServerActive(id)) {
+                writeJson(out, 409, JSONObject().put("ok", false).put("error", "Detén el servidor antes de subir un mundo"))
                 return
             }
         }
@@ -985,11 +1048,9 @@ class LocalWebPanelServer(
                     .trimStart('.')
                     .ifBlank { "datapack" }
                     .let { if (it.endsWith(".zip", true)) it else "$it.zip" }
-                val dpDir = File(dir, "world/datapacks").apply { mkdirs() }
-                val dest = File(dpDir, safeName)
-                if (dest.exists()) dest.delete()
-                if (!tempFile.renameTo(dest)) {
-                    tempFile.copyTo(dest, overwrite = true)
+                if (repository.installDatapack(id, tempFile, safeName) == null) {
+                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "No es un datapack: falta pack.mcmeta"))
+                    return
                 }
                 if (serverManager.getState(id).status == ServerStatus.ONLINE) {
                     serverManager.runCommand(id, "reload") {}
@@ -1024,7 +1085,7 @@ class LocalWebPanelServer(
         sb.append("Content-Length: ").append(file.length()).append("\r\n")
         sb.append("Content-Disposition: attachment; filename=\"").append(safeDl).append("\"\r\n")
         sb.append("X-Content-Type-Options: nosniff\r\n")
-        sb.append("X-Frame-Options: DENY\r\n")
+        sb.append("X-Frame-Options: SAMEORIGIN\r\n")
         sb.append("Cache-Control: no-store\r\n")
         sb.append("Connection: close\r\n\r\n")
         out.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
@@ -1146,6 +1207,7 @@ class LocalWebPanelServer(
             401 -> "Unauthorized"
             403 -> "Forbidden"
             404 -> "Not Found"
+            409 -> "Conflict"
             413 -> "Payload Too Large"
             429 -> "Too Many Requests"
             431 -> "Request Header Fields Too Large"
@@ -1157,7 +1219,7 @@ class LocalWebPanelServer(
         sb.append("Content-Type: ").append(contentType).append("\r\n")
         sb.append("Content-Length: ").append(body.size).append("\r\n")
         sb.append("X-Content-Type-Options: nosniff\r\n")
-        sb.append("X-Frame-Options: DENY\r\n")
+        sb.append("X-Frame-Options: SAMEORIGIN\r\n")
         sb.append("Cache-Control: no-store\r\n")
         sb.append("Connection: close\r\n")
         for (h in extraHeaders) sb.append(h).append("\r\n")
@@ -1170,6 +1232,7 @@ class LocalWebPanelServer(
     companion object {
         private const val MAX_HEADER_BYTES = 16 * 1024
         private const val MAX_BODY_BYTES = 64 * 1024
+        private const val MAX_LOGIN_BYTES = 1024L
         private const val MAX_DATAPACK_UPLOAD_BYTES = 64L * 1024L * 1024L
         private const val MAX_WORLD_UPLOAD_BYTES = 256L * 1024L * 1024L
         private const val SESSION_TTL_MS = 12 * 60 * 60 * 1000L
@@ -1389,6 +1452,7 @@ let radarRange = 0; // 0 = auto-fit
 let lastRadar = {players:[], waypoints:[], spawn:{x:0,z:0}};
 let lastHistory = {samples:[], summary:{}};
 let slowTick = 0;
+let curStatus = '';
 const avatarCache = {};
 function getAvatar(name){
   if (!avatarCache[name]) {
@@ -1570,16 +1634,35 @@ async function sendBossBar(action){
   const r = await api('/api/bossbar', {serverId:selectedId, action, title, color, style:'progress', progress:100});
   if (r) { toast(r.message || r.error || 'Hecho'); refresh(); }
 }
+// Por http:// el navegador no da `navigator.clipboard`: se copia con una caja de texto.
+async function copyText(text){
+  try { if (navigator.clipboard) { await navigator.clipboard.writeText(text); return true; } } catch(_) {}
+  const ta = document.createElement('textarea');
+  ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+  document.body.appendChild(ta); ta.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch(_) {}
+  ta.remove();
+  return ok;
+}
 async function copyInvite(){
   const r = await api('/api/invite?serverId='+encodeURIComponent(selectedId));
   if (!r || !r.ok) return;
-  try { await navigator.clipboard.writeText(r.text); toast('Invitación copiada al portapapeles'); }
-  catch(_) { prompt('Copia la invitación:', r.text); }
+  if (await copyText(r.text)) toast('Invitación copiada al portapapeles');
+  else alert(r.text);
 }
 function dlFile(kind, name){
   let u = '/api/files/download?serverId='+encodeURIComponent(selectedId)+'&kind='+encodeURIComponent(kind);
   if (name) u += '&name='+encodeURIComponent(name);
-  window.location.href = u;
+  // En un marco oculto: si falla, el error sale como aviso y no sustituye el panel.
+  toast(kind === 'log' ? 'Descargando…' : 'Preparando la descarga… puede tardar en mundos grandes');
+  const f = document.createElement('iframe');
+  f.style.display = 'none';
+  f.onload = () => {
+    try { const t = f.contentDocument.body.textContent; if (t) toast(JSON.parse(t).error || 'No se pudo descargar'); } catch(_) {}
+    f.remove();
+  };
+  f.src = u;
+  document.body.appendChild(f);
 }
 function fmtBytes(b){
   if (b >= 1073741824) return (b/1073741824).toFixed(2)+' GB';
@@ -1632,12 +1715,14 @@ function drawHistory(){
 }
 async function refreshSecondary(){
   if (!selectedId) return;
+  const forId = selectedId;
   const range = document.getElementById('histRange').value;
   const [st, hist, fl] = await Promise.all([
     api('/api/stats?serverId='+encodeURIComponent(selectedId)),
     api('/api/history?serverId='+encodeURIComponent(selectedId)+'&range='+range),
     api('/api/files/list?serverId='+encodeURIComponent(selectedId))
   ]);
+  if (forId !== selectedId) return;
   if (st && st.ok) {
     const hb = document.getElementById('hofBox');
     if (!st.players.length) hb.innerHTML = '<span class="sub">Todavía no hay estadísticas guardadas en este mundo.</span>';
@@ -1660,12 +1745,18 @@ async function refreshSecondary(){
       + (bHtml || '<div class="sub">Sin copias guardadas todavía.</div>');
   }
 }
-function toast(m){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';clearTimeout(t._h);t._h=setTimeout(()=>t.style.display='none',3200);}
+function toast(m, keep){const t=document.getElementById('toast');t.textContent=m;t.style.display='block';clearTimeout(t._h);if(!keep)t._h=setTimeout(()=>t.style.display='none',3200);}
 async function api(path, body){
   const opts = body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {};
-  const r = await fetch(path, opts);
+  let r;
+  try { r = await fetch(path, opts); } catch(_) { setOffline(true); if (body) toast('Sin conexión con el móvil'); return null; }
+  setOffline(false);
   if (r.status === 401) { showLogin(); return null; }
-  return await r.json();
+  try { return await r.json(); } catch(_) { return null; }
+}
+function setOffline(off){
+  if (!off) return;
+  document.getElementById('statusBadge').innerHTML = '<span class="dot ERROR"></span>Sin conexión con el móvil';
 }
 function showLogin(){
   clearInterval(timer);
@@ -1687,11 +1778,22 @@ async function togglePanic(){
   toast(panicActive ? 'Desactivando modo pánico…' : 'Activando modo pánico y copia…');
   await quick(act);
 }
+let refreshing = false, refreshAgain = false;
 async function refresh(){
-  const q = selectedId ? ('?serverId='+encodeURIComponent(selectedId)) : '';
+  if (refreshing) { refreshAgain = true; return; }
+  refreshing = true;
+  try { await refreshNow(); } finally { refreshing = false; }
+  if (refreshAgain) { refreshAgain = false; refresh(); }
+}
+async function refreshNow(){
+  const asked = selectedId;
+  const q = asked ? ('?serverId='+encodeURIComponent(asked)) : '';
   const data = await api('/api/overview'+q);
   if (!data || !data.ok) return;
+  // Se cambió de servidor mientras llegaba esta respuesta: no volver al anterior.
+  if (asked !== selectedId) { refreshAgain = true; return; }
   selectedId = data.selectedServerId || '';
+  curStatus = data.detail ? data.detail.status : '';
   const sel = document.getElementById('serverSelect');
   sel.innerHTML = data.servers.map(s=>'<option value="'+esc(s.id)+'"'+(s.id===selectedId?' selected':'')+'>'+esc(s.name)+' ('+esc(s.status)+')</option>').join('');
   const d = data.detail;
@@ -1725,8 +1827,9 @@ async function refresh(){
   const nearBottom = (cb.scrollHeight - cb.scrollTop - cb.clientHeight) < 40;
   cb.innerHTML = (d.console||[]).map(c=>'<div class="cline"><span class="ctime">'+esc(c.time)+'</span><span>'+esc(c.text)+'</span></div>').join('');
   if (nearBottom) cb.scrollTop = cb.scrollHeight;
-  const rData = await api('/api/radar?serverId='+encodeURIComponent(selectedId));
-  if (rData && rData.ok) { lastRadar = rData; drawRadar(); }
+  const radarId = selectedId;
+  const rData = await api('/api/radar?serverId='+encodeURIComponent(radarId));
+  if (rData && rData.ok && radarId === selectedId) { lastRadar = rData; drawRadar(); }
   if (slowTick % 4 === 0) refreshSecondary();
   slowTick++;
 }
@@ -1735,26 +1838,34 @@ document.getElementById('histRange').onchange = () => refreshSecondary();
 document.getElementById('histMetric').onchange = () => drawHistory();
 document.getElementById('upDp').onchange = async e => {
   const f = e.target.files[0]; if (!f) return; e.target.value = '';
+  if (f.size > 64*1048576) { toast('Datapack demasiado grande (máx. 64 MB)'); return; }
   toast('Subiendo datapack '+f.name+'…');
-  const r = await fetch('/api/files/upload-datapack?serverId='+encodeURIComponent(selectedId)+'&filename='+encodeURIComponent(f.name), {method:'POST', body:f});
-  const j = await r.json(); toast(j.message || j.error || 'Hecho'); refreshSecondary();
+  await upload('/api/files/upload-datapack?serverId='+encodeURIComponent(selectedId)+'&filename='+encodeURIComponent(f.name), f);
 };
 document.getElementById('upWorld').onchange = async e => {
   const f = e.target.files[0]; if (!f) return; e.target.value = '';
-  toast('Subiendo mundo '+f.name+'…');
-  const r = await fetch('/api/files/upload-world?serverId='+encodeURIComponent(selectedId), {method:'POST', body:f});
-  const j = await r.json(); toast(j.message || j.error || 'Hecho'); refreshSecondary();
+  if (curStatus !== 'STOPPED' && curStatus !== 'ERROR') { toast('Detén el servidor antes de subir un mundo'); return; }
+  toast('Subiendo mundo '+f.name+'…', true);
+  await upload('/api/files/upload-world?serverId='+encodeURIComponent(selectedId), f);
 };
+async function upload(url, file){
+  try {
+    const r = await fetch(url, {method:'POST', body:file});
+    if (r.status === 401) { showLogin(); return; }
+    const j = await r.json(); toast(j.message || j.error || 'Hecho');
+  } catch(_) { toast('Se cortó la subida. Comprueba el Wi-Fi y el espacio libre del móvil.'); }
+  refreshSecondary();
+}
 window.addEventListener('resize', () => { drawRadar(); drawHistory(); });
 async function quick(action, target){
   const r = await api('/api/server/quick', {serverId:selectedId, action, target:target||''});
   if (r) { toast(r.message || (r.ok?'Hecho':r.error)); refresh(); }
 }
-document.getElementById('serverSelect').onchange = e => { selectedId = e.target.value; refresh(); };
-document.getElementById('btnStart').onclick = async ()=>{const r=await api('/api/server/start',{serverId:selectedId});if(r){toast(r.message);refresh();}};
-document.getElementById('btnStop').onclick = async ()=>{const r=await api('/api/server/stop',{serverId:selectedId});if(r){toast(r.message);refresh();}};
-document.getElementById('btnSave').onclick = async ()=>{const r=await api('/api/server/save',{serverId:selectedId});if(r){toast(r.message);refresh();}};
-document.getElementById('btnBackup').onclick = async ()=>{toast('Creando copia…');const r=await api('/api/server/backup',{serverId:selectedId});if(r){toast(r.message);refresh();}};
+document.getElementById('serverSelect').onchange = e => { selectedId = e.target.value; slowTick = 0; document.getElementById('filesBox').innerHTML = ''; refresh(); };
+document.getElementById('btnStart').onclick = async ()=>{const r=await api('/api/server/start',{serverId:selectedId});if(r){toast(r.message||r.error||'Hecho');refresh();}};
+document.getElementById('btnStop').onclick = async ()=>{const r=await api('/api/server/stop',{serverId:selectedId});if(r){toast(r.message||r.error||'Hecho');refresh();}};
+document.getElementById('btnSave').onclick = async ()=>{const r=await api('/api/server/save',{serverId:selectedId});if(r){toast(r.message||r.error||'Hecho');refresh();}};
+document.getElementById('btnBackup').onclick = async ()=>{toast('Creando copia…');const r=await api('/api/server/backup',{serverId:selectedId});if(r){toast(r.message||r.error||'Hecho');refresh();}};
 document.getElementById('btnLogout').onclick = async ()=>{await api('/api/logout',{});showLogin();};
 document.getElementById('loginForm').onsubmit = async e => {
   e.preventDefault();

@@ -361,13 +361,6 @@ class CoreLogicTest {
         assertTrue(AdminAlertNotifier.shouldTriggerHighTempAlert(true, 42.3f, t0, 0L))
         assertFalse(AdminAlertNotifier.shouldTriggerHighTempAlert(true, 43.0f, t0 + 2 * 60_000L, t0))
         assertTrue(AdminAlertNotifier.shouldTriggerHighTempAlert(true, 43.0f, t0 + 10 * 60_000L, t0))
-
-        // Whitelist block extraction
-        assertEquals(
-            "TrollPlayer",
-            AdminAlertNotifier.extractWhitelistBlockedName("Disconnecting TrollPlayer (/1.2.3.4:55123): You are not whitelisted on this server!")
-        )
-        assertNull(AdminAlertNotifier.extractWhitelistBlockedName("JugaDor05 joined the game"))
     }
 
     @Test

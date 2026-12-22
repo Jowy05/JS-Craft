@@ -113,9 +113,15 @@ class AppPrefs(context: Context) {
         get() = sp.getBoolean("alert_high_temp", true)
         set(value) = sp.edit().putBoolean("alert_high_temp", value).apply()
 
-    var alertOnWhitelistBlocked: Boolean
-        get() = sp.getBoolean("alert_whitelist_blocked", true)
-        set(value) = sp.edit().putBoolean("alert_whitelist_blocked", value).apply()
+    /** Permiso de notificaciones (Android 13+) ya pedido una vez. */
+    var askedNotifications: Boolean
+        get() = sp.getBoolean("asked_notifications", false)
+        set(value) = sp.edit().putBoolean("asked_notifications", value).apply()
+
+    /** Apps suspendidas por el modo kiosco: hay que poder liberarlas aunque la app se haya cerrado. */
+    var suspendedPackages: Set<String>
+        get() = sp.getStringSet("suspended_packages", emptySet())?.toSet() ?: emptySet()
+        set(value) = sp.edit().putStringSet("suspended_packages", value).apply()
 
     var webPanelEnabled: Boolean
         get() = sp.getBoolean("web_panel_enabled", false)
