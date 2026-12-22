@@ -68,7 +68,10 @@ Se ha usado en un Redmi Note 8T tocando la pantalla, con un Minecraft de PC cone
 - **Interfaz**: listas y consola ya no saltan al refrescar; los formularios no se borran al salir un momento; confirmación en lo destructivo; trabajo pesado fuera del hilo principal; la tecla MENÚ dejaba muerta la pantalla en Android 10; botón para quitar Device Owner.
 - **Ficheros nuevos**: `core/SafeFiles.kt`, `core/EngineConfigFiles.kt` (fusiona `server.properties` y `soulshale.toml` sin pisar lo ajeno), `core/EngineLog.kt` (plantillas exactas del log), `ui/BaseActivity.kt`.
 - **Pruebas**: 56 JUnit (1 omitida en Windows por los enlaces simbólicos; comprobada en Android), 0 errores de Lint, **192/192 comprobaciones en vivo × 2 pasadas** en Android 10 y 16 con los papeles cambiados, release con R8 instalada encima de una `0.5.2` con datos y Monkey de 1000 eventos en cada Android sin cierres.
-- **Sin probar en móvil real**: consumo, calor, kiosco con Device Owner y túnel público.
+- **En un Redmi Note 8T real** (Android 10, 22-12-2026): se instala encima de la `0.4.1` sin perder datos, un servidor arranca en 2 s y pasa la batería en vivo entera (20 escenarios, 192 comprobaciones). Dos salieron en rojo la primera vez por prisas de la prueba, no de la app.
+- **Fallo conocido**: en Android 10, si el motor se congela, la app se queda bloqueada con él. Arreglado en la `0.6.0`.
+- **Con PIN o patrón en el móvil**, tras un corte de luz el servidor no se reanuda hasta que alguien lo desbloquea: Android no deja leer los datos antes.
+- **Sin probar en móvil real**: consumo, horas seguidas, kiosco con Device Owner y túnel público.
 
 ## Novedades de `v0.5.2` (ronda 2 de pruebas destructivas, vistas custom y compatibilidad Android 13–15)
 - **10 fallos adicionales detectados y corregidos**:
@@ -225,13 +228,14 @@ Se ha usado en un Redmi Note 8T tocando la pantalla, con un Minecraft de PC cone
 - **Correcciones aplicadas tras Pasada 1**: espaciado derecho antes de switches/etiquetas, tipografía sans-serif para subtítulos descriptivos y monospace solo para valores técnicos, icono `ic_link` en la fila del túnel, color rojo suave en «Eliminar servidor», aviso claro si el móvil está sin Wi-Fi en el primer arranque y curvas `ease-in-out` en animaciones de ventana.
 - **Pasada 2**: re-verificadas todas las correcciones en Android 10 sin fallos ni recortes (`Dalvik Heap` inicial `0,9 MB`).
 
-## Pendiente en el móvil (requiere acción manual por bloqueo de MIUI 12)
+## Preparar un Xiaomi con MIUI 12
 
 MIUI 12 tiene desactivados por defecto *Instalar vía USB* y *Depuración USB (Ajustes de seguridad)*, por lo que `adb install` devolvió `INSTALL_FAILED_USER_RESTRICTED` y `dpm set-device-owner` devolvió `SecurityException`.
 
-1. Instalar manualmente `/sdcard/Download/JS-Craft-0.1.0.apk` desde **Gestor de archivos → Descargas** en el Redmi Note 8T (o activar *Instalar vía USB* en Opciones de desarrollador).
+1. Si `adb install` da ese error, copiar la APK a Descargas e instalarla desde el **Gestor de archivos** (o activar *Instalar vía USB* en Opciones de desarrollador).
 2. Conectar el 8T al Wi-Fi antes de arrancar el primer servidor para que Soulshale descargue los datos Vanilla `26.4.1` una sola vez.
 3. Opcional para modo kiosco total sin diálogo del sistema: activar *Depuración USB (Ajustes de seguridad)* en el 8T y ejecutar `adb -s <serie> shell dpm set-device-owner dev.jowy05.jscraft/.kiosk.JsCraftDeviceAdminReceiver` (sin él, la app funciona igualmente con fijación de pantalla estándar).
+4. **Al quitar apps de MIUI por `adb`, no tocar `com.android.updater`** (ni `com.miui.securitycenter`, `com.xiaomi.finddevice` o `com.miui.cloudservice`). MIUI comprueba al arrancar que existan sus paquetes base: si falta uno, el móvil funciona hasta el primer reinicio y entonces entra en bucle. Tiene arreglo sin borrar datos: repetir `adb shell cmd package install-existing com.android.updater` mientras intenta arrancar, hasta que conteste `installed`.
 
 ## Cómo recompilar
 
