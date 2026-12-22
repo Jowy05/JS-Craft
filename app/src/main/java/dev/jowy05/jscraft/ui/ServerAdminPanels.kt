@@ -1,6 +1,7 @@
 package dev.jowy05.jscraft.ui
 
 import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.Typeface
 import android.text.InputType
 import android.view.Gravity
@@ -1979,6 +1980,11 @@ class ServerAdminPanels(
             "Desactivado",
             app.prefs.alertOnHighTemp
         ) { app.prefs.alertOnHighTemp = it })
+        list.addView(Ui.divider(activity))
+
+        list.addView(Ui.navRow(activity, R.drawable.ic_send, "Avisos en Discord", "Para enterarte aunque no tengas este móvil a mano") {
+            activity.startActivity(Intent(activity, WebhookAlertsActivity::class.java))
+        })
         list.addView(Ui.divider(activity))
 
         list.addView(LinearLayout(activity).apply {

@@ -56,6 +56,12 @@
             android:exported="false"
             android:screenOrientation="portrait" />
 
+        <activity
+            android:name=".ui.WebhookAlertsActivity"
+            android:configChanges="uiMode|orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|fontScale|locale|layoutDirection"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
         <service
             android:name=".core.ServerService"
             android:exported="false"

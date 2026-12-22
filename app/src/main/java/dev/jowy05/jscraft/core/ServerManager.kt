@@ -349,6 +349,9 @@ class ServerManager(
                 consoleLines = (it.consoleLines + ConsoleLine(t, message)).takeLast(250)
             )
         }
+        if (status == ServerStatus.ERROR) {
+            adminAlerts.webhook.serverStartFailed(serverId, repository.loadServer(serverId)?.name ?: serverId)
+        }
     }
 
     /** Conexión propia para cada uso: el motor atiende en serie lo que llega por una misma conexión. */
@@ -453,6 +456,13 @@ class ServerManager(
                     consoleLines = (st.consoleLines + ConsoleLine(t, msg)).takeLast(250)
                 )
             }
+            if (failedStart) adminAlerts.webhook.serverStartFailed(serverId, inst.config.name) else adminAlerts.webhook.serverClosed(
+                inst.config.name,
+                planned = wasStopping || code == 0 || isScheduledRestart,
+                restarting = isScheduledRestart || willWatchdogRestart,
+                criticalBattery = inst.emergencyStopping,
+                reason = exitReason(code, inst.killedAsHung)
+            )
             if (isScheduledRestart || willWatchdogRestart) {
                 // Se puede cancelar con «Detener» mientras espera.
                 pendingRestarts[serverId] = scheduler.schedule(
@@ -493,6 +503,7 @@ class ServerManager(
         val left = leftMatch?.groupValues?.getOrNull(1)?.ifEmpty { null }
             ?: leftMatch?.groupValues?.getOrNull(2)?.ifEmpty { null }
         val relayMs = EngineLog.tunnelRelayMs(clean)
+        EngineLog.backupFailure(clean)?.let { adminAlerts.webhook.backupFailed(running[serverId]?.config?.name ?: serverId, it) }
 
         updateState(serverId) { st ->
             var next = st.copy(
@@ -541,7 +552,10 @@ class ServerManager(
                 adminAlerts.notifyPlayerEvent(serverId, srvName, left, joined = false, players.size, next.maxPlayers)
             }
             if (EngineLog.isDone(clean) && next.status != ServerStatus.ONLINE) {
-                running[serverId]?.reachedOnline = true
+                running[serverId]?.let {
+                    it.reachedOnline = true
+                    adminAlerts.webhook.serverOnline(serverId, it.config.name, it.startedAtMs)
+                }
                 next = next.copy(
                     status = ServerStatus.ONLINE,
                     startPercent = 100,
@@ -684,7 +698,10 @@ class ServerManager(
                 (if (players == 0) emptyList() else fetchOnlinePlayerNames(inst))?.let { reconcilePlayers(serverId, inst, it) }
             }
 
-            if (status == ServerStatus.ONLINE) inst.reachedOnline = true
+            if (status == ServerStatus.ONLINE) {
+                inst.reachedOnline = true
+                adminAlerts.webhook.serverOnline(serverId, inst.config.name, inst.startedAtMs)
+            }
             updateState(serverId) { st ->
                 // La respuesta puede llegar cuando el proceso ya ha terminado.
                 if (running[serverId] !== inst) return@updateState st
@@ -711,6 +728,7 @@ class ServerManager(
             )
             maybeHandleLowBattery(serverId, inst, status, players, tel)
             maybeHandleThermalProtection(serverId, inst, status, players, tel)
+            adminAlerts.webhook.checkPhone(inst.config.name, tel)
             maybeHandleMemoryPressure(serverId, inst, status, tel)
             maybeHandleNightMode(serverId, inst, status, players)
             maybeHandleShutdownTimer(serverId, inst, status, players)

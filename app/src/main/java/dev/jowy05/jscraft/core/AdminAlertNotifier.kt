@@ -29,6 +29,9 @@ class AdminAlertNotifier(
     @Volatile
     private var cachedLogo: Bitmap? = null
 
+    /** Los mismos avisos fuera del móvil, si el usuario ha puesto un webhook. */
+    val webhook = WebhookAlerts(context)
+
     init {
         ensureChannel()
     }
@@ -52,6 +55,7 @@ class AdminAlertNotifier(
     }
 
     fun notifyPlayerEvent(serverId: String, serverName: String, playerName: String, joined: Boolean, onlineCount: Int, maxPlayers: Int) {
+        webhook.playerEvent(serverName, playerName, joined, onlineCount, maxPlayers)
         if (!prefs.alertOnPlayerJoinLeave) return
         val title = if (joined) "$playerName entró en $serverName" else "$playerName salió de $serverName"
         val body = "Jugadores en línea: $onlineCount/$maxPlayers"

@@ -11,6 +11,7 @@ object EngineLog {
     private val onlineRegex = Regex("""^Tunnel online via (.+): players join (\S+) \(up to \d+ at once\)$""")
     private val doneRegex = Regex("""^Done \([\d.,]+\s*m?s\)!""")
     private val relayMsRegex = Regex("""(\d+)\s*ms""")
+    private val backupFailedRegex = Regex("""^Backup of level '.{1,64}' failed: (.+)$""")
     private val stoppedRegex = Regex("""^Tunnel stopped: (.+)$""")
 
     fun captchaUrl(line: String): String? = captchaRegex.find(line)?.groupValues?.get(1)
@@ -26,6 +27,9 @@ object EngineLog {
     fun tunnelEnded(line: String): Boolean = line == "Tunnel off" || stoppedRegex.matches(line)
 
     fun tunnelStopReason(line: String): String? = stoppedRegex.find(line)?.groupValues?.get(1)
+
+    /** Por qué ha fallado una copia, también las que hace el motor por su cuenta. */
+    fun backupFailure(line: String): String? = backupFailedRegex.find(line)?.groupValues?.get(1)
 
     fun isDone(line: String): Boolean = doneRegex.containsMatchIn(line)
 }
