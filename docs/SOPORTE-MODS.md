@@ -46,6 +46,8 @@ Soulshale **no** carga mods de Fabric, Forge ni NeoForge, y su autor lo deja fue
 
 ## Propuesta por fases
 ### 0.6.0 · Plugins de Soulshale
+> Programado (`core/EnginePlugins.kt`, `ui/PluginsPanel.kt`); falta probarlo en un móvil.
+
 - **Ajustes → Plugins** (nueva): lista con interruptor, descripción, qué necesita el jugador y RAM. «Se aplica al reiniciar».
 - Vienen incluidos en la APK, compilados para ARM64: *Datos en el tabulador*, *Recortar mundo*, *Voz por proximidad*,
   *Terreno lejano*.

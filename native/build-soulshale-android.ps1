@@ -5,6 +5,7 @@ Compila el motor Soulshale para Android ARM64 y lo copia en app\src\main\jniLibs
 .DESCRIPTION
 Busca solo el NDK, CMake con Ninja, el JDK y Rust. Si falta algo, dice qué es y cómo instalarlo, sin compilar nada.
 Lo que se pasa como parámetro manda sobre lo que encuentre.
+Con -Plugins compila los cuatro plugins oficiales (voz, terreno lejano, tabulador y recorte) en vez del motor.
 
 .PARAMETER AndroidSdk
 Carpeta del SDK de Android. Si no se pasa: ANDROID_HOME, ANDROID_SDK_ROOT, local.properties y %LOCALAPPDATA%\Android\Sdk.
@@ -22,11 +23,25 @@ Carpeta de un JDK 21 o superior. Si no se pasa: JAVA_HOME, el del PATH y las car
 .PARAMETER RustToolchain
 Toolchain de rustup. Si no se pasa: la estable gnullvm o la estable msvc, la primera que tenga enlazador.
 
+.PARAMETER Plugins
+Compila los plugins oficiales en vez del motor. Baja a native\plugins el código que fija plugins.lock, los enlaza con el
+SDK de native\soulshale (con su parche de Android) y deja las bibliotecas en jniLibs y sus plugin.toml en assets\plugins.
+
+.PARAMETER Soulshale
+Carpeta con el código del motor. Si no se pasa: native\soulshale.
+
+.PARAMETER TargetDir
+Carpeta para lo que genera cargo. Si no se pasa: target, dentro del código. Pon una ruta corta si Windows se queja de
+rutas demasiado largas.
+
 .PARAMETER Comprobar
 Solo enseña qué herramientas usaría, sin compilar.
 
 .EXAMPLE
 powershell -NoProfile -ExecutionPolicy Bypass -File native/build-soulshale-android.ps1 -Ndk 27.2.12479018 -CMake 3.22.1
+
+.EXAMPLE
+powershell -NoProfile -ExecutionPolicy Bypass -File native/build-soulshale-android.ps1 -Plugins
 #>
 [CmdletBinding()]
 param(
@@ -35,13 +50,16 @@ param(
     [string]$CMake,
     [string]$JavaHome,
     [string]$RustToolchain,
+    [switch]$Plugins,
+    [string]$Soulshale,
+    [string]$TargetDir,
     [switch]$Comprobar
 )
 
 # Este archivo lleva BOM: sin él, Windows PowerShell 5.1 estropea las tildes de los mensajes.
 $ErrorActionPreference = 'Stop'
 $proj = Split-Path -Parent $PSScriptRoot
-$soulshaleDir = Join-Path $proj 'native\soulshale'
+$soulshaleDir = if ($Soulshale) { $Soulshale } else { Join-Path $proj 'native\soulshale' }
 $target = 'aarch64-linux-android'
 $clang = 'aarch64-linux-android29-clang'
 $minJdk = 21
@@ -219,6 +237,53 @@ function Test-Source {
     } elseif (-not (Test-Path -LiteralPath $file) -or -not [IO.File]::ReadAllText($file).Contains($target)) {
         $problems.Add('Soulshale: falta aplicar el parche de Android. Hazlo con: git -C native/soulshale apply ../android-port.patch')
     }
+    if ($Plugins -and -not (Get-PathDir 'git')) {
+        $problems.Add('Git: no se encuentra y hace falta para bajar los plugins. Instálalo con: winget install Git.Git')
+    }
+}
+
+# Compila los plugins oficiales y los deja donde los busca la app.
+function Build-Plugins {
+    $srcRoot = Join-Path $proj 'native\plugins'
+    $outDir = if ($TargetDir) { $TargetDir } else { Join-Path $srcRoot 'target' }
+    $libs = Join-Path $proj 'app\src\main\jniLibs\arm64-v8a'
+    $assets = Join-Path $proj 'app\src\main\assets\plugins'
+    New-Item -ItemType Directory -Force -Path $srcRoot, $outDir, $libs, $assets | Out-Null
+
+    # Cada plugin fija el SDK a un commit de Soulshale que no conoce Android: se usa el del motor, ya parcheado.
+    $sdk = (Resolve-Path -LiteralPath $soulshaleDir).ProviderPath -replace '\\', '/'
+    $patch = Join-Path $outDir 'sdk-del-motor.toml'
+    $lines = @('[patch."https://github.com/hthoene/soulshale"]')
+    foreach ($crate in 'soulshale-plugin', 'soulshale-nbt', 'soulshale-protocol') { $lines += "$crate = { path = '$sdk/crates/$crate' }" }
+    $lines += "microbench = { path = '$sdk/tools/microbench' }"
+    [IO.File]::WriteAllLines($patch, $lines)
+
+    $lock = Get-Content -Raw -LiteralPath (Join-Path $soulshaleDir 'plugins.lock') | ConvertFrom-Json
+    foreach ($name in 'voice', 'distant', 'tablist', 'trim') {
+        $pin = $lock.$name
+        $dir = Join-Path $srcRoot $name
+        if (-not (Test-Path -LiteralPath (Join-Path $dir '.git'))) { git init -q $dir }
+        $head = if (Test-File $dir 'Cargo.toml') { git -C $dir rev-parse HEAD }
+        if ($head -ne $pin.rev) {
+            git -C $dir fetch -q --depth 1 $pin.repo $pin.rev
+            if ($LASTEXITCODE -ne 0) { throw "No se pudo bajar el plugin $name de $($pin.repo)" }
+            # --force: compilar cambia su Cargo.lock.
+            git -C $dir checkout -q --force --detach $pin.rev
+            if ($LASTEXITCODE -ne 0) { throw "No se pudo preparar el código del plugin $name" }
+        }
+        Push-Location $dir
+        try {
+            cargo "+$toolchain" build --release --lib --target $target --target-dir $outDir --config $patch
+            if ($LASTEXITCODE -ne 0) { throw "Falló la compilación del plugin $name (cargo terminó con el código $LASTEXITCODE)" }
+        } finally {
+            Pop-Location
+        }
+        $file = "libsoulshale_$name.so"
+        Copy-Item (Join-Path $outDir "$target\release\$file") (Join-Path $libs $file) -Force
+        Copy-Item (Join-Path $dir 'plugin.toml') (Join-Path $assets "soulshale-$name.toml") -Force
+        $sizeKb = [math]::Round((Get-Item (Join-Path $libs $file)).Length / 1KB)
+        Write-Host "Plugin copiado en $(Join-Path $libs $file) ($sizeKb KB)"
+    }
 }
 
 Test-Source
@@ -234,7 +299,7 @@ foreach ($tool in @(('NDK', $ndkDir), ('CMake', $cmakeBin), ('JDK', $jdkDir), ('
     Write-Host ('  {0,-6} {1}' -f $tool[0], $value)
 }
 if ($problems.Count) {
-    Write-Host "`nNo se puede compilar el motor:" -ForegroundColor Red
+    Write-Host "`nNo se puede compilar:" -ForegroundColor Red
     foreach ($problem in $problems) { Write-Host "  - $problem" -ForegroundColor Red }
     exit 1
 }
@@ -255,20 +320,25 @@ $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = Join-Path $ndkBin "$clang.cmd"
 $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_AR = Join-Path $ndkBin 'llvm-ar.exe'
 $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS = '-C link-arg=-Wl,-z,max-page-size=16384'
 $env:CMAKE_GENERATOR = 'Ninja'
-$env:CARGO_PROFILE_RELEASE_LTO = 'thin'
-$env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '8'
 $env:JAVA_HOME = $jdkDir
 
-$targetDir = Join-Path $soulshaleDir 'target'
+if ($Plugins) {
+    Build-Plugins
+    exit 0
+}
+
+$env:CARGO_PROFILE_RELEASE_LTO = 'thin'
+$env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '8'
+if (-not $TargetDir) { $TargetDir = Join-Path $soulshaleDir 'target' }
 Push-Location $soulshaleDir
 try {
-    cargo "+$toolchain" build --release --target $target --target-dir $targetDir --features release-allocator --bin soulshale
+    cargo "+$toolchain" build --release --target $target --target-dir $TargetDir --features release-allocator --bin soulshale
     if ($LASTEXITCODE -ne 0) { throw "Falló la compilación del motor (cargo terminó con el código $LASTEXITCODE)" }
 } finally {
     Pop-Location
 }
 
-$src = Join-Path $targetDir "$target\release\soulshale"
+$src = Join-Path $TargetDir "$target\release\soulshale"
 $dst = Join-Path $proj 'app\src\main\jniLibs\arm64-v8a\libsoulshale.so'
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null
 Copy-Item $src $dst -Force

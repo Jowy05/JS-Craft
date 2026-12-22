@@ -41,13 +41,15 @@ git clone https://github.com/hthoene/soulshale.git native/soulshale
 git -C native/soulshale checkout aacfa73
 git -C native/soulshale apply ../android-port.patch
 powershell -NoProfile -ExecutionPolicy Bypass -File native/build-soulshale-android.ps1
+# Opcional: los plugins oficiales (voz, terreno lejano, tabulador y recorte). Necesita Git y se baja su código
+powershell -NoProfile -ExecutionPolicy Bypass -File native/build-soulshale-android.ps1 -Plugins
 
 # 2. La app. Sale en app/build/outputs/apk/release/
 $env:JAVA_HOME = 'C:\Program Files\Java\jdk-21'
 .\gradlew.bat assembleRelease
 ```
 
-- Sin el paso 1 la app también compila, pero ningún servidor arranca.
+- Sin el paso 1 la app también compila, pero ningún servidor arranca. Sin los plugins, la pantalla Ajustes > Plugins dice que esa versión no los incluye.
 - Para ver qué herramientas usaría el guion del motor sin compilar, añade `-Comprobar`. Para elegirlas tú: `-AndroidSdk`, `-Ndk`, `-CMake`, `-JavaHome` y `-RustToolchain`. `-Ndk` y `-CMake` aceptan una versión instalada (`-Ndk 27.2.12479018`) o una carpeta.
 - El guion del emulador (`native/build-soulshale-emulator.ps1`), que solo hace falta para las pruebas en vivo, sigue pidiendo versiones y rutas fijas: NDK 28.2.13676358, CMake 4.4.5, JDK en `C:\Program Files\Java\jdk-21` y Rust con LLVM-MinGW.
 - La APK se firma con la clave de depuración de tu PC, así que no se puede instalar encima de una compilada en otro.
@@ -68,7 +70,7 @@ $env:JAVA_HOME = 'C:\Program Files\Java\jdk-21'
 
 Estas partes conservan su propia licencia:
 
-- **Soulshale** (Apache-2.0, © 2026 Hannes Thöne): el motor y el código suyo que aparece en `native/android-port.patch`. [Licencia](app/src/main/assets/licenses/SOULSHALE-LICENSE.txt) y [avisos](app/src/main/assets/licenses/SOULSHALE-NOTICE.txt).
+- **Soulshale** (Apache-2.0, © 2026 Hannes Thöne): el motor, sus cuatro plugins oficiales (con sus `plugin.toml` en `app/src/main/assets/plugins`) y el código suyo que aparece en `native/android-port.patch`. [Licencia](app/src/main/assets/licenses/SOULSHALE-LICENSE.txt) y [avisos](app/src/main/assets/licenses/SOULSHALE-NOTICE.txt).
 - **Feather** (MIT, © 2013-2023 Cole Bemis): varios iconos. [Licencia](app/src/main/assets/licenses/FEATHER-LICENSE.txt).
 - **Prebake** (Apache-2.0, © 2026 TheLinuxSeal): un fichero del prototipo de mods, `Bucle.java`.
 - **Gradle Wrapper** (Apache-2.0): `gradlew`, `gradlew.bat` y `gradle/wrapper/`.
