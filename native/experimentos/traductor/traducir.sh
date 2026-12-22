@@ -3,8 +3,8 @@
 #   servidor-fabric: carpeta creada con el instalador de Fabric (fabric-server-launch.jar) y con sus mods/
 #   api: 36 (Android 16) o 29 (Android 10). Deja en $TRABAJO/<nombre>: todo.zip (codigo), res.zip y disp.zip
 # Necesita: JDK25=<carpeta> y PREBAKE=<prebake.jar> (https://github.com/TheLinuxSeal/Prebake, Apache-2.0)
-set -e; . "$(dirname "$0")/entorno.sh"; S=$(cd "$1" && pwd); N=$2; API=${3:-36}; W=$TRABAJO/$N; J="$JDK25/bin"
-: "${PREBAKE:?exporta PREBAKE con la ruta de prebake.jar}"; export JAVA_HOME=$(cygpath -w "$JDK25")
+set -e; . "$(dirname "$0")/entorno.sh"; S=$(cd "$1" && pwd); N=$2; API=${3:-36}; W=$TRABAJO/$N; J="${JDK25:-}/bin"
+: "${JDK25:?exporta JDK25 con la carpeta de un JDK 25}"; : "${PREBAKE:?exporta PREBAKE con la ruta de prebake.jar}"; export JAVA_HOME=$(cygpath -w "$JDK25")
 mkdir -p "$W" "$TRABAJO/cache" "$TRABAJO/clases"; rm -rf "$W"/{shim,jsc,*.zip,*.jar}
 echo "1/4 parches (Mixins) por adelantado"; "$J/java" -Xmx3g -jar "$PREBAKE" bake --server-dir "$(cygpath -m "$S")" > "$W/1-parches.log" 2>&1 || { tail -5 "$W/1-parches.log"; exit 1; }
 MSYS_NO_PATHCONV=1 python -I "$(cygpath -m "$AQUI")/paquete.py" "$(cygpath -m "$S")" "$(cygpath -m "$W")" "$EN_MOVIL/$N"

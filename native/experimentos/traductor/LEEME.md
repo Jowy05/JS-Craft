@@ -18,6 +18,9 @@ python bots.py <serie-adb> 25701 3 60                  # 3 jugadores-bot (native
 `medir.py` compara RAM, CPU y ms por ciclo. `comparar-java.sh` arranca lo mismo sin traducir. `en-el-movil.sh` hace la
 traducción entera dentro del teléfono. `app-prueba/` lanza el servidor desde una app normal.
 
+En este PC, `trabajo/` guarda ya traducidos los 12 mods de las pruebas (`prueba29` y `prueba36`), listos para un móvil:
+`EULA=true ./enviar.sh <serie-adb> prueba29` y después `servidor.sh prueba29 600 512m`. Vale para ARM64 sin rehacer nada.
+
 ## Piezas
 | Fichero | Qué hace |
 |---|---|
