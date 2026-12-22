@@ -283,7 +283,7 @@ object ModrinthCatalog {
             for (source in sources.distinct()) {
                 try {
                     fetch(source.url, temp)
-                    if (!sha512Of(temp).equals(source.sha512, ignoreCase = true)) {
+                    if (!digestOf(temp, "SHA-512").equals(source.sha512, ignoreCase = true)) {
                         rejected = true
                         continue
                     }
@@ -327,8 +327,9 @@ object ModrinthCatalog {
     private fun isSha512(hex: String): Boolean =
         hex.length == 128 && hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
 
-    private fun sha512Of(file: File): String {
-        val md = MessageDigest.getInstance("SHA-512")
+    /** Hash en hexadecimal de un fichero, leído a trozos. */
+    internal fun digestOf(file: File, algorithm: String): String {
+        val md = MessageDigest.getInstance(algorithm)
         file.inputStream().use { input ->
             val buf = ByteArray(16 * 1024)
             while (true) {
