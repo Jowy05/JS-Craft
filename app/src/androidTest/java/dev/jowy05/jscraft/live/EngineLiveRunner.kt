@@ -143,6 +143,7 @@ class EngineLiveRunner : Instrumentation() {
                 "medir" -> medir()
                 "hung" -> hung()
                 "modrinth" -> modrinth()
+                "packs" -> packs()
                 "external" -> external()
                 "tuning" -> tuning()
                 "back" -> back()
@@ -586,6 +587,26 @@ class EngineLiveRunner : Instrumentation() {
         check("arranca con el pack", startAndWait(id))
         val list = cmd(id, "datapack list enabled").joinToString(" ")
         check("el motor lo carga", before.keys.any { list.contains(it) }, list)
+    }
+
+    /** Los diez datapacks recomendados: juntos, y Towns and Towers solo, que es el que viene marcado. */
+    private fun packs() {
+        for ((id, list) in listOf(
+            "packdef" to ModrinthCatalog.TOP_10_PACKS.filter { it.defaultSelected },
+            "packall" to ModrinthCatalog.TOP_10_PACKS
+        )) {
+            mk(id); val dp = File(repo.serverDir(id), "world/datapacks").apply { mkdirs() }
+            for (p in list) { val r = ModrinthCatalog.downloadPack(p, dp); check("$id: baja ${p.slug}", r.first, r.second) }
+            check("$id: arranca con ${list.size}", startAndWait(id), sm.getState(id).lastError ?: "")
+            val on = cmd(id, "datapack list enabled").joinToString(" ")
+            check("$id: están todos cargados", list.all { on.contains(it.fileName) }, on.take(200))
+            check("$id: entra un jugador", bots(id, 1, 25565)); Thread.sleep(15_000)
+            check("$id: sigue en pie", sm.getState(id).status == ServerStatus.ONLINE && sm.getState(id).onlineCount == 1)
+            // Con el jugador ya fuera: buscar una estructura ocupa el motor, y con él la entrada de jugadores.
+            log("$id: ${sm.getState(id).tps} TPS, ${sm.getState(id).msptMean} ms, ${sm.getState(id).serverRamMb} MB"); log("HOST stopbots")
+            check("$id: genera aldeas", cmd(id, "locate structure #minecraft:village").joinToString(" ").also { log(it) }.contains("nearest", true))
+            stopAndWait(id); waitFor(5000) { !repo.isServerActive(id) }
+        }
     }
 
     /** Copia externa con el selector de Android de verdad, en Documents/JSCraft-prueba: la crea y la borra al acabar. */

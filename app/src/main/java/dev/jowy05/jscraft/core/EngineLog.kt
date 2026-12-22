@@ -11,6 +11,7 @@ object EngineLog {
     private val onlineRegex = Regex("""^Tunnel online via (.+): players join (\S+) \(up to \d+ at once\)$""")
     private val doneRegex = Regex("""^Done \([\d.,]+\s*m?s\)!""")
     private val relayMsRegex = Regex("""(\d+)\s*ms""")
+    private val worldgenRegex = Regex("""^Failed to start the server: .{0,120}cannot load world generation data: [a-z_/ ]{1,60} ([a-z0-9_.-]{1,64}):""")
     private val stoppedRegex = Regex("""^Tunnel stopped: (.+)$""")
     private val backupRegex = Regex("""^Backup saved to (?:.*/)?([^/]+) \([\d.]+s\)$""")
 
@@ -30,6 +31,10 @@ object EngineLog {
 
     /** Nombre del archivo de una copia terminada, sin la ruta interna de la app. */
     fun backupFile(line: String): String? = backupRegex.find(line)?.groupValues?.get(1)
+
+    /** Nombre interno del datapack que impide generar el mundo, o null si el arranque falló por otra cosa. */
+    fun brokenDatapack(line: String): String? =
+        worldgenRegex.find(line)?.groupValues?.get(1)?.takeIf { it != "minecraft" }
 
     fun isDone(line: String): Boolean = doneRegex.containsMatchIn(line)
 }
