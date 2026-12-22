@@ -1,10 +1,26 @@
-# Estado de JS-Craft (`v0.6.0`)
+# Estado de JS-Craft (`v0.6.2`)
 
 - **Última actualización**: 22-12-2026
 - **Repositorio**: https://github.com/Jowy05/JS-Craft (cómo compilarla, en el [README](../README.md))
-- **APK Release**: `apk/JS-Craft-0.6.0.apk` (`versionCode = 12`, `27,27 MB`, `classes.dex` único, `zipalign -P 16` OK, **firma nueva** `ec5b568e…8320d6`, SHA-256 `48a3128aebdc88bcc147ebea8ca805bcf863dea76c98824540b9e1b4e9ae8137`). No va en el repositorio. Instalada y probada en un Redmi Note 8T real.
-- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, Apache-2.0) **intacto** (SHA-256 `c44c32ae8f935feff5e258fcece44877d84d45e9ccdfe05d1c138c8178112849`).
+- **APK Release**: [`JS-Craft-0.6.2.apk`](https://github.com/Jowy05/JS-Craft/releases/tag/v0.6.2) (`versionCode = 14`, `27,27 MB`, `classes.dex` único, `zipalign -P 16` OK, firma `ec5b568e…8320d6`, SHA-256 `90841a07f7a9d7e4de15ccf2bf374f278d0767eb2313d5d87b32a420376250eb`). Es la primera que se puede descargar.
+- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, Apache-2.0) con el parche de `native/` y nada más (SHA-256 `0a1254c22daf83f27732ba343b887d8439193477ec5859b52abf3f7f0c400c6f`).
 - **Pruebas en vivo**: ver `tools/pruebas-en-vivo/LEEME.md`. **Mods**: ver `docs/SOPORTE-MODS.md` y, sobre todo, `docs/TRADUCTOR-MODS.md` (Fabric sin Java aparte y con la mitad de RAM; prototipo en `native/experimentos/traductor`).
+
+## Novedades de `v0.6.2` (primera versión para descargar)
+- **Un servidor nuevo con los datapacks marcados de fábrica no arrancaba.** La última versión de Towns and Towers trae una errata (`Snowy` en vez de `snowy`) y el motor se cerraba. Ahora ignora la propiedad desconocida, como hace Minecraft. Si otro datapack impide generar el mundo, la app dice cuál es. Arreglo de Elgeryy1 (PR #9).
+- **El motor ya no lleva rutas del PC**: Rust dejaba escritas dentro del archivo las carpetas donde se compila, con el nombre de usuario. `build-soulshale-android.ps1` las cambia por `cargo` y `soulshale`.
+- **Pruebas**: 83 JUnit, 0 errores de Lint y la batería en vivo entera en un Redmi Note 8T real con el motor nuevo: 26 escenarios, 247 comprobaciones, sin fallos. El escenario nuevo, `packs`, crea un servidor con los datapacks de fábrica y otro con los diez.
+- **Medido en el Redmi Note 8T** (visión 8, simulación 6, bots volando 1 min): 8 jugadores, 20 TPS (20,6 ms por ciclo, 601 MB); 10 jugadores, 20 TPS (20,8 ms, 666 MB).
+
+## Novedades de `v0.6.1` (probada a mano en un móvil real)
+Se ha usado en un Redmi Note 8T tocando la pantalla, con un Minecraft de PC conectado por el Wi-Fi. Salieron tres cosas que las pruebas automáticas no veían:
+
+- **«Atrás» con el servidor encendido** solo ofrecía apagarlo: sin kiosco no había forma de volver a la lista. Ahora vuelve y el servidor sigue encendido. Con la pantalla fijada, sigue pidiendo mantener pulsado.
+- **Actividad**: cada copia salía dos veces, una en inglés y con la ruta interna de la app. Ahora sale una, con el nombre del archivo.
+- **Copias fuera de la app**: si se elige Descargas en Android 10, pone «Descargas» y no «downloads».
+- **Pruebas**: 83 JUnit y un escenario en vivo nuevo, `back`. Batería en vivo de 25 escenarios, dos vueltas sin fallos en Android 10 y 16 virtuales (222 comprobaciones cada una).
+- **A mano en el Redmi Note 8T**: crear un servidor, entrar con Minecraft, mandar órdenes desde la app, kiosco puesto y quitado, panel web desde el PC, copia en Descargas, borrar el servidor, recuperarlo (el jugador aparece en el mismo sitio y sigue siendo operador) y las 22 pantallas. Sin cierres.
+- **Túnel público**: responde desde Internet con su dirección de `soulshale.org`. Falta entrar con una cuenta verificada.
 
 ## Novedades de `v0.6.0` (ajuste al móvil, protecciones y copias fuera de la app)
 - **Firma nueva**: la release lleva una clave propia y ya no la de depuración, así que **no se instala encima de la `0.5.3` ni de las anteriores**. Para conservar los mundos: «Exportar servidor completo», sacar el `.zip` del móvil, desinstalar, instalar e «Importar servidor completo». Comprobado: el mundo llega idéntico, fichero a fichero. Detalle en [FIRMA.md](FIRMA.md).

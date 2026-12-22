@@ -82,6 +82,14 @@ class EngineContractTest {
     // --- Respuestas de órdenes -------------------------------------------------------------------
 
     @Test
+    fun finishedBackupsShowOnlyTheFileName() {
+        assertEquals("world-2026-12-22_15-51-30.manifest", EngineLog.backupFile("Backup saved to /data/user/0/dev.jowy05.jscraft/files/servers/a b/backups/world-2026-12-22_15-51-30.manifest (0.3s)"))
+        assertEquals("antes de probar.zip", EngineLog.backupFile("Backup saved to backups/antes de probar.zip (12.0s)"))
+        assertNull(EngineLog.backupFile("<bot> Backup saved to /x/y.manifest (0.3s)"))
+        assertNull(EngineLog.backupFile("Backup saved to /x/y.manifest"))
+    }
+
+    @Test
     fun feedbackIsTranslatedTruthfully() {
         fun t(cmd: String, vararg fb: String) = ServerManager.translateCommandFeedback(cmd, fb.toList())
         assertEquals(true to "Ana ya no es operador", t("deop Ana", "Made Ana no longer a server operator"))
@@ -132,6 +140,10 @@ class EngineContractTest {
         )
         assertTrue(ServerManager.startFailureReason(lines, 1).contains("Address in use"))
         assertEquals("código 9", ServerManager.startFailureReason(emptyList(), 9))
+        val pack = "Failed to start the server: chunk generator of minecraft:overworld: cannot load world generation data: " +
+            "structure towns_and_towers:exclusives/village_swedish: template pool kaisyn:village/x: minecraft:grass_block: invalid property Snowy=false"
+        assertTrue(ServerManager.startFailureReason(listOf(ConsoleLine("t", pack)), 1).contains("datapack no es compatible con este motor (towns_and_towers)"))
+        assertEquals(null, EngineLog.brokenDatapack(pack.replace("towns_and_towers:", "minecraft:")))
     }
 
     // --- Ajustes que el motor rechazaría --------------------------------------------------------

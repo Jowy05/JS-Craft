@@ -547,16 +547,15 @@ class ServerManager(
                     ) + next.activityEvents).take(60)
                 )
             }
-            if (clean.startsWith("Backup saved to ")) {
-                next = next.copy(
-                    activityEvents = (listOf(
-                        ActivityEvent(t, "Copia completada", clean.take(48), "backup")
-                    ) + next.activityEvents).take(60)
-                )
-            }
+            EngineLog.backupFile(clean)?.let { next = withBackup(next, t, it) }
             next
         }
     }
+
+    /** De una copia avisan la respuesta a la orden y el registro del motor: se apunta una sola vez. */
+    private fun withBackup(st: ServerRuntimeState, t: String, file: String): ServerRuntimeState =
+        if (st.activityEvents.any { it.kind == "backup" && it.subtitle == file }) st
+        else st.copy(activityEvents = (listOf(ActivityEvent(t, "Copia completada", file, "backup")) + st.activityEvents).take(60))
 
     /** Apunta a quien acaba de entrar y lanza lo que toca: aviso, saludo, pánico y barra superior. */
     private fun withJoinedPlayer(serverId: String, st: ServerRuntimeState, name: String, t: String): ServerRuntimeState {
@@ -1941,9 +1940,7 @@ class ServerManager(
             if (ok) {
                 val t = nowTime()
                 val fileName = File(path).name
-                updateState(serverId) { st ->
-                    st.copy(activityEvents = (listOf(ActivityEvent(t, "Copia completada", fileName, "backup")) + st.activityEvents).take(60))
-                }
+                updateState(serverId) { st -> withBackup(st, t, fileName) }
             }
             mainHandler.post { callback(ok, msg) }
         }
@@ -2565,6 +2562,7 @@ class ServerManager(
         fun startFailureReason(lines: List<ConsoleLine>, code: Int): String {
             val texts = lines.map { it.text }.filter { !it.startsWith(">") && !it.startsWith("Lanzando") }
             val hit = texts.lastOrNull { l -> listOf("cannot", "error", "failed", "invalid", "unsupported", "in use", "must be").any { l.contains(it, true) } }
+            hit?.let { EngineLog.brokenDatapack(it) }?.let { return "un datapack no es compatible con este motor ($it). Quítalo o actualízalo en Datapacks." }
             return (hit ?: texts.lastOrNull() ?: "código $code").take(220)
         }
 

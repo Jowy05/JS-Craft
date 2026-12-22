@@ -46,8 +46,8 @@ android {
         applicationId = "dev.jowy05.jscraft"
         minSdk = 29
         targetSdk = 34
-        versionCode = 12
-        versionName = "0.6.0"
+        versionCode = 14
+        versionName = "0.6.2"
 
         testInstrumentationRunner = "dev.jowy05.jscraft.live.EngineLiveRunner"
 

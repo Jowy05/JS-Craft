@@ -143,8 +143,10 @@ class EngineLiveRunner : Instrumentation() {
                 "medir" -> medir()
                 "hung" -> hung()
                 "modrinth" -> modrinth()
+                "packs" -> packs()
                 "external" -> external()
                 "tuning" -> tuning()
+                "back" -> back()
                 else -> check("escenario desconocido", false, sc)
             }
         } catch (t: Throwable) {
@@ -250,6 +252,8 @@ class EngineLiveRunner : Instrumentation() {
             val r = await(60, false to "") { cb -> sm.createBackup(id, null) { o, m -> cb(o to m) } }
             check("copia $i", r.first, r.second); Thread.sleep(1100)
         }
+        val shown = sm.getState(id).activityEvents.filter { it.kind == "backup" }
+        check("cada copia sale una vez y sin rutas internas", shown.size == 3 && shown.none { it.subtitle.orEmpty().contains('/') }, shown.map { it.subtitle }.toString())
         stopAndWait(id)
         val dir = File(repo.serverDir(id), "backups")
         log("backups/: " + dir.listFiles()?.joinToString { it.name })
@@ -585,6 +589,26 @@ class EngineLiveRunner : Instrumentation() {
         check("el motor lo carga", before.keys.any { list.contains(it) }, list)
     }
 
+    /** Los diez datapacks recomendados: juntos, y Towns and Towers solo, que es el que viene marcado. */
+    private fun packs() {
+        for ((id, list) in listOf(
+            "packdef" to ModrinthCatalog.TOP_10_PACKS.filter { it.defaultSelected },
+            "packall" to ModrinthCatalog.TOP_10_PACKS
+        )) {
+            mk(id); val dp = File(repo.serverDir(id), "world/datapacks").apply { mkdirs() }
+            for (p in list) { val r = ModrinthCatalog.downloadPack(p, dp); check("$id: baja ${p.slug}", r.first, r.second) }
+            check("$id: arranca con ${list.size}", startAndWait(id), sm.getState(id).lastError ?: "")
+            val on = cmd(id, "datapack list enabled").joinToString(" ")
+            check("$id: están todos cargados", list.all { on.contains(it.fileName) }, on.take(200))
+            check("$id: entra un jugador", bots(id, 1, 25565)); Thread.sleep(15_000)
+            check("$id: sigue en pie", sm.getState(id).status == ServerStatus.ONLINE && sm.getState(id).onlineCount == 1)
+            // Con el jugador ya fuera: buscar una estructura ocupa el motor, y con él la entrada de jugadores.
+            log("$id: ${sm.getState(id).tps} TPS, ${sm.getState(id).msptMean} ms, ${sm.getState(id).serverRamMb} MB"); log("HOST stopbots")
+            check("$id: genera aldeas", cmd(id, "locate structure #minecraft:village").joinToString(" ").also { log(it) }.contains("nearest", true))
+            stopAndWait(id); waitFor(5000) { !repo.isServerActive(id) }
+        }
+    }
+
     /** Copia externa con el selector de Android de verdad, en Documents/JSCraft-prueba: la crea y la borra al acabar. */
     private fun external() {
         val id = "ext"; mk(id)
@@ -671,6 +695,23 @@ class EngineLiveRunner : Instrumentation() {
         val c = repo.loadServer(id)!!
         check("quedan los valores del móvil", c.viewDistance == auto.viewDistance && c.simulationDistance == auto.simulationDistance && c.computeThreads == auto.computeThreads, "${c.viewDistance}/${c.simulationDistance}/${c.computeThreads}")
         act.finish()
+    }
+
+    // --- «Atrás» con el servidor encendido y sin kiosco: vuelve a la lista y no apaga nada
+    private fun back() {
+        val id = "back"; mk(id)
+        if (!startAndWait(id)) { check("arranca", false); return }
+        val act = startActivitySync(android.content.Intent(app, dev.jowy05.jscraft.ui.ServerDetailActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(dev.jowy05.jscraft.ui.ServerDetailActivity.EXTRA_SERVER_ID, id)) as dev.jowy05.jscraft.ui.ServerDetailActivity
+        waitForIdleSync()
+        runOnMainSync { act.openSubPage(dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage.BACKUPS); act.onBackPressed() }
+        check("desde una página interior solo retrocede una", !act.isFinishing)
+        runOnMainSync { act.onBackPressed() }
+        check("desde el servidor vuelve a la lista", act.isFinishing)
+        Thread.sleep(1500)
+        check("y el servidor sigue encendido", sm.getState(id).status == ServerStatus.ONLINE)
+        stopAndWait(id)
     }
 
     // --- Motor vivo pero congelado: se detecta y se reinicia
