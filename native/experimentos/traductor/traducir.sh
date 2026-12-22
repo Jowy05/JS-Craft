@@ -15,6 +15,7 @@ ASM=$(find "$S/libraries/org/ow2/asm" -name '*.jar' -exec cygpath -m {} \; | tr 
 mkdir -p "$W/shim" "$W/jsc"; (cd "$W/jsc" && "$J/jar" xf ../libs.jar jsc)
 F=$(find "$AQUI/src" "$AQUI/src-fabric" $([ $API -lt 33 ] && echo "$AQUI/src-android10") -name '*.java' -exec cygpath -m {} \;)
 "$J/javac" -nowarn -proc:none --release 25 -cp "$M/jsc;$M/libs.jar;$M/juego.jar;$M/mods.jar" -d "$M/shim" $F 2>&1 | grep -v "^Note" || true
+[ -f "$W/shim/jsc/Main.class" ] || { echo "No compilan las piezas de src/jsc: mira el error de arriba"; exit 1; }
 (cd "$W/shim" && "$J/jar" cfM ../shim.jar .); [ $API -lt 33 ] && "$J/java" -Dapi=$API -cp "$C;$ASM" Trad --uno "$M/shim.jar"
 echo "3/4 convertir a DEX"
 d8(){ H=$(cat "$W/$1.jar" ${2:-} | sha256sum | cut -c1-24)-$API; K="$TRABAJO/cache/$H.zip"; if [ ! -f "$K" ]; then "$J/java" -Xmx4g -cp "$D8" com.android.tools.r8.D8 --release --thread-count 8 --min-api $API --lib "$ANDROID_JAR" --output "$(cygpath -m "$K")" "$M/$1.jar" ${2:+"$(cygpath -m "$2")"} > "$W/3-$1.log" 2>&1 || { rm -f "$K"; echo "FALLA $1"; grep -m3 -A2 "^Error" "$W/3-$1.log"; return 1; }; fi; cp "$K" "$W/$1.zip"; }

@@ -11,6 +11,21 @@ import java.io.*; import java.nio.*; import java.nio.charset.Charset; import jav
   public static java.security.KeyPairGenerator kg(String a) throws java.security.NoSuchAlgorithmException { try { return java.security.KeyPairGenerator.getInstance(a); } catch(java.security.NoSuchAlgorithmException e){ if(a.startsWith("X")) return java.security.KeyPairGenerator.getInstance("EC"); throw e; } }
   public static javax.crypto.KeyAgreement ka(String a) throws java.security.NoSuchAlgorithmException { try { return javax.crypto.KeyAgreement.getInstance(a); } catch(java.security.NoSuchAlgorithmException e){ if(a.startsWith("X")) return javax.crypto.KeyAgreement.getInstance("ECDH"); throw e; } }
   public static List toList(Stream s){ return Collections.unmodifiableList(new ArrayList(Arrays.asList(s.toArray()))); }
+  /** Los componentes de un record, que D8 convierte en clase normal: Trad deja la lista en el campo jsc$componentes. */
+  public static RecordComponent[] getRecordComponents(Class c){
+    try { java.lang.reflect.Field f=c.getDeclaredField("jsc$componentes"); f.setAccessible(true); String s=(String)f.get(null); if(s.isEmpty()) return new RecordComponent[0];
+      String[] p=s.split("\n"); RecordComponent[] r=new RecordComponent[p.length]; for(int i=0;i<p.length;i++){ int k=p[i].indexOf(' '); r[i]=new RecordComponent(c,p[i].substring(0,k),p[i].substring(k+1)); } return r;
+    } catch(NoSuchFieldException e){ return null; } catch(IllegalAccessException e){ throw new IllegalStateException(e); }
+  }
+  public static final java.math.BigInteger TWO=java.math.BigInteger.valueOf(2);
+  public static int intValueExact(java.math.BigInteger b){ if(b.bitLength()>31) throw new ArithmeticException("BigInteger out of int range"); return b.intValue(); }
+  public static Object getFirst(LinkedHashSet s){ return s.iterator().next(); }
+  public static Object getLast(LinkedHashSet s){ Iterator i=s.iterator(); Object o=i.next(); while(i.hasNext()) o=i.next(); return o; }
+  public static Object removeFirst(LinkedHashSet s){ Iterator i=s.iterator(); Object o=i.next(); i.remove(); return o; }
+  public static Object removeLast(LinkedHashSet s){ Object o=getLast(s); s.remove(o); return o; }
+  public static Object[] toArray(EnumSet c,IntFunction f){ return arr(c,f); }
+  public static Writer nullWriter(){ return new Writer(){ public void write(char[] c,int o,int n){} public void flush(){} public void close(){} }; }
+  public static Reader nullReader(){ return new StringReader(""); }
   static <T> T hay(List<T> l,int i){ if(l.isEmpty()) throw new NoSuchElementException(); return l.get(i); }
   public static Object getFirst(List l){ return hay(l,0); } public static Object getFirst(ArrayList l){ return hay(l,0); } public static Object getLast(List l){ return hay(l,l.size()-1); } public static Object getLast(Stack l){ return hay(l,l.size()-1); }
   public static Object removeLast(List l){ if(l.isEmpty()) throw new NoSuchElementException(); return l.remove(l.size()-1); } public static Object removeLast(ArrayList l){ return removeLast((List)l); } public static Object removeFirst(List l){ if(l.isEmpty()) throw new NoSuchElementException(); return l.remove(0); }

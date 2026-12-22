@@ -1,11 +1,14 @@
 # Un «Wine» para los mods: qué es posible
 
-*22-12-2026. Minecraft 26.4.1. «Probado» = ejecutado en Android virtual (x86) con jugadores-bot; **nada en un móvil real**.*
+*22-12-2026. Minecraft 26.4.1. Probado en Android virtual (x86) con jugadores-bot y también en un **Redmi Note 8T de verdad***
+*(Snapdragon 665, 4 GB, Android 10). Cada tabla dice dónde.*
 
 ## En corto
 **Sí se puede, pero no imitando Minecraft, sino traduciéndolo.** He convertido el servidor oficial de Mojang, con Fabric y
 mods reales, al formato de las apps de Android. Lo ejecuta el Java que ya trae el teléfono, sin instalar otro.
 
+- **Funciona en un móvil viejo**: el Note 8T mueve 12 mods con 3 jugadores a 20 TPS y unos 345 MB de RAM. Va justo de
+  procesador, y con mods que añaden mucho terreno, para 1 o 2 jugadores.
 - **286 de 297 mods probados cargan (96 %)**, 180 de ellos de los que parchean Minecraft por dentro.
 - **Gasta la mitad de RAM que Fabric con Java normal**: 425 MB frente a 816 MB con 12 mods y 3 jugadores.
 - **No es «casi nada»**: Soulshale solo se queda en 80-220 MB. Esos 425 MB son Minecraft de verdad funcionando.
@@ -25,7 +28,42 @@ parchean Minecraft, ellos o la biblioteca que usan, en 2.974 funciones distintas
 Otros ya lo han intentado: [Decaf](https://github.com/Beehtrix/decaf-1) lleva 300.000 líneas y engancha 18 de 2.475 parches;
 [moddedMC-rust](https://github.com/devmogged/moddedMC-rust) calcula que solo 17 de 500 mods servirían.
 
-## Lo medido
+## En un Redmi Note 8T real
+12 mods (los de abajo), 3 jugadores-bot andando, distancia de visión 8 y siempre el mismo mapa.
+
+| | Arranque | RAM vacío | RAM con 3 jugadores | ms por ciclo | CPU (de 800 %) |
+|---|---|---|---|---|---|
+| Soulshale, sin mods | 4 s | 100 MB | 190 MB | 24 | 61 % |
+| **Fabric traducido, 12 mods** | 34 s | 292 MB | **342 MB** (picos de 398) | **40** | 223 % |
+| Lo mismo, precompilado | 26 s | 417 MB | 420 MB | 72 | 209 % |
+
+- El límite para ir fluido son 50 ms. La media lo cumple, pero 1 de cada 20 ciclos pasa de 70 ms: algún tirón se nota.
+- El primer minuto va a 60-90 ms, mientras Android compila lo que más se usa. Luego baja solo: 40 a los 3 minutos y 32 a
+  partir del quinto.
+- **En Android 10 no hay que precompilar**: va casi el doble de lento, porque Android ya no optimiza ese código al vuelo.
+- **18 minutos seguidos con 3 jugadores**: sin cierres y con la RAM quieta en 341 MB. La batería no se calentó: de 30,6 a
+  27,4 °C. La temperatura del procesador no se puede leer sin root.
+
+### Con mods que añaden muchas cosas
+![Criaturas de Mutant Monsters, Ecologics y Enderscape en el servidor del Note 8T](img/8t-mods-criaturas.jpg)
+
+Biomes O' Plenty, Enderscape, Mutant Monsters, Farmer's Delight, Waystones, Traveler's Backpack, Ecologics y Advanced
+Netherite: unos 1.086 bloques, 320 objetos y 79 biomas nuevos. Un Minecraft normal de PC, con los mismos mods, entra y lo ve todo.
+
+| 1 jugador real | RAM | ms por ciclo |
+|---|---|---|
+| Recién arrancado (35-46 s) | 323 MB | |
+| Explorando el mundo normal | 574-680 MB | 43-59 |
+| En el End, ya generado | 630-750 MB | 24-29 |
+| Peleando con 9 mutantes | 1.092 MB | 61 |
+
+- **Lo malo es generar terreno**: aparecer en una zona nueva para el servidor 18 s, y en el End, 36-62 s cada vez. Minecraft
+  echa al jugador a los 30 s; al volver a entrar ya está generado. Conviene traer el mundo hecho o pregenerarlo.
+- Con los 512 MB de memoria que da Android de serie, el End de Enderscape y Biomes O' Plenty juntos no cabe. Con 900 MB sí.
+- **Mowzie's Mobs** (Forge/NeoForge hasta 1.21.1) e **Ice and Fire** (hasta 1.20.1) no existen para Fabric 26.4.1. Alex's Mobs
+  llega a Fabric 26.2 y no vale: usa partes de Minecraft que ya no están.
+
+## Lo medido en Android virtual
 Los mismos 12 mods, 3 jugadores andando, distancia de visión 8, móviles virtuales de 4 GB. Media de dos pasadas.
 
 | | Arranque | RAM vacío | RAM con 3 jugadores | …de la que es «propia» | ms por ciclo | CPU |
@@ -37,7 +75,7 @@ Los mismos 12 mods, 3 jugadores andando, distancia de visión 8, móviles virtua
 
 - La RAM «propia» es la que Android no puede recuperar. El resto es código guardado en disco, que suelta si le hace falta.
 - **La CPU es lo peor**: trabaja unas 3 veces más que Java normal. El límite para ir fluido son 50 ms por ciclo.
-- Android 10 es el del Note 8T. En los dos Android, una app normal lo lanza sin permisos especiales ni root.
+- En los dos Android, una app normal lo lanza sin permisos especiales ni root.
 - Diez minutos seguidos con 3 jugadores (Android 16): sin cierres, 424 MB, 10 ms por ciclo.
 - Los 12 mods: Lithium, FerriteCore, Collective, Jade, Chunky, FallingTree, No Chat Reports, AppleSkin, Simple Voice Chat,
   Healing Campfire, Village Spawn Point y Fabric API.
@@ -62,7 +100,7 @@ varios se podrían arreglar uno a uno.
 4. Se lanza como proceso hijo, igual que Soulshale. Probado desde una app normal en Android 10 y 16, sin root.
 
 ## Riesgos y lo que falta
-- **Probarlo en un móvil real.** Es lo primero: el procesador del 8T es muchísimo más lento que este PC.
+- Falta medirlo en un móvil con Android 13 o más (el 11 Pro 5G) y con el modo online activado.
 - En Android 16, sin precompilar, **se cae** al entrar jugadores (fallo del compilador de Android). Precompilado aguanta.
 - Traducir en el móvil necesita un Java normal, solo para ese paso (160 MB de disco, descargable).
 - Cada versión de Minecraft hay que revisarla: en 26.4.1 he tenido que sustituir unas 80 piezas de Java, y unas 90 más para Android 10.
@@ -73,8 +111,7 @@ varios se podrían arreglar uno a uno.
   sistema antiguo (ModLauncher) y comparte los parches de Fabric. Forge sí lo usa todavía. Sin probar.
 
 ## Propuesta
-1. **Prueba en el móvil** (corta): pasar el prototipo por `adb` al 8T y al 11 Pro 5G y medir RAM, ms por ciclo y temperatura con
-   1 y 3 jugadores. Decide si merece la pena en cada uno.
+1. **Prueba en el móvil**: hecha en el 8T, y merece la pena con mods ligeros. Falta el 11 Pro 5G, que debería ir más suelto.
 2. **0.7.0 «Servidor con mods» (Fabric)**: crear servidor → tipo Fabric, buscar mods en Modrinth, traducir y lanzar.
 3. Después, ampliar mods compatibles y mirar NeoForge.
 
