@@ -35,7 +35,7 @@ def navegador():
 
 nav = navegador()
 if nav:
-    url = 'file:///' + pagina.replace('\\', '/').lstrip('/')
+    url = 'file:///' + pagina.replace('\\', '/').lstrip('/') + '#imagen'
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t:
         base = [nav, '--headless=new', '--disable-gpu', '--hide-scrollbars', '--user-data-dir=' + t]
         dom = subprocess.run(base + ['--window-size=1240,900', '--virtual-time-budget=2000', '--dump-dom', url], capture_output=True, timeout=90).stdout.decode('utf8', 'replace')

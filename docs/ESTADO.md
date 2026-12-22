@@ -1,7 +1,7 @@
 # Estado de JS-Craft (`v0.6.2`)
 
 - **Última actualización**: 22-12-2026
-- **Repositorio**: https://github.com/Jowy05/JS-Craft (cómo compilarla, en el [README](../README.md))
+- **Repositorio**: https://github.com/Jowy05/JS-Craft (cómo compilarla: [COMPILAR.md](COMPILAR.md))
 - **APK Release**: [`JS-Craft-0.6.2.apk`](https://github.com/Jowy05/JS-Craft/releases/tag/v0.6.2) (`versionCode = 14`, `27,27 MB`, `classes.dex` único, `zipalign -P 16` OK, firma `ec5b568e…8320d6`, SHA-256 `90841a07f7a9d7e4de15ccf2bf374f278d0767eb2313d5d87b32a420376250eb`). Es la primera que se puede descargar.
 - **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, Apache-2.0) con el parche de `native/` y nada más (SHA-256 `0a1254c22daf83f27732ba343b887d8439193477ec5859b52abf3f7f0c400c6f`).
 - **Pruebas en vivo**: ver `tools/pruebas-en-vivo/LEEME.md`. **Mods**: ver `docs/SOPORTE-MODS.md` y, sobre todo, `docs/TRADUCTOR-MODS.md` (Fabric sin Java aparte y con la mitad de RAM; prototipo en `native/experimentos/traductor`).

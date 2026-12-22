@@ -1,89 +1,92 @@
-<img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="96" alt="">
+<p align="center">
+  <img src="docs/img/portada.jpg" alt="JS-Craft: convierte un móvil Android en un servidor de Minecraft. Diez jugadores en un Redmi Note 8T, a 20 TPS y con 666 MB de RAM.">
+</p>
 
-# JS-Craft
+<p align="center">
+  <a href="https://github.com/Jowy05/JS-Craft/releases/latest"><img src="docs/img/descargar.png" width="270" alt="Descargar la APK"></a>
+</p>
 
-**Un servidor de Minecraft en un móvil Android.** La app crea el servidor, lo enciende y lo administra. Tus amigos pueden entrar desde fuera de casa sin que abras puertos en el router.
+JS-Craft crea un servidor de Minecraft dentro de un móvil, lo enciende y lo administra. Tus amigos entran desde su casa y tú no abres puertos en el router.
 
-El servidor es [Soulshale](https://github.com/hthoene/soulshale), escrito en Rust y compatible con Minecraft 26.4.1.
+Por dentro lleva [Soulshale](https://github.com/hthoene/soulshale), un servidor para Minecraft 26.4.1 escrito en Rust que gasta mucho menos que el oficial.
 
-**Estado: beta (0.6.2).** Está probada en un Redmi Note 8T con Android 10 y en emuladores con Android 10 y 16.
+**Está en beta (0.6.2).** La hemos probado en un Redmi Note 8T con Android 10 y en emuladores con Android 10 y 16.
 
 ## Descargarla
 
-**[Descargar la última versión](https://github.com/Jowy05/JS-Craft/releases/latest)** (28 MB). Necesita Android 10 o más nuevo y un móvil ARM de 64 bits.
+Necesitas Android 10 o más nuevo y un móvil ARM de 64 bits. La descarga son 28 MB.
 
-1. Descarga el archivo `.apk` en el móvil y ábrelo. Si Android pide permiso para instalar apps desde el navegador, acéptalo.
-2. Abre JS-Craft, crea un servidor y enciéndelo.
+1. [Descarga el archivo `.apk`](https://github.com/Jowy05/JS-Craft/releases/latest) en el móvil y ábrelo. Si Android pide permiso para instalar apps desde el navegador, acéptalo.
+2. Crea un servidor y enciéndelo.
 3. Pasa a tus amigos la dirección que aparece en pantalla.
 
-También puedes [compilarla tú](#compilarla).
+## Así es la app
+
+![Cuatro pantallas de la app: crear un servidor, la lista de servidores con uno encendido, los jugadores conectados y los ajustes.](docs/img/pantallas.jpg)
+
+- **Servidores**: vanilla o con datapacks de Modrinth. Se pueden clonar, y también importar mundos que ya tengas.
+- **Jugadores**: lista blanca, operadores, baneos y reglas del mundo.
+- **Copias de seguridad** cada 6 horas, y otra completa en una carpeta fuera de la app si quieres.
+- **Todo a la vista**: TPS, RAM, temperatura, batería y lo que gasta de luz.
+- **Día y noche**: guarda y apaga si queda poca batería, baja el ritmo si el móvil se calienta, y tiene modo noche y modo kiosco.
+
+También se maneja desde el navegador del PC, con PIN y solo dentro de tu Wi-Fi:
+
+![El panel web: TPS, RAM, batería y gasto arriba, los botones de control y un radar con la posición de cada jugador.](docs/img/panel-web.jpg)
+
+*Las capturas son de un emulador con jugadores de prueba.*
 
 ## Qué rinde
 
 ![Un Redmi Note 8T mantiene 20 TPS con 10 jugadores sin mods. Con 12 mods ligeros, 20 TPS con 8 jugadores y 15 con 10. Con 270 mods, de 14 a 8 TPS.](docs/img/limites.png)
 
-- **Sin mods, 20 TPS (el máximo) con 10 jugadores y 666 MB de RAM** en un Redmi Note 8T, un móvil de 4 GB. La batería no pasó de 30 °C. Son pruebas de un minuto: con partidas largas gastará más.
-- **Frente al servidor oficial** con 10 jugadores en el mismo PC, el motor gasta 3 veces menos RAM y 5 veces menos procesador. Vacío, 14 veces menos RAM.
-- Las filas con mods son de un [prototipo aparte](docs/TRADUCTOR-MODS.md): la app todavía no carga mods.
-- ¿Lo has medido en otro móvil? [Así se añade a la gráfica](tools/grafica/LEEME.md).
+- **10 jugadores a 20 TPS, el máximo, con 666 MB de RAM** en un móvil de 4 GB. La batería no pasó de 30 °C. Son pruebas de un minuto: con partidas largas gastará más.
+- **Frente al servidor oficial**, con 10 jugadores en el mismo PC, gasta 3 veces menos RAM y 5 veces menos procesador. Vacío, 14 veces menos RAM.
+- **En un Galaxy S25+** llegó a mover 166 jugadores falsos a la vez, ya al límite: [así fue la prueba](https://github.com/Jowy05/JS-Craft/issues/10).
+- ¿Lo has medido en otro móvil? [Añádelo a la gráfica](tools/grafica/LEEME.md).
 
-## Qué puedes hacer
+## Cómo está construida
 
-- Crear servidores vanilla o con datapacks de Modrinth, clonarlos, importar mundos y hacer copias de seguridad, también en una carpeta fuera de la app.
-- Administrar jugadores, lista blanca, operadores, baneos y reglas desde la app o desde un panel web en tu Wi-Fi, protegido con PIN.
-- Ver en directo los TPS, la RAM, la temperatura, la batería y el gasto eléctrico.
-- Dejar el móvil encendido día y noche: apagado limpio con poca batería, protección por temperatura, modo noche y modo kiosco.
+![Tus amigos entran por el túnel, que llega al motor. Dentro del móvil, la app manda en el motor y el motor guarda el mundo. Desde el PC se maneja la app.](docs/img/como-funciona.png)
 
-No carga mods de Fabric, Forge ni NeoForge. Hay un prototipo aparte que ejecuta mods de Fabric: [qué se puede hacer y qué falta](docs/TRADUCTOR-MODS.md).
+- **El motor y la app son dos programas.** Se hablan por un socket local, así que un fallo del servidor no cierra la app. Si el motor deja de contestar, la app lo cierra y lo vuelve a encender.
+- **La app va ligera a propósito**: Kotlin con las vistas de Android de siempre, sin Compose ni AndroidX. La RAM es para el servidor.
+- **El motor es Soulshale con un parche pequeño** para que funcione en Android: [`native/android-port.patch`](native/android-port.patch).
+- **El túnel es el de Soulshale.** Da una dirección pública sin tocar el router.
+
+| Carpeta | Qué hay |
+|---|---|
+| `app/` | La app |
+| `native/` | El parche de Soulshale y los guiones que lo compilan |
+| `native/experimentos/` | El prototipo para mods. No forma parte de la app |
+| `tools/pruebas-en-vivo/` | Pruebas con el motor encendido y jugadores falsos |
+| `tools/grafica/` | La gráfica de arriba |
+| `docs/` | [Qué cambió en cada versión](docs/ESTADO.md), [cómo compilarla](docs/COMPILAR.md), [la firma](docs/FIRMA.md) y [los mods](docs/TRADUCTOR-MODS.md) |
+
+## ¿Y los mods?
+
+**La app todavía no carga mods.** Lo que hay es un prototipo aparte que traduce el servidor oficial, con Fabric y sus mods, al formato de Android. Ya funciona en un móvil de verdad:
+
+![Tres capturas jugando en un servidor dentro de un Redmi Note 8T: monstruos mutantes y máquinas de Create y Tech Reborn, un campo de lavanda de Biomes O' Plenty y un zombi mutante.](docs/img/mods.jpg)
+
+| Qué se ha probado | Mods | Cómo fue |
+|---|---|---|
+| **12 ligeros** | Lithium, FerriteCore, Collective, Jade, Chunky, FallingTree, No Chat Reports, AppleSkin, Simple Voice Chat, Healing Campfire, Village Spawn Point y Fabric API | 20 TPS con 8 jugadores, 15 con 10 |
+| **8 que añaden mundo** | Biomes O' Plenty, Enderscape, Mutant Monsters, Farmer's Delight, Waystones, Traveler's Backpack, Ecologics y Advanced Netherite | Va bien con 1 o 2 jugadores. Lo que más cuesta es estrenar terreno |
+| **Un paquete de 270** | [The Solar Apocalypse](https://modrinth.com/modpack/the-solar-apocalypse), con Create y Tech Reborn | Cargan todos, pero no va fluido: 14 TPS con 2 jugadores y 8 con 10 |
+| **Solo ver si arrancan** | 297 mods de Fabric, en un Android virtual | Arrancan 286 |
+
+Los tres primeros, en un Redmi Note 8T. De NeoForge y Forge no hay nada hecho.
+
+En este repositorio no hay ningún mod: son de sus autores y se bajan de sus páginas. Cómo funciona el prototipo y qué le falta, en [docs/TRADUCTOR-MODS.md](docs/TRADUCTOR-MODS.md); lo último, en la [PR 8](https://github.com/Jowy05/JS-Craft/pull/8).
+
+## Compilarla
+
+Hace falta Windows, el SDK de Android y Rust. Está paso a paso en [docs/COMPILAR.md](docs/COMPILAR.md).
 
 ## ¿Puedo usarla, copiarla o cambiarla?
 
 Sí. Puedes usar JS-Craft, hacer forks, cambiar el código y compartirlo, **siempre que dejes el aviso de autoría y la licencia**. Lo que **no se puede es venderla** ni usarla para ganar dinero. Así lo dice la licencia [PolyForm Noncommercial 1.0.0](LICENSE).
-
-## Compilarla
-
-El motor se compila en Windows. El guion busca solo estas herramientas y, si falta alguna, dice cuál es y cómo instalarla:
-
-| Qué | Cuál |
-|---|---|
-| JDK | 21. El motor también acepta uno más nuevo |
-| Android SDK | Plataforma 34, NDK y CMake, desde el SDK Manager de Android Studio. Probado con NDK 27.2.12479018 y CMake 3.22.1, y con NDK 28.2.13676358 y CMake 4.4.5. Gradle lo encuentra con `ANDROID_HOME` o `local.properties` |
-| Rust estable | Con uno de estos dos enlazadores:<br>**MSVC**: Visual Studio Build Tools, con «Desarrollo para el escritorio con C++», y `rustup toolchain install stable-x86_64-pc-windows-msvc`<br>**LLVM-MinGW**: `winget install MartinStorsjo.LLVM-MinGW.UCRT` y `rustup toolchain install stable-x86_64-pc-windows-gnullvm` |
-| Rust para Android | `rustup target add aarch64-linux-android --toolchain <la toolchain de arriba>` |
-
-```powershell
-git clone https://github.com/Jowy05/JS-Craft.git
-cd JS-Craft
-
-# 1. El motor. No va en el repositorio y solo hay que compilarlo la primera vez
-git clone https://github.com/hthoene/soulshale.git native/soulshale
-git -C native/soulshale checkout aacfa73
-git -C native/soulshale apply ../android-port.patch
-powershell -NoProfile -ExecutionPolicy Bypass -File native/build-soulshale-android.ps1
-
-# 2. La app. Sale en app/build/outputs/apk/release/
-$env:JAVA_HOME = 'C:\Program Files\Java\jdk-21'
-.\gradlew.bat assembleRelease
-```
-
-- Sin el paso 1 la app también compila, pero ningún servidor arranca.
-- Para ver qué herramientas usaría el guion del motor sin compilar, añade `-Comprobar`. Para elegirlas tú: `-AndroidSdk`, `-Ndk`, `-CMake`, `-JavaHome` y `-RustToolchain`. `-Ndk` y `-CMake` aceptan una versión instalada (`-Ndk 27.2.12479018`) o una carpeta.
-- El guion del emulador (`native/build-soulshale-emulator.ps1`), que solo hace falta para las pruebas en vivo, sigue pidiendo versiones y rutas fijas: NDK 28.2.13676358, CMake 4.4.5, JDK en `C:\Program Files\Java\jdk-21` y Rust con LLVM-MinGW.
-- La APK se firma con tu propia clave: créala una vez siguiendo [docs/FIRMA.md](docs/FIRMA.md). Sin clave sale sin firmar y no se puede instalar; para probar, usa `.\gradlew.bat assembleDebug`.
-- **Si ya tenías la app con otra firma, no la desinstales sin leer antes [cómo salvar tus mundos](docs/FIRMA.md#si-ya-tienes-la-app-instalada).**
-- Las pruebas unitarias se pasan con `.\gradlew.bat testDebugUnitTest`. Las que encienden el motor y meten jugadores-bot están en [tools/pruebas-en-vivo](tools/pruebas-en-vivo/LEEME.md).
-- Cada pull request y cada cambio en `master` pasan solos los tests, Lint y la compilación en GitHub Actions. La APK que sale de ahí va **sin motor**: sirve para comprobar que compila, no para jugar.
-
-## Qué hay en cada carpeta
-
-| Carpeta | Qué hay |
-|---|---|
-| `app/` | La app, en Kotlin y con las vistas nativas de Android: sin Compose ni AndroidX, para gastar poca RAM |
-| `native/` | El parche que adapta Soulshale a Android y los guiones que lo compilan |
-| `native/experimentos/` | El prototipo para mods de Fabric. No forma parte de la app |
-| `tools/pruebas-en-vivo/` | Las pruebas con el motor encendido |
-| `tools/grafica/` | La gráfica de arriba y cómo añadirle otro aparato |
-| `docs/ESTADO.md` | Qué cambió en cada versión, las medidas y lo que falta |
 
 ## Código de otros
 

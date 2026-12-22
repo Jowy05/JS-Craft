@@ -2,7 +2,7 @@
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hasta dónde aguanta el servidor</title>
 <style>
 @font-face{font-family:Pixel;src:url(data:font/woff2;base64,@@LETRA@@) format("woff2");font-weight:400}
-:root{--fondo:#0d1220;--panel:#161d2e;--panel2:#1c2539;--linea:#2a3550;--tinta:#f1f4fa;--tinta2:#a9b4ca;--cora:#ff4d57;--coraL:#ffb0b4;--coraO:#b8242e;--vacio:#2b3650;--ram:#338ced;--ramV:#25334f;--normal:#7f8aa3}
+:root{--fondo:#120e18;--panel:#1f1b29;--panel2:#272333;--linea:#3d374d;--tinta:#f3ece2;--tinta2:#b3a9c2;--cora:#ff4d57;--coraL:#ffb0b4;--coraO:#b8242e;--vacio:#403a50;--ram:#9d7fe0;--ramV:#3a3449;--normal:#8a8298}
 *{box-sizing:border-box}html{color-scheme:dark}
 body{margin:0;background:var(--fondo);color:var(--tinta);font:16px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
 .hoja{position:relative;max-width:1240px;margin:0 auto;padding:46px 36px 132px;overflow:hidden}
@@ -20,7 +20,7 @@ h2{font-size:38px;line-height:1;margin:0}.ap header p{margin:0;color:var(--tinta
 .fila svg{flex:none}.fila{display:flex;gap:13px;align-items:center;padding:10px 6px 10px 0}
 .fila strong{display:block;font-size:17px;line-height:1.2}.fila small{display:block;color:var(--tinta2);font-size:13.5px;line-height:1.35;margin-top:3px}
 .c{background:var(--panel2);border-radius:9px;padding:12px 12px 12px;display:flex;flex-direction:column;gap:9px;outline:0;cursor:default;text-align:left;border:0;color:inherit;font:inherit}
-.c:hover,.c:focus-visible{background:#25304a}.c:focus-visible{box-shadow:0 0 0 2px var(--tinta)}
+.c:hover,.c:focus-visible{background:#322c41}.c:focus-visible{box-shadow:0 0 0 2px var(--tinta)}
 .t{display:flex;align-items:baseline;gap:7px}.n{font-size:50px;line-height:.8}.t i{font-style:normal;color:var(--tinta2);font-size:14px}.t em{font-style:normal;margin-left:auto;font-size:14px;color:var(--tinta)}
 .co{display:grid;grid-template-columns:repeat(10,1fr);gap:2px;max-width:190px}.co svg{display:block;width:100%;height:auto}.clave svg{display:block;flex:none}
 .xp{display:grid;grid-template-columns:repeat(16,1fr);gap:2px;height:8px}.xp i{background:var(--ramV);border-radius:1px}.xp i.on{background:var(--ram)}
@@ -46,10 +46,12 @@ html.chat{--fondo:transparent;--panel:var(--card,#161d2e);--panel2:var(--muted,#
 .chat .fila{gap:9px;padding:4px 4px 4px 0}.chat .fila svg{width:28px;height:28px}.chat .fila strong{font-size:14px}.chat .fila small{font-size:12px}.chat .c{padding:9px 8px;gap:7px}.chat .n{font-size:36px}.chat .t{gap:4px}.chat .t i{font-size:11px}.chat .t em{font-size:11.5px}.chat .co{gap:1px}.chat .xp{height:6px;gap:1px}.chat .m{font-size:12px}
 .chat .pend{padding:12px 16px}.chat .sello{font-size:19px}.chat .duelo{gap:16px}.chat .duelo h3{font-size:13px}.chat .b{grid-template-columns:58px 1fr;font-size:13px;gap:7px}.chat .b u{height:16px}.chat .pie,.chat details{font-size:12.5px}
 @media (max-width:560px){.chat .rej{grid-template-columns:1fr 1fr}.chat .pj{display:none}.chat .fila{grid-column:1/-1}.chat .duelo{grid-template-columns:1fr}.chat .c .j{display:block}}
+.imagen details{display:none}.imagen .hoja{min-height:100vh}
 @media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 </style></head><body><main class="hoja" id="h"></main><div id="nota" role="status"></div>
 <script>
 const D=@@DATOS@@;
+if(location.hash==='#imagen')document.documentElement.classList.add('imagen');   // en la imagen no se puede abrir la tabla
 const N='http://www.w3.org/2000/svg',el=(t,a={},...h)=>{const e=document.createElement(t);for(const k in a)k==='class'?e.className=a[k]:e.setAttribute(k,a[k]);h.flat().forEach(x=>x!=null&&e.append(x));return e};
 // dibujos de pixeles hechos a mano: cada letra es un color
 const pix=(filas,col,t)=>{const w=filas[0].length,h=filas.length,s=document.createElementNS(N,'svg');s.setAttribute('viewBox',`0 0 ${w} ${h}`);s.setAttribute('width',w*t);s.setAttribute('height',h*t);s.setAttribute('shape-rendering','crispEdges');s.setAttribute('aria-hidden','true');filas.forEach((f,y)=>[...f].forEach((c,x)=>{if(col[c]){const r=document.createElementNS(N,'rect');r.setAttribute('x',x);r.setAttribute('y',y);r.setAttribute('width',1.02);r.setAttribute('height',1.02);r.setAttribute('fill',col[c]);s.append(r)}}));return s};
@@ -78,6 +80,6 @@ if(D.duelo){const s=el('div',{class:'duelo'});for(const m of D.duelo.medidas){co
 const t=el('table',{},el('tr',{},...['Aparato','Mods','Jugadores','TPS','ms por ciclo','RAM','Núcleos'].map(x=>el('th',{},x))));for(const a of D.aparatos)for(const f of a.filas||[])for(const c of f.v||[])t.append(el('tr',{},...[a.nombre,f.mods,c.j,num(c.tps,1),num(c.ms,1),mb(c.ram),c.cpu?num(c.cpu/100,1):'–'].map(x=>el('td',{},String(x)))));
 h.append(el('details',{},el('summary',{},'Ver los números en una tabla'),t),el('p',{class:'pie'},D.pie));
 // monte de bloques al fondo
-const mo=document.createElementNS(N,'svg');mo.setAttribute('class','monte');mo.setAttribute('viewBox','0 0 124 12');mo.setAttribute('preserveAspectRatio','none');mo.setAttribute('shape-rendering','crispEdges');mo.setAttribute('aria-hidden','true');const capa=(sem,base,amp,c)=>{let y=base;for(let x=0;x<124;x++){sem=(sem*16807)%2147483647;if(sem%5<2)y+=sem%2?1:-1;y=Math.max(12-amp,Math.min(11,y));const r=document.createElementNS(N,'rect');r.setAttribute('x',x);r.setAttribute('y',y);r.setAttribute('width',1.05);r.setAttribute('height',12-y+.1);r.setAttribute('fill',c);mo.append(r)}};capa(77,5,9,'#16203a');capa(2612,8,6,'#1b2b3f');capa(909,10,4,'#21402f');h.append(mo);
+const mo=document.createElementNS(N,'svg');mo.setAttribute('class','monte');mo.setAttribute('viewBox','0 0 124 12');mo.setAttribute('preserveAspectRatio','none');mo.setAttribute('shape-rendering','crispEdges');mo.setAttribute('aria-hidden','true');const capa=(sem,base,amp,c)=>{let y=base;for(let x=0;x<124;x++){sem=(sem*16807)%2147483647;if(sem%5<2)y+=sem%2?1:-1;y=Math.max(12-amp,Math.min(11,y));const r=document.createElementNS(N,'rect');r.setAttribute('x',x);r.setAttribute('y',y);r.setAttribute('width',1.05);r.setAttribute('height',12-y+.1);r.setAttribute('fill',c);mo.append(r)}};capa(77,5,9,'#1d1729');capa(2612,8,6,'#2a203c');capa(909,10,4,'#3b2b52');h.append(mo);
 document.documentElement.dataset.alto=Math.ceil(h.getBoundingClientRect().height);
 </script></body></html>
