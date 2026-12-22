@@ -831,7 +831,8 @@ class EngineLiveRunner : Instrumentation() {
             base.copy(
                 viewDistance = if (view > 0) view else auto.viewDistance,
                 simulationDistance = if (sim > 0) sim else auto.simulationDistance,
-                computeThreads = if (threads > 0) threads else auto.computeThreads
+                computeThreads = if (threads > 0) threads else auto.computeThreads,
+                profile = dev.jowy05.jscraft.model.ServerProfile.entries.firstOrNull { p -> p.key == args.getString("perfil") } ?: base.profile
             )
         }
         // ui=1: como lo haría una persona, con la app a la vista al pulsar «Iniciar» y cerrándola después.
@@ -846,7 +847,7 @@ class EngineLiveRunner : Instrumentation() {
         fun cpus() = proc("status").lines().firstOrNull { it.startsWith("Cpus_allowed_list") }?.substringAfter(":")?.trim()
         val pm = app.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
         fun thermal() = if (android.os.Build.VERSION.SDK_INT >= 29) pm.currentThermalStatus else -1
-        log("CONFIG visión=${c.viewDistance} simulación=${c.simulationDistance} hilos=${c.computeThreads} memoria=${sm.computeAutoMemoryBudgetMb()} MB")
+        log("CONFIG perfil=${c.profile.key} visión=${c.viewDistance} simulación=${c.simulationDistance} hilos=${c.computeThreads} memoria=${sm.computeAutoMemoryBudgetMb()} MB")
         log("MOTOR cpus=${cpus()} cpuset=${proc("cpuset").trim()} oom=${proc("oom_score_adj").trim()}")
         if (screen != null) {
             screen.finish(); Thread.sleep(4000)
