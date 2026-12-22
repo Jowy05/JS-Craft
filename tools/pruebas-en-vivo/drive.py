@@ -18,7 +18,11 @@ lc = subprocess.Popen(adb + ['logcat', '-v', 'raw', '-s', 'LIVE:I', 'AndroidRunt
 ins = subprocess.Popen(adb + ['shell', 'am', 'instrument', '-w', '-e', 'scenario', scen, *extras, 'dev.jowy05.jscraft.test/dev.jowy05.jscraft.live.EngineLiveRunner'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 bot = None; chat = []; res = []; threads = []
 def botreader(p):
-    for l in p.stdout: chat.append(l)
+    for l in p.stdout:
+        chat.append(l)
+        # Sin esto, un bot que no llega a entrar parece un fallo de la app.
+        m = re.search(r'"errors":(\{[^}]+\})', l)
+        if m: print('  (bot:', m.group(1)[:200] + ')', flush=True)
 def expect(name, sub):
     t = time.time() + 9
     while time.time() < t:

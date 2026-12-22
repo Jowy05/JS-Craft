@@ -146,6 +146,7 @@ class EngineLiveRunner : Instrumentation() {
                 "reposo" -> prepararReposo()
                 "wifi" -> wifi()
                 "sleep" -> sleep()
+                "pantallas" -> pantallas()
                 "copiaauto" -> copiaAuto()
                 "plugins" -> plugins()
                 "opciones" -> opciones()
@@ -511,10 +512,12 @@ class EngineLiveRunner : Instrumentation() {
         log("HOST expect saludo-en-modo-noche|confiar en JS-Servers")
         check("vuelve a la normalidad", waitFor(12_000) { !sm.getState(id).nightModeActive } && waitFor(12_000) { !toml().contains("view-distance = 4") }, toml().lines().filter { it.contains("distance") }.toString())
         check("sigue conectado y consta su entrada", sm.getState(id).onlinePlayers == listOf("bot00000") && sm.getState(id).activityEvents.count { it.title.contains("se ha conectado") } == 1, sm.getState(id).activityEvents.map { it.title }.toString())
-        log("HOST stopbots")
+        // El saludo sale 1,2 s después de entrar: si se va antes, no lo ve.
+        Thread.sleep(4000); log("HOST stopbots")
         check("se va: vuelve el modo noche", waitFor(20_000) { sm.getState(id).nightModeActive })
         app.prefs.nightModeEnabled = false
-        check("al apagarlo se restaura", waitFor(12_000) { !sm.getState(id).nightModeActive } && waitFor(12_000) { !toml().contains("view-distance = 4") })
+        // Vacío y sin nadie mirando, la app consulta el motor cada 15 s.
+        check("al apagarlo se restaura", waitFor(25_000) { !sm.getState(id).nightModeActive } && waitFor(12_000) { !toml().contains("view-distance = 4") })
     }
 
     // --- Órdenes sobre un jugador justo después de entrar: ¿hacen efecto de verdad?
@@ -583,8 +586,7 @@ class EngineLiveRunner : Instrumentation() {
             if (!startAndWait(id)) { check("arranca", false); return }
             val pid = enginePid(); val ram = sm.getState(id).serverRamMb
             check("se duerme", waitFor(90_000, 500) { sm.getState(id).status == ServerStatus.SLEEPING }, "${sm.getState(id).status}")
-            Thread.sleep(8000)
-            check("mismo proceso y casi sin RAM", enginePid() == pid && sm.getState(id).serverRamMb < 60, "$ram → ${sm.getState(id).serverRamMb} MB")
+            check("mismo proceso y casi sin RAM", waitFor(35_000, 500) { sm.getState(id).serverRamMb in 1..59 } && enginePid() == pid, "$ram → ${sm.getState(id).serverRamMb} MB")
             val t = System.currentTimeMillis()
             log("orden: " + cmd(id, "time query daytime"))
             check("despierta con una orden", waitFor(30_000, 100) { sm.getState(id).status == ServerStatus.ONLINE }, "${System.currentTimeMillis() - t} ms")
@@ -702,19 +704,33 @@ class EngineLiveRunner : Instrumentation() {
         check("sin webhook no hay avisos", !app.adminAlerts.webhook.enabled)
     }
 
+    /** Abre todas las pantallas de un servidor, parado y en marcha: ninguna debe cerrar la app. */
+    private fun pantallas() {
+        val id = "pant"; mk(id)
+        for (on in listOf(false, true)) {
+            if (on && !startAndWait(id)) { check("arranca", false); return }
+            for (page in dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage.entries) captura(id, page)
+        }
+        stopAndWait(id)
+        val act = startActivitySync(android.content.Intent(app, dev.jowy05.jscraft.ui.WebhookAlertsActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        Thread.sleep(1500); guardarVentana(act, "WEBHOOK"); check("se dibuja Avisos en Discord", File(app.filesDir, "captura-WEBHOOK.png").length() > 10_000)
+    }
+
+    private fun guardarVentana(act: Activity, name: String) = runOnMainSync {
+        val v = act.window.decorView
+        val b = android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)
+        v.draw(android.graphics.Canvas(b))
+        File(app.filesDir, "captura-$name.png").outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, it) }
+        act.finish()
+    }
+
     /** Dibuja solo la ventana de la app, nunca la pantalla del móvil. */
     private fun captura(id: String, page: dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage) {
         val act = startActivitySync(android.content.Intent(app, dev.jowy05.jscraft.ui.ServerDetailActivity::class.java)
             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
             .putExtra(dev.jowy05.jscraft.ui.ServerDetailActivity.EXTRA_SERVER_ID, id)) as dev.jowy05.jscraft.ui.ServerDetailActivity
         runOnMainSync { act.openSubPage(page) }; Thread.sleep(1500)
-        runOnMainSync {
-            val v = act.window.decorView
-            val b = android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)
-            v.draw(android.graphics.Canvas(b))
-            File(app.filesDir, "captura-${page.name}.png").outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, it) }
-            act.finish()
-        }
+        guardarVentana(act, page.name)
         check("se dibuja ${page.title}", File(app.filesDir, "captura-${page.name}.png").length() > 10_000)
     }
 
@@ -806,6 +822,18 @@ class EngineLiveRunner : Instrumentation() {
         check("la copia se importa", cfg != null, msg)
         if (cfg != null) { check("y el servidor recuperado arranca", startAndWait(cfg.id)); stopAndWait(cfg.id); waitFor(3000) { !repo.isServerActive(cfg.id) }; if (cfg.id != id) repo.deleteServer(cfg.id) }
         check("con el servidor en marcha se niega", startAndWait(id) && !ext.backupNow(id).ok)
+        // Copia automática de verdad: la lanza Android, con el servidor encendido y vacío.
+        val prefs = app.getSharedPreferences("jscraft_external_backups", 0)
+        fun pendiente() { prefs.edit().remove("last_ok_$id").commit(); app.autoBackups.setPeriod(id, dev.jowy05.jscraft.core.AutoBackupPeriod.DAILY) }
+        val last = ext.listBackups(id)!!.first().file.name; val pid = enginePid()
+        pendiente(); log("HOST adb cmd jobscheduler run -f dev.jowy05.jscraft 7001")
+        check("automática: Android la hace sola", waitFor(200_000, 500) { app.autoBackups.lastOkMs(id) > 0 } && ext.listBackups(id)!!.first().file.name != last, "${app.autoBackups.lastError(id)}")
+        check("automática: el servidor vuelve", waitFor(30_000) { sm.getState(id).status == ServerStatus.ONLINE } && enginePid() != pid)
+        check("automática: respeta el límite", ext.listBackups(id)?.size == 2)
+        check("entra un jugador", bots(id, 1, 25565)); val pid2 = enginePid(); Thread.sleep(3000)
+        pendiente(); log("HOST adb cmd jobscheduler run -f dev.jowy05.jscraft 7001"); Thread.sleep(140_000)
+        check("automática: con alguien dentro espera", app.autoBackups.lastOkMs(id) == 0L && enginePid() == pid2 && sm.getState(id).onlineCount == 1 && app.autoBackups.lastError(id) == null)
+        log("HOST stopbots"); app.autoBackups.setPeriod(id, dev.jowy05.jscraft.core.AutoBackupPeriod.OFF)
         ext.clearFolder(); ext.keep = ExternalBackups.DEFAULT_KEEP
         act.finish()
     }
