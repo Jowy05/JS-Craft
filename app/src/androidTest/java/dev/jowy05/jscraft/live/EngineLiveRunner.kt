@@ -5,6 +5,9 @@ import android.app.Instrumentation
 import android.os.Bundle
 import android.util.Log
 import dev.jowy05.jscraft.JsCraftApp
+import dev.jowy05.jscraft.core.DeviceTuning
+import dev.jowy05.jscraft.core.ExternalBackups
+import dev.jowy05.jscraft.core.ModrinthCatalog
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.model.ServerConfig
 import dev.jowy05.jscraft.model.ServerStatus
@@ -137,6 +140,11 @@ class EngineLiveRunner : Instrumentation() {
                 "review" -> review()
                 "joinorder" -> joinOrder()
                 "night" -> night()
+                "medir" -> medir()
+                "hung" -> hung()
+                "modrinth" -> modrinth()
+                "external" -> external()
+                "tuning" -> tuning()
                 else -> check("escenario desconocido", false, sc)
             }
         } catch (t: Throwable) {
@@ -196,7 +204,7 @@ class EngineLiveRunner : Instrumentation() {
         log("HOST stopbots")
         check("salida detectada", waitFor(20_000) { sm.getState(id).onlinePlayers.isEmpty() })
         check("para limpio", stopAndWait(id), sm.getState(id).status.name)
-        check("estado final STOPPED", sm.getState(id).status == ServerStatus.STOPPED, sm.getState(id).status.name)
+        check("estado final STOPPED", waitFor(3000) { sm.getState(id).status == ServerStatus.STOPPED }, sm.getState(id).status.name)
     }
 
     // --- Un jugador sin permisos intenta falsear túnel / captcha / arranque
@@ -560,6 +568,123 @@ class EngineLiveRunner : Instrumentation() {
 
     private fun enginePid(): Int = File("/proc").listFiles()!!.firstOrNull { f -> try { File(f, "cmdline").readText().contains("libsoulshale") } catch (_: Exception) { false } }?.name?.toInt() ?: -1
 
+    // --- Descarga real de Modrinth con su SHA-512, y arranque con el pack puesto
+    private fun modrinth() {
+        val id = "mod"; mk(id)
+        val dp = File(repo.serverDir(id), "world/datapacks").apply { mkdirs() }
+        val pack = ModrinthCatalog.TOP_10_PACKS.first { it.slug == "structory" }
+        val r = ModrinthCatalog.downloadPack(pack, dp)
+        check("se descarga y supera el SHA-512", r.first, r.second)
+        val before = dp.listFiles()!!.associate { it.name to it.length() }
+        val bad = ModrinthCatalog.PackSource(pack.fallbackUrl, "0".repeat(128))
+        val r2 = ModrinthCatalog.installFirstValid(pack, dp, listOf(bad)) { _, f -> f.writeBytes(ByteArray(2000)) }
+        check("uno alterado se rechaza sin tocar el instalado", !r2.first && dp.listFiles()!!.associate { it.name to it.length() } == before, r2.second)
+        check("arranca con el pack", startAndWait(id))
+        val list = cmd(id, "datapack list enabled").joinToString(" ")
+        check("el motor lo carga", before.keys.any { list.contains(it) }, list)
+    }
+
+    /** Copia externa con el selector de Android de verdad. El guion del PC crea antes Documents/JSCraft-prueba. */
+    private fun external() {
+        val id = "ext"; mk(id)
+        app.getSharedPreferences("jscraft_external_backups", 0).edit().clear().commit()
+        check("arranca y crea mundo", startAndWait(id)); stopAndWait(id); waitFor(3000) { !repo.isServerActive(id) }
+        val act = startActivitySync(android.content.Intent(app, dev.jowy05.jscraft.ui.ServerDetailActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(dev.jowy05.jscraft.ui.ServerDetailActivity.EXTRA_SERVER_ID, id)) as dev.jowy05.jscraft.ui.ServerDetailActivity
+        val ext = ExternalBackups(app, repo)
+        fun row(text: String): Boolean {
+            var ok = false
+            runOnMainSync {
+                val out = ArrayList<android.view.View>()
+                act.window.decorView.findViewsWithText(out, text, android.view.View.FIND_VIEWS_WITH_TEXT)
+                var v: android.view.View? = out.firstOrNull()
+                while (v != null && !v.hasOnClickListeners()) v = v.parent as? android.view.View
+                ok = v?.performClick() == true
+            }
+            return ok
+        }
+        fun tapSystem(vararg texts: String): Boolean = waitFor(8000, 300) {
+            val root = uiAutomation.rootInActiveWindow ?: return@waitFor false
+            if (root.packageName == app.packageName) return@waitFor false
+            var n = texts.asSequence().flatMap { t -> root.findAccessibilityNodeInfosByText(t).filter { it.text?.toString().equals(t, true) } }.firstOrNull()
+            while (n != null && !n.isClickable) n = n.parent
+            n?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
+        }
+        runOnMainSync { act.openSubPage(dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage.BACKUPS) }
+        waitForIdleSync()
+        // El selector se abre ya en la carpeta de prueba: no se recorre nada del dueño del móvil.
+        val start = android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents/JSCraft-prueba")
+        check("se ve el botón", row("Guardar copia fuera de la app").let { waitFor(5000) { uiAutomation.rootInActiveWindow?.packageName?.let { p -> p != app.packageName } == true } })
+        uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK); Thread.sleep(1500)
+        runOnMainSync { act.startActivityForResult(ext.pickFolderIntent().putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, start), 405) }
+        check("selector: usar esta carpeta", tapSystem("Usar esta carpeta", "Use this folder"))
+        check("selector: permitir", tapSystem("Permitir", "Allow"))
+        check("la app se queda con el permiso", waitFor(8000) { ext.hasFolderAccess() }, ext.folderUri?.lastPathSegment ?: "sin carpeta")
+        if (!ext.hasFolderAccess()) { act.finish(); return }
+        waitForIdleSync(); Thread.sleep(1000)
+        check("botón: guarda la copia", row("Guardar copia fuera de la app") && waitFor(60_000, 300) { ext.listBackups(id)?.size == 1 }, "${ext.listBackups(id)?.map { it.file.name }}")
+        ext.keep = 2
+        repeat(2) { Thread.sleep(1100); val r = ext.backupNow(id); check("copia ${it + 2}", r.ok, r.message) }
+        check("conserva solo 2", ext.listBackups(id)?.size == 2)
+        val newest = ext.listBackups(id)!!.first()
+        val (cfg, msg) = repo.importFullServerBundle(android.net.Uri.parse(newest.file.ref))
+        check("la copia se importa", cfg != null, msg)
+        if (cfg != null) { check("y el servidor recuperado arranca", startAndWait(cfg.id)); stopAndWait(cfg.id); waitFor(3000) { !repo.isServerActive(cfg.id) }; if (cfg.id != id) repo.deleteServer(cfg.id) }
+        check("con el servidor en marcha se niega", startAndWait(id) && !ext.backupNow(id).ok)
+        ext.clearFolder(); ext.keep = ExternalBackups.DEFAULT_KEEP
+        act.finish()
+    }
+
+    // --- Ajustes → Recursos → «Ajustar a este móvil»
+    private fun tuning() {
+        val id = "tune"; mk(id)
+        val auto = DeviceTuning.forThisDevice(sm.readDeviceTelemetry().totalRamMb)
+        check("sin kiosco en un móvil personal", !app.kioskManager.isDeviceOwner() && !dev.jowy05.jscraft.core.AppPrefs(app).let { app.getSharedPreferences("jscraft_prefs", 0).edit().remove("kiosk_auto_lock").commit(); it.kioskAutoLock || it.kioskSuspendApps })
+        val act = startActivitySync(android.content.Intent(app, dev.jowy05.jscraft.ui.ServerDetailActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(dev.jowy05.jscraft.ui.ServerDetailActivity.EXTRA_SERVER_ID, id)) as dev.jowy05.jscraft.ui.ServerDetailActivity
+        fun find(text: String): android.view.View? {
+            val out = ArrayList<android.view.View>()
+            act.window.decorView.findViewsWithText(out, text, android.view.View.FIND_VIEWS_WITH_TEXT)
+            return out.firstOrNull()
+        }
+        fun tap(text: String): Boolean {
+            var ok = false
+            runOnMainSync {
+                var v: android.view.View? = find(text)
+                while (v != null && !v.hasOnClickListeners()) v = v.parent as? android.view.View
+                ok = v?.performClick() == true
+            }
+            waitForIdleSync(); return ok
+        }
+        runOnMainSync { act.openSubPage(dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage.RESOURCES) }
+        waitForIdleSync()
+        check("se ve el botón", tap("Ajustar a este móvil"))
+        check("se guarda", tap("Guardar"))
+        val c = repo.loadServer(id)!!
+        check("quedan los valores del móvil", c.viewDistance == auto.viewDistance && c.simulationDistance == auto.simulationDistance && c.computeThreads == auto.computeThreads, "${c.viewDistance}/${c.simulationDistance}/${c.computeThreads}")
+        act.finish()
+    }
+
+    // --- Motor vivo pero congelado: se detecta y se reinicia
+    private fun hung() {
+        val id = "hung"; mk(id)
+        if (!startAndWait(id)) { check("arranca", false); return }
+        Thread.sleep(3000)
+        val pid = enginePid(); val t0 = System.currentTimeMillis()
+        // Lo que hacía antes la app para forzar el cierre: se comprueba que con el motor congelado no sirve.
+        val probe = ProcessBuilder("sleep", "60").start()
+        val probePid = probe.javaClass.getDeclaredField("pid").apply { isAccessible = true }.getInt(probe)
+        android.os.Process.sendSignal(probePid, 19); Thread.sleep(300)
+        probe.destroyForcibly()
+        log("destroyForcibly con proceso congelado: muere=${probe.waitFor(3, TimeUnit.SECONDS)}")
+        android.os.Process.sendSignal(probePid, 9)
+        android.os.Process.sendSignal(pid, 19)
+        check("detecta el cuelgue", waitFor(200_000, 500) { sm.getState(id).activityEvents.any { it.title.contains("dejó de responder") } }, "${(System.currentTimeMillis() - t0) / 1000} s")
+        check("y vuelve solo", waitFor(40_000) { sm.getState(id).status == ServerStatus.ONLINE } && enginePid() != pid, "${sm.getState(id).status}")
+    }
+
     // --- Batería crítica → apagado limpio; vuelve la corriente → se reanuda solo
     private fun battery() {
         val id = "batt"; mk(id)
@@ -637,6 +762,57 @@ class EngineLiveRunner : Instrumentation() {
         File(app.filesDir, "web_done").delete()
         log("HOST stopbots")
         app.webPanel.stop()
+    }
+
+    /**
+     * Rendimiento en un móvil real. Extras: view, sim, threads (0 = los que elija la app), bots, secs, move.
+     * Escribe una línea MED cada 5 s y un RESUMEN, para comparar dos configuraciones con el mismo mundo.
+     */
+    private fun medir() {
+        fun n(k: String, def: Int) = args.getString(k)?.toIntOrNull() ?: def
+        val id = "medir"
+        val players = n("bots", 4); val secs = n("secs", 90)
+        val c = mk(id) {
+            val base = it.copy(maxPlayers = 20, gamemode = "creative", seed = "424242")
+            val view = n("view", 0); val sim = n("sim", 0); val threads = n("threads", 0)
+            val auto = DeviceTuning.forThisDevice(sm.readDeviceTelemetry().totalRamMb)
+            base.copy(
+                viewDistance = if (view > 0) view else auto.viewDistance,
+                simulationDistance = if (sim > 0) sim else auto.simulationDistance,
+                computeThreads = if (threads > 0) threads else auto.computeThreads
+            )
+        }
+        // ui=1: como lo haría una persona, con la app a la vista al pulsar «Iniciar» y cerrándola después.
+        val screen = if (args.getString("ui") == "1") {
+            startActivitySync(android.content.Intent(app, dev.jowy05.jscraft.ui.MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        } else null
+        val t0 = System.currentTimeMillis()
+        if (!startAndWait(id)) { check("arranca", false); return }
+        val pid = enginePid()
+        fun proc(f: String) = try { File("/proc/$pid/$f").readText() } catch (_: Exception) { "" }
+        fun ticks(): Long = proc("stat").substringAfterLast(") ").split(" ").let { (it.getOrNull(11)?.toLongOrNull() ?: 0L) + (it.getOrNull(12)?.toLongOrNull() ?: 0L) }
+        fun cpus() = proc("status").lines().firstOrNull { it.startsWith("Cpus_allowed_list") }?.substringAfter(":")?.trim()
+        val pm = app.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+        fun thermal() = if (android.os.Build.VERSION.SDK_INT >= 29) pm.currentThermalStatus else -1
+        log("CONFIG visión=${c.viewDistance} simulación=${c.simulationDistance} hilos=${c.computeThreads} memoria=${sm.computeAutoMemoryBudgetMb()} MB")
+        log("MOTOR cpus=${cpus()} cpuset=${proc("cpuset").trim()} oom=${proc("oom_score_adj").trim()}")
+        if (screen != null) {
+            screen.finish(); Thread.sleep(4000)
+            log("MOTOR sin pantalla: cpus=${cpus()} cpuset=${proc("cpuset").trim()} oom=${proc("oom_score_adj").trim()}")
+        }
+        log("HOST bots $players 25565 ${c.viewDistance} ${args.getString("move") ?: "mix"}")
+        check("entran $players", waitFor(60_000) { sm.getState(id).onlineCount >= players }, "${sm.getState(id).onlineCount}")
+        val mspt = ArrayList<Double>(); val p95 = ArrayList<Double>(); val tps = ArrayList<Double>(); var ram = 0; var worst = 0
+        var lastTicks = ticks(); var lastMs = System.currentTimeMillis(); val firstTicks = lastTicks; val firstMs = lastMs
+        repeat(secs / 5) {
+            Thread.sleep(5000)
+            val st = sm.getState(id); val tel = sm.readDeviceTelemetry(); val now = System.currentTimeMillis(); val tk = ticks()
+            mspt += st.msptMean; p95 += st.msptP95; tps += st.tps; ram = maxOf(ram, st.serverRamMb); worst = maxOf(worst, thermal())
+            log("MED t=${(now - t0) / 1000} tps=%.1f mspt=%.2f p95=%.2f chunks=${st.chunks} ent=${st.entities} jug=${st.onlineCount} ram=${st.serverRamMb} libre=${tel.availRamMb} cpu=%.0f%% bat=%.1f termico=${thermal()} cpus=${cpus()}".format(java.util.Locale.US, st.tps, st.msptMean, st.msptP95, (tk - lastTicks) * 10.0 * 100 / (now - lastMs), tel.batteryTempC))
+            lastTicks = tk; lastMs = now
+        }
+        log("RESUMEN mspt=%.2f p95max=%.2f tpsmin=%.1f ram=$ram cpu=%.0f%% termico=$worst jugadores=${sm.getState(id).onlineCount}".format(java.util.Locale.US, mspt.average(), p95.maxOrNull() ?: 0.0, tps.minOrNull() ?: 0.0, (lastTicks - firstTicks) * 1000.0 / (lastMs - firstMs)))
+        log("HOST stopbots")
     }
 
     companion object { const val TAG = "LIVE" }

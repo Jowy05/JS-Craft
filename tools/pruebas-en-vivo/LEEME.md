@@ -23,6 +23,13 @@ adb -s <serial> install -r -t app/build/outputs/apk/androidTest/debug/app-debug-
 
 Los escenarios están en `app/src/androidTest/java/dev/jowy05/jscraft/live/EngineLiveRunner.kt`.
 
+## En un móvil de verdad (ARM64)
+Compilar sin `-PengineTestLibs`, con `libsoulshale.so` en `app/src/main/jniLibs/arm64-v8a`. Para comparar rendimiento:
+`python -I drive.py <serial> medir 260 view=12 sim=8 threads=3 bots=4 secs=60 ui=1` (sin `view`/`sim`/`threads` usa los que elige la app).
+- Todos los escenarios borran los ajustes de la app: no pasarlos en un móvil con servidores que importen.
+- `external` necesita antes `adb shell mkdir -p /sdcard/Documents/JSCraft-prueba` (bórrala al acabar) y maneja solo el selector de carpetas; `modrinth` necesita Internet.
+- `heat` y `battery` falsean la batería de todo el sistema: no usarlos en el móvil personal de nadie.
+
 ## Trampas ya pisadas
 - No lanzar dos tandas a la vez contra el mismo emulador: las dos atienden las peticiones y entran bots de más.
 - El Monkey cambia interruptores de la app; el arnés restaura los ajustes de fábrica al empezar cada escenario.

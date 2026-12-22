@@ -139,4 +139,6 @@ dependencies {
     // Intencionalmente sin Jetpack Compose, sin Material3 ni AndroidX pesados:
     // usa unicamente el framework nativo de Android para consumo minimo de RAM (~15-25 MB PSS).
     testImplementation("junit:junit:4.13.2")
+    // En los tests de JVM, el org.json de Android es un stub que siempre falla.
+    testImplementation("org.json:json:20240303")
 }
