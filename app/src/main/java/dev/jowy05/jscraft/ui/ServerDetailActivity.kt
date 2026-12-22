@@ -71,6 +71,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
         RESOURCES("Recursos"),
         MEMORY("Memoria y reposo"),
         RULES("Reglas"),
+        VANILLA_PROPERTIES("Opciones oficiales"),
         BACKUPS("Copias y migración"),
         DATAPACKS("Datapacks"),
         PLUGINS("Plugins"),
@@ -598,6 +599,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
             SubPage.RESOURCES -> panels.buildResources(config)
             SubPage.MEMORY -> panels.buildMemory(config)
             SubPage.RULES -> panels.buildRules(config, state)
+            SubPage.VANILLA_PROPERTIES -> VanillaPropertiesPanel(this).build(config)
             SubPage.BACKUPS -> panels.buildBackups(config, state)
             SubPage.DATAPACKS -> panels.buildDatapacks(config, state)
             SubPage.PLUGINS -> PluginsPanel(this).build(config, state)
@@ -1665,6 +1667,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
             Triple(R.drawable.ic_globe, "Pregenerar mundo", SubPage.PREGEN),
             Triple(R.drawable.ic_clock, "Tareas programadas", SubPage.SCHEDULES),
             Triple(R.drawable.ic_sliders, "Reglas", SubPage.RULES),
+            Triple(R.drawable.ic_settings, "Opciones oficiales", SubPage.VANILLA_PROPERTIES),
             Triple(R.drawable.ic_database, "Copias y migración", SubPage.BACKUPS),
             Triple(R.drawable.ic_database, "Almacenamiento", SubPage.STORAGE),
             Triple(R.drawable.ic_puzzle, "Datapacks", SubPage.DATAPACKS),
@@ -1684,6 +1687,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                 SubPage.PLUGINS -> "Voz por proximidad, terreno lejano, tabulador y recorte"
                 SubPage.HEALTH_CHECK -> "Semáforo de Wi-Fi, ping, túnel, RAM y batería"
                 SubPage.ALERTS -> "Notificaciones de jugadores, TPS bajos, calor y whitelist"
+                SubPage.VANILLA_PROPERTIES -> "server.properties: vuelo, inactividad, red, privacidad…"
                 SubPage.RESOURCE_PACK -> if (config.resourcePackUrl.isNotBlank()) "Configurado · ${config.resourcePackLocalFile.ifBlank { "URL externa" }}" else "Texturas automáticas al entrar (URL o .zip local)"
                 else -> null
             }
@@ -2366,7 +2370,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
         /** Con campos a medio rellenar: no se rehacen solas. */
         private val EDITABLE_PAGES = setOf(
             SubPage.WORLD, SubPage.ACCESS, SubPage.CONNECTION, SubPage.RESOURCES, SubPage.MEMORY,
-            SubPage.RESOURCE_PACK, SubPage.BOSSBAR, SubPage.PLAYER_DETAIL, SubPage.PLAYER_LIST
+            SubPage.VANILLA_PROPERTIES, SubPage.RESOURCE_PACK, SubPage.BOSSBAR, SubPage.PLAYER_DETAIL, SubPage.PLAYER_LIST
         )
         private val LIVE_PAGES = setOf(SubPage.PERFORMANCE, SubPage.POWER_COST, SubPage.TUNNEL_QR)
         private const val REQ_PICK_DATAPACK = 401
