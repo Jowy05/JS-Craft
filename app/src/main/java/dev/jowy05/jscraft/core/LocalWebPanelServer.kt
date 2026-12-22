@@ -620,6 +620,7 @@ class LocalWebPanelServer(
                     .put("tps", st.tps)
                     .put("msptMean", st.msptMean)
                     .put("msptP95", st.msptP95)
+                    .put("silentSeconds", if (st.silentSinceMs > 0L) ((System.currentTimeMillis() - st.silentSinceMs) / 1000).coerceAtLeast(1) else 0)
                     .put("chunks", st.chunks)
                     .put("entities", st.entities)
                     .put("ramMb", st.serverRamMb)
@@ -748,6 +749,7 @@ class LocalWebPanelServer(
                     .put("avgTps", String.format(Locale.US, "%.1f", summary.avgTps))
                     .put("minTps", String.format(Locale.US, "%.1f", summary.minTps))
                     .put("maxPlayers", summary.maxPlayers)
+                    .put("lags", LagTracker.summary(summary.lags, summary.worstLagMs))
                     .put("avgRamMb", summary.avgRamMb)
                     .put("maxRamMb", summary.maxRamMb)
                     .put("avgTempC", String.format(Locale.US, "%.1f", summary.avgTempC))
@@ -1735,7 +1737,7 @@ async function refreshSecondary(){
     lastHistory = hist;
     const sm = hist.summary || {};
     document.getElementById('histSummary').textContent = sm.sampleCount > 0
-      ? ('Muestras: '+sm.sampleCount+' · TPS med/mín: '+sm.avgTps+'/'+sm.minTps+' · Temp máx: '+sm.maxTempC+' °C · Batería med/mín: '+sm.avgBatteryPct+'%/'+sm.minBatteryPct+'% · Consumo: '+sm.avgDrawMa+' mA ('+sm.avgWallWatts+' W · '+sm.estimatedWh+' Wh ≈ '+sm.estimatedEur+' €)')
+      ? ('Muestras: '+sm.sampleCount+' · TPS med/mín: '+sm.avgTps+'/'+sm.minTps+' · Retrasos: '+sm.lags+' · Temp máx: '+sm.maxTempC+' °C · Batería med/mín: '+sm.avgBatteryPct+'%/'+sm.minBatteryPct+'% · Consumo: '+sm.avgDrawMa+' mA ('+sm.avgWallWatts+' W · '+sm.estimatedWh+' Wh ≈ '+sm.estimatedEur+' €)')
       : 'Sin muestras todavía en este rango.';
     drawHistory();
   }
@@ -1814,7 +1816,7 @@ async function refreshNow(){
   document.getElementById('btnStart').style.display = (d.status==='STOPPED'||d.status==='ERROR')?'inline-block':'none';
   document.getElementById('btnStop').style.display = (d.status==='ONLINE'||d.status==='STARTING'||d.status==='SLEEPING')?'inline-block':'none';
   document.getElementById('statsGrid').innerHTML = [
-    ['TPS / MSPT', d.status==='ONLINE' ? (d.tps.toFixed(1)+' · '+d.msptMean.toFixed(1)+' ms') : '—'],
+    ['TPS / MSPT', d.status!=='ONLINE' ? '—' : d.silentSeconds>0 ? ('Sin respuesta · '+d.silentSeconds+' s') : (d.tps.toFixed(1)+' · '+d.msptMean.toFixed(1)+' ms')],
     ['RAM server / libre', d.ramMb+' MB / '+dev.availRamMb+' MB'],
     ['Chunks / Entidades', d.chunks+' / '+d.entities],
     ['Batería / Temp.', dev.batteryPct+' % · '+dev.batteryTempC.toFixed(1)+' °C'],

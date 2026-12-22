@@ -6,6 +6,24 @@
 - **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, Apache-2.0) con el parche de `native/` y nada más (SHA-256 `0a1254c22daf83f27732ba343b887d8439193477ec5859b52abf3f7f0c400c6f`).
 - **Pruebas en vivo**: ver `tools/pruebas-en-vivo/LEEME.md`. **Mods**: ver `docs/SOPORTE-MODS.md` y, sobre todo, `docs/TRADUCTOR-MODS.md` (Fabric sin Java aparte y con la mitad de RAM; prototipo en `native/experimentos/traductor`).
 
+## Novedades de `v0.6.3` (parones, calor y memoria; sin publicar)
+Sale de la [incidencia 10](https://github.com/Jowy05/JS-Craft/issues/10): hasta 166 jugadores falsos en un Galaxy S25+, con parones de 8 s que la app no enseñaba.
+
+- **Parones**
+  - **La causa**: cuando el juego necesitaba un trozo de mundo que no estaba hecho, se ponía a la cola detrás de lo que miraba cada jugador. Ahora va el primero.
+    Con 20 jugadores a velocidad de élitros y los diez datapacks (Android virtual), pasa de 18 s parado a 2 s y de 30 a 15 ms por ciclo.
+  - **Quién lo provocaba**: From The Fog, que obliga al servidor a esperar terreno. Sin él no hay ni una espera. El catálogo lo avisa.
+  - **La app los enseña**: «Sin respuesta desde hace 6 s» mientras duran (antes se quedaban puestos los 20 TPS), una línea en Actividad, el último en Rendimiento, los
+    de la semana en Histórico y un aviso si se repiten con gente dentro. Los cuenta aunque el motor se los calle: solo apunta uno cada 15 s.
+- **Calor y modo noche no bajaban la visión.** El motor contestaba «aplicado» y no cambiaba nada hasta reiniciar. Ahora descarga mundo al momento (de 529 a 225 trozos con un
+  jugador) y lo recupera después.
+- **Memoria según el móvil**: a los de 6 GB o más les daba muy poca y el motor recortaba visión con 2 GB libres. Ahora son hasta 900 MB en uno de 4 GB, 1,6 GB en uno de 6, 2,4 en
+  uno de 8 y 3 en uno de 12. Es un tope, no lo que gasta. Con el servidor encendido baja solo si al móvil le queda poca.
+- **Los hilos que generan terreno ceden el paso al juego.** En Android esa parte del motor no se compilaba.
+- **Pregeneración**: avance y tiempo restante en español, comprueba que cabe antes de empezar y una pausa pedida se respeta, también tras reiniciar.
+- **Seguridad**: quien hubiera pasado por modo creativo podía colar en el registro, con el nombre de un arma, un aviso falso o una dirección de túnel falsa.
+- Un mismo tope de 100 jugadores en todas las pantallas.
+
 ## Novedades de `v0.6.2` (primera versión para descargar)
 - **Un servidor nuevo con los datapacks marcados de fábrica no arrancaba.** La última versión de Towns and Towers trae una errata (`Snowy` en vez de `snowy`) y el motor se cerraba. Ahora ignora la propiedad desconocida, como hace Minecraft. Si otro datapack impide generar el mundo, la app dice cuál es. Arreglo de Elgeryy1 (PR #9).
 - **El motor ya no lleva rutas del PC**: Rust dejaba escritas dentro del archivo las carpetas donde se compila, con el nombre de usuario. `build-soulshale-android.ps1` las cambia por `cargo` y `soulshale`.

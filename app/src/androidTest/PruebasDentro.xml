@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Solo con -PpruebasDentro: la APK de debug lleva dentro las pruebas en vivo y se prueba a sí misma. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <instrumentation
+        android:name="dev.jowy05.jscraft.live.EngineLiveRunner"
+        android:targetPackage="dev.jowy05.jscraft" />
+</manifest>

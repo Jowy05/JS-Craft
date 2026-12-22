@@ -15,6 +15,8 @@ import android.widget.TextView
 import android.widget.Toast
 import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
+import dev.jowy05.jscraft.core.LagTracker
+import dev.jowy05.jscraft.core.PregenPlan
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.core.TelemetryHistoryStore
 import dev.jowy05.jscraft.core.WorldStatsReader
@@ -25,6 +27,7 @@ import dev.jowy05.jscraft.model.ServerConfig
 import dev.jowy05.jscraft.model.ServerRuntimeState
 import dev.jowy05.jscraft.model.ServerStatus
 import dev.jowy05.jscraft.model.Waypoint
+import dev.jowy05.jscraft.model.WorldFormat
 import dev.jowy05.jscraft.ui.views.HistoryChartView
 import dev.jowy05.jscraft.ui.views.PlayerAvatarView
 import dev.jowy05.jscraft.ui.views.QrCodeView
@@ -127,6 +130,14 @@ class ServerAdminPanels(
     // -------------------------------------------------------------------------
     // 1. PREGENERADOR DE MUNDO (soulshale pregen)
     // -------------------------------------------------------------------------
+    /** Llenar el almacenamiento puede dejar el mundo sin guardar. */
+    private fun hasRoomFor(bytes: Long): Boolean {
+        val free = app.repository.freeStorageBytes()
+        if (free >= bytes + PregenPlan.KEEP_FREE_BYTES) return true
+        Ui.toast(activity, "No cabe: ocuparía unos ${PregenPlan.sizeText(bytes)} y hay que dejar ${PregenPlan.sizeText(PregenPlan.KEEP_FREE_BYTES)} libres. Quedan ${PregenPlan.sizeText(free)}.", long = true)
+        return false
+    }
+
     fun buildPregen(cfg: ServerConfig, state: ServerRuntimeState): View {
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
@@ -156,7 +167,24 @@ class ServerAdminPanels(
             })
             list.addView(Ui.divider(activity))
 
-            list.addView(Ui.navRow(activity, R.drawable.ic_globe, "Radio desde el spawn", "$pregenRadiusBlocks bloques") {
+            state.pregen?.let { p ->
+                val left = if (p.isPaused(System.currentTimeMillis())) "En pausa" else p.secondsLeft?.let { "Quedan ${PregenPlan.timeText(it)}" }
+                val disk = if (p.disk == "0 B") null else "${p.disk} en disco"
+                list.addView(Ui.navRow(
+                    activity,
+                    R.drawable.ic_clock,
+                    "Generando terreno · ${dimLabels[p.dimension] ?: p.dimension}",
+                    listOfNotNull(left, disk).joinToString(" · ").ifEmpty { null },
+                    trailingText = String.format(Locale.US, "%.1f %%", p.percent),
+                    showChevron = false
+                ) {})
+                list.addView(Ui.divider(activity))
+            }
+
+            val anvil = cfg.worldFormat != WorldFormat.SOULSHALE
+            val needed = PregenPlan.bytes(pregenRadiusBlocks, pregenShape, pregenWorld, anvil)
+            val radiusText = "$pregenRadiusBlocks bloques · unos ${PregenPlan.sizeText(needed)}"
+            list.addView(Ui.navRow(activity, R.drawable.ic_globe, "Radio desde el spawn", radiusText) {
                 val opts = arrayOf("500 bloques (rápido)", "1000 bloques (recomendado)", "1500 bloques", "2000 bloques", "Personalizado…")
                 val vals = intArrayOf(500, 1000, 1500, 2000, -1)
                 AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
@@ -201,6 +229,7 @@ class ServerAdminPanels(
                 })
                 if (pregenAwaitingConfirm) {
                     addView(actionBtn("Confirmar e iniciar", primary = true) {
+                        if (!hasRoomFor(needed)) return@actionBtn
                         app.serverManager.runCommand(cfg.id, "soulshale pregen confirm") { fb ->
                             pregenOutput = fb.joinToString("\n").ifBlank { "Pregeneración iniciada." }
                             pregenAwaitingConfirm = false
@@ -264,6 +293,7 @@ class ServerAdminPanels(
                     .setTitle("Pregeneración sin jugadores")
                     .setItems(items) { _, which ->
                         if (which == 0) {
+                            if (!hasRoomFor(PregenPlan.bytes(pregenRadiusBlocks, "circle", "minecraft:overworld", anvil))) return@setItems
                             app.serverManager.runCommand(cfg.id, "soulshale config set pregen.idle-radius $pregenRadiusBlocks") {}
                             app.serverManager.runCommand(cfg.id, "soulshale config set pregen.idle true") { fb ->
                                 pregenOutput = fb.joinToString("\n")
@@ -293,7 +323,7 @@ class ServerAdminPanels(
                     }
                 })
                 addView(TextView(activity).apply {
-                    text = "Recomendado hacerlo con el móvil enchufado. Soulshale frena automáticamente la pregeneración si entra algún jugador."
+                    text = "Hazlo con el móvil enchufado. Mientras haya gente jugando va más despacio si el servidor se resiente; la de reposo se para del todo."
                     setTextColor(activity.getColor(R.color.text_secondary))
                     textSize = 12.5f
                 })
@@ -1673,6 +1703,16 @@ class ServerAdminPanels(
                     "TPS y jugadores",
                     String.format(Locale.US, "Mínimo: %.1f TPS · Pico jugadores: %d · %d muestras", summary.minTps, summary.maxPlayers, summary.sampleCount),
                     String.format(Locale.US, "%.1f TPS", summary.avgTps)
+                )
+                row(
+                    R.drawable.ic_warning,
+                    "Retrasos",
+                    when {
+                        summary.lags < 0 -> "Se cuentan desde la versión 0.6.3"
+                        summary.lags == 0 -> "Ningún parón de más de 2 s"
+                        else -> "El peor, ${LagTracker.seconds(summary.worstLagMs)}"
+                    },
+                    if (summary.lags < 0) "—" else summary.lags.toString()
                 )
                 row(
                     R.drawable.ic_cpu,

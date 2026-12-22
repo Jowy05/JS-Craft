@@ -149,7 +149,7 @@ class ServerRepository(private val context: Context) {
             seed = sanitizeSingleLine(j.optString("seed", "")).take(64),
             levelType = sanitizeSingleLine(j.optString("levelType", "minecraft:normal")).ifEmpty { "minecraft:normal" }.take(64),
             generateStructures = j.optBoolean("generateStructures", true),
-            maxPlayers = j.optInt("maxPlayers", 8).coerceIn(1, 100),
+            maxPlayers = j.optInt("maxPlayers", 8).coerceIn(1, ServerConfig.MAX_PLAYERS_LIMIT),
             onlineMode = j.optBoolean("onlineMode", true),
             whitelist = j.optBoolean("whitelist", false),
             enforceWhitelist = j.optBoolean("enforceWhitelist", false),
@@ -339,7 +339,7 @@ class ServerRepository(private val context: Context) {
             "level-seed" to sanitizeSingleLine(c.seed),
             "level-type" to sanitizeSingleLine(c.levelType),
             "generate-structures" to c.generateStructures.toString(),
-            "max-players" to c.maxPlayers.coerceIn(1, 100).toString(),
+            "max-players" to c.maxPlayers.coerceIn(1, ServerConfig.MAX_PLAYERS_LIMIT).toString(),
             "online-mode" to c.onlineMode.toString(),
             "white-list" to c.whitelist.toString(),
             "enforce-whitelist" to c.enforceWhitelist.toString(),
@@ -404,7 +404,10 @@ class ServerRepository(private val context: Context) {
         )
         val file = File(dir, "soulshale.toml")
         val existing = if (file.exists()) file.readText() else null
-        SafeFiles.writeAtomically(file, EngineConfigFiles.mergeToml(existing, owned, temporary), durable = false)
+        // Con poca memoria, bajar la visión en cualquier perfil: la otra salida es que Android cierre el servidor.
+        val overload = EngineConfigFiles.missing(existing, "performance.overload", linkedMapOf("memory-percent" to "85", "min-view-distance" to "4"))
+        val all = if (overload.isEmpty()) owned else owned + ("performance.overload" to overload)
+        SafeFiles.writeAtomically(file, EngineConfigFiles.mergeToml(existing, all, temporary), durable = false)
     }
 
     fun listDatapacks(id: String): List<File> {
@@ -878,13 +881,16 @@ class ServerRepository(private val context: Context) {
         return freed
     }
 
+    /** Sitio libre donde se guardan los mundos. */
+    fun freeStorageBytes(): Long = try {
+        StatFs(serversRoot.absolutePath).availableBytes
+    } catch (_: Exception) {
+        MAX_EXTRACT_BYTES
+    }
+
     /** Límite al descomprimir un ZIP elegido por el usuario: lo que cabe dejando 512 MB libres. */
     private fun importLimitBytes(): Long {
-        val free = try {
-            StatFs(serversRoot.absolutePath).availableBytes
-        } catch (_: Exception) {
-            MAX_EXTRACT_BYTES
-        }
+        val free = freeStorageBytes()
         return (free - 512L * 1024 * 1024).coerceIn(16L * 1024 * 1024, MAX_IMPORT_BYTES)
     }
 

@@ -1,5 +1,7 @@
 package dev.jowy05.jscraft.core
 
+import dev.jowy05.jscraft.model.PregenProgress
+
 /**
  * Lee lo que el motor escribe en el log, anclado a sus plantillas exactas. Un jugador puede meter
  * texto en el log con el chat, `/me`, `/msg` o el nombre de un mob, así que nunca se busca «en
@@ -36,5 +38,46 @@ object EngineLog {
     fun brokenDatapack(line: String): String? =
         worldgenRegex.find(line)?.groupValues?.get(1)?.takeIf { it != "minecraft" }
 
+    private val ownRegex = Regex("""^\[\d{2}:\d{2}:\d{2}] \[[^\]]+/[A-Z]+]: """)
+
+    /**
+     * Si la línea la empieza el motor. Lo que sigue a un salto de línea lo escribe sangrado y sin hora, porque puede
+     * venir de un jugador (el nombre de un arma, por ejemplo): se enseña, pero no se interpreta.
+     */
+    fun isOwn(raw: String): Boolean = ownRegex.containsMatchIn(raw)
+
     fun isDone(line: String): Boolean = doneRegex.containsMatchIn(line)
+
+    // Lo que el motor apunta cuando se atasca y mientras genera terreno por adelantado.
+    private val behindRegex = Regex("""^Can't keep up! Is the server overloaded\? Running (\d{1,12})ms or \d{1,12} ticks behind$""")
+    private val terrainWaitRegex =
+        Regex("""^[a-z0-9_.-]{1,64}:[a-z0-9_./-]{1,128}: \d{1,9} synchronous chunk loads blocked the tick for (\d{1,12}) ms in the last minute$""")
+    private val pregenRegex =
+        Regex("""^Pregenerating ([a-z0-9_.:/-]{1,190}): (\d{1,3}\.\d)% \(\d+/\d+ chunks(?:, \d+ not loadable)?, [\d.]+ chunks/s(?:, about ([\dhms ]{2,24}) left)?, ([\d.]+ (?:B|KiB|MiB|GiB)) on disk\)$""")
+    private val pregenEndRegex =
+        Regex("""^Pregeneration of ([a-z0-9_.:/-]{1,190}) (?:(finished): \d+ chunks, ([\d.]+ (?:B|KiB|MiB|GiB)) on disk|cancelled after \d+ of \d+ chunks)$""")
+
+    /** Lo que se ha retrasado el servidor en un parón: el motor lo escribe al acabar, si pasa de 2 s. */
+    fun behindMs(line: String): Long? = behindRegex.find(line)?.groupValues?.get(1)?.toLongOrNull()
+
+    /** Tiempo que el ciclo estuvo parado esperando terreno en el último minuto. */
+    fun terrainWaitMs(line: String): Long? = terrainWaitRegex.find(line)?.groupValues?.get(1)?.toLongOrNull()
+
+    fun pregenProgress(line: String): PregenProgress? {
+        val (dimension, percent, left, disk) = pregenRegex.find(line)?.destructured ?: return null
+        return PregenProgress(dimension, percent.toDoubleOrNull() ?: return null, durationSeconds(left), size(disk))
+    }
+
+    /** La pregeneración ha acabado: lo que ocupa en disco, o cadena vacía si se canceló. */
+    fun pregenEnded(line: String): String? = pregenEndRegex.find(line)?.let { size(it.groupValues[3]) }
+
+    /** El motor escribe `MiB`; en la app son MB. */
+    private fun size(text: String) = text.replace("iB", "B")
+
+    /** `1h 2m 3s`, como lo escribe el motor. */
+    private fun durationSeconds(text: String): Long? {
+        val parts = Regex("""(\d+)([dhms])""").findAll(text).toList()
+        if (parts.isEmpty()) return null
+        return parts.sumOf { (it.groupValues[1].toLongOrNull() ?: 0L) * when (it.groupValues[2]) { "d" -> 86_400L; "h" -> 3_600L; "m" -> 60L; else -> 1L } }
+    }
 }

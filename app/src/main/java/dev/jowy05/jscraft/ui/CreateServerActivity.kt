@@ -336,7 +336,7 @@ class CreateServerActivity : BaseActivity() {
                         name = name,
                         motd = etMotd.text.toString().trim().ifEmpty { "Servidor $name" },
                         seed = etSeed.text.toString().trim(),
-                        maxPlayers = etMaxPlayers.text.toString().toIntOrNull()?.coerceIn(1, 64) ?: 8,
+                        maxPlayers = etMaxPlayers.text.toString().toIntOrNull()?.coerceIn(1, ServerConfig.MAX_PLAYERS_LIMIT) ?: 8,
                         port = port
                     )
                 }

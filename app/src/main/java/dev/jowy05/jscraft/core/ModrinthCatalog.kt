@@ -92,7 +92,7 @@ object ModrinthCatalog {
             title = "From The Fog",
             downloadsLabel = "6,2 M",
             sizeLabel = "19,8 MB",
-            description = "Terror atmosférico y misterio clásico con apariciones de Herobrine.",
+            description = "Terror atmosférico y misterio clásico con apariciones de Herobrine. Ojo: hace esperar al servidor a que se genere terreno, y con varios explorando se notan tirones.",
             fallbackUrl = "https://cdn.modrinth.com/data/p1WH6sHr/versions/cYef6IaH/From-The-Fog-Data-Resource-Pack-26.4-v1.11.4.zip",
             fileName = "from-the-fog.zip",
             defaultSelected = false

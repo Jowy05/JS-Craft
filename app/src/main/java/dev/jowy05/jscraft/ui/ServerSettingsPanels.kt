@@ -23,6 +23,7 @@ import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
 import dev.jowy05.jscraft.core.DeviceTuning
 import dev.jowy05.jscraft.core.ExternalBackups
+import dev.jowy05.jscraft.core.LagTracker
 import dev.jowy05.jscraft.core.SafeFiles
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.core.ServerRepository
@@ -405,7 +406,7 @@ class ServerSettingsPanels(
                     })
                 })
                 addView(TextView(activity).apply {
-                    text = if (state.status == ServerStatus.ONLINE) String.format(Locale.US, "%.1f TPS", state.tps) else "— TPS"
+                    text = if (state.status == ServerStatus.ONLINE && state.silentSinceMs == 0L) String.format(Locale.US, "%.1f TPS", state.tps) else "— TPS"
                     setTextColor(activity.getColor(R.color.text_secondary))
                     textSize = 13f
                     typeface = Typeface.MONOSPACE
@@ -433,9 +434,19 @@ class ServerSettingsPanels(
             list.addView(Ui.divider(activity))
         }
 
-        val online = state.status == ServerStatus.ONLINE
+        // Mientras no contesta, lo último que dijo ya no vale.
+        val online = state.status == ServerStatus.ONLINE && state.silentSinceMs == 0L
         metricRow(R.drawable.ic_clock, "MSPT medio", if (online) String.format(Locale.US, "%.1f ms", state.msptMean) else "—")
         metricRow(R.drawable.ic_sliders, "P95", if (online) String.format(Locale.US, "%.1f ms", state.msptP95) else "—")
+        list.addView(Ui.navRow(
+            activity,
+            R.drawable.ic_warning,
+            "Último retraso",
+            if (state.lag.terrainMs >= LagTracker.MIN_TERRAIN_MS) "${LagTracker.seconds(state.lag.terrainMs)} esperando terreno nuevo" else null,
+            trailingText = if (state.lag.lastTime.isEmpty()) "Ninguno" else "${LagTracker.seconds(state.lag.lastMs)} · ${state.lag.lastTime}",
+            showChevron = false
+        ) {})
+        list.addView(Ui.divider(activity))
         metricRow(R.drawable.ic_world, "Chunks", if (online) state.chunks.toString() else "0")
         metricRow(R.drawable.ic_users, "Entidades", if (online) state.entities.toString() else "0")
         metricRow(R.drawable.ic_cpu, "RAM usada", "${state.serverRamMb} MB")
@@ -915,7 +926,7 @@ class ServerSettingsPanels(
                 })
             }
             list.addView(TextView(activity).apply {
-                text = "Al 85 % se reduce la distancia de visión automáticamente."
+                text = "Al 85 % se reduce la distancia de visión, y también si al móvil le queda poca memoria."
                 setTextColor(activity.getColor(R.color.text_secondary))
                 textSize = 12.5f
                 setPadding(Ui.dp(activity, 16), Ui.dp(activity, 4), Ui.dp(activity, 16), Ui.dp(activity, 14))
@@ -1204,7 +1215,7 @@ class ServerSettingsPanels(
             list.addView(Ui.divider(activity))
             list.addView(Ui.navRow(activity, R.drawable.ic_users, "Máximo de jugadores", "${draft.maxPlayers} jugadores") {
                 editTextDialog("Máximo de jugadores", draft.maxPlayers.toString(), numeric = true) { v ->
-                    v.toIntOrNull()?.coerceIn(1, 100)?.let { draft = draft.copy(maxPlayers = it); rebuild() }
+                    v.toIntOrNull()?.coerceIn(1, ServerConfig.MAX_PLAYERS_LIMIT)?.let { draft = draft.copy(maxPlayers = it); rebuild() }
                 }
             })
             list.addView(Ui.divider(activity))

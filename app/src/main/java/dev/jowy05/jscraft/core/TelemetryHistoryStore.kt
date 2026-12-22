@@ -7,20 +7,23 @@ import java.io.FileOutputStream
 import java.util.Locale
 
 /**
- * Lightweight 7-day telemetry ring log (CSV, ~100 KB max) tracking TPS, RAM, temperature,
- * players, battery %, plugged state, draw mA, and wall watts every 5 minutes.
+ * Lightweight 7-day telemetry ring log (CSV, ~200 KB max) tracking TPS, RAM, temperature,
+ * players, battery %, plugged state, draw mA, wall watts and tick stalls every 5 minutes.
  */
 class TelemetryHistoryStore(private val file: File) {
     private val lock = Any()
     /** Por servidor: con dos encendidos, uno le quitaba las muestras al otro. */
     private val lastWriteMs = HashMap<String, Long>()
 
+    fun isDue(serverId: String, nowMs: Long, minIntervalMs: Long = SAMPLE_INTERVAL_MS): Boolean = synchronized(lock) {
+        val last = lastWriteMs[serverId]
+        last == null || (nowMs - last) !in 0 until minIntervalMs
+    }
+
     fun recordIfDue(sample: TelemetrySample, minIntervalMs: Long = SAMPLE_INTERVAL_MS): Boolean {
         synchronized(lock) {
-            val last = lastWriteMs[sample.serverId]
-            if (last != null && (sample.timestampMs - last) in 0 until minIntervalMs) return false
-            lastWriteMs[sample.serverId] = sample.timestampMs
-            appendInternal(sample)
+            if (!isDue(sample.serverId, sample.timestampMs, minIntervalMs)) return false
+            recordNow(sample)
             return true
         }
     }
@@ -95,7 +98,7 @@ class TelemetryHistoryStore(private val file: File) {
         const val SAMPLE_INTERVAL_MS = 5 * 60 * 1000L
         private const val SEVEN_DAYS_MS = 7L * 24L * 3_600_000L
         private const val MAX_SAMPLES = 2400
-        private const val MAX_FILE_BYTES = 180 * 1024L
+        private const val MAX_FILE_BYTES = 220 * 1024L
 
         fun formatCsvLine(s: TelemetrySample): String {
             val cleanId = s.serverId.replace(",", "_").replace("\r", "").replace("\n", "")
@@ -104,7 +107,7 @@ class TelemetryHistoryStore(private val file: File) {
             val wallW = if (s.wallWatts.isFinite()) s.wallWatts.coerceIn(0f, 200f) else 0f
             return String.format(
                 Locale.US,
-                "%d,%s,%.2f,%d,%d,%d,%.1f,%d,%d,%d,%.2f",
+                "%d,%s,%.2f,%d,%d,%d,%.1f,%d,%d,%d,%.2f,%d,%d",
                 s.timestampMs,
                 cleanId,
                 tps,
@@ -115,7 +118,9 @@ class TelemetryHistoryStore(private val file: File) {
                 s.batteryPct.coerceIn(0, 100),
                 if (s.batteryPlugged) 1 else 0,
                 s.drawMa.coerceAtLeast(0),
-                wallW
+                wallW,
+                s.lags.coerceAtLeast(-1),
+                s.worstLagMs.coerceAtLeast(0L)
             )
         }
 
@@ -139,7 +144,10 @@ class TelemetryHistoryStore(private val file: File) {
                     batteryPct = parts[7].toInt().coerceIn(0, 100),
                     batteryPlugged = parts[8] == "1",
                     drawMa = parts[9].toInt().coerceAtLeast(0),
-                    wallWatts = wallW.coerceIn(0f, 200f)
+                    wallWatts = wallW.coerceIn(0f, 200f),
+                    // Las muestras de antes de la 0.6.3 no llevan estas dos.
+                    lags = parts.getOrNull(11)?.toIntOrNull()?.coerceAtLeast(-1) ?: -1,
+                    worstLagMs = parts.getOrNull(12)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
                 )
             } catch (_: Exception) {
                 null
@@ -192,7 +200,9 @@ class TelemetryHistoryStore(private val file: File) {
                 avgDrawMa = avgDraw,
                 avgWallWatts = avgWatts,
                 estimatedWh = totalWh,
-                estimatedEur = estEur
+                estimatedEur = estEur,
+                lags = samples.filter { it.lags >= 0 }.let { known -> if (known.isEmpty()) -1 else known.sumOf { it.lags } },
+                worstLagMs = samples.maxOf { it.worstLagMs }
             )
         }
     }

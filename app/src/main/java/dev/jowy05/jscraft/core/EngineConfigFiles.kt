@@ -95,6 +95,14 @@ object EngineConfigFiles {
         return sb.toString()
     }
 
+    /** Las claves de [defaults] que el archivo todavía no trae: lo que haya puesto el usuario se respeta. */
+    fun missing(existing: String?, table: String, defaults: Map<String, String>): Map<String, String> {
+        val paths = parseToml(existing.orEmpty()).flatMap { t -> t.entries.mapNotNull { e -> e.path?.let { joinPath(t.name, it) to t.name } } }
+        // `overload = { … }` u `overload.x = …` escritos en otra tabla: añadir la suya dejaría un archivo que el motor no lee.
+        val elsewhere = paths.any { (path, home) -> home != table && (path == table || path.startsWith("$table.") || table.startsWith("$path.")) }
+        return if (elsewhere) emptyMap() else defaults.filterKeys { k -> paths.none { it.first == joinPath(table, k) } }
+    }
+
     private fun joinPath(table: String, key: String) = if (table.isEmpty()) key else "$table.$key"
 
     private fun normalizePath(raw: String) = raw.split('.').joinToString(".") { it.trim().trim('"', '\'') }

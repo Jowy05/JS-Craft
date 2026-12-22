@@ -19,6 +19,7 @@ import dev.jowy05.jscraft.model.DeviceTelemetry
 import dev.jowy05.jscraft.model.HealthCheckItem
 import dev.jowy05.jscraft.model.HealthStatus
 import dev.jowy05.jscraft.model.IpBanRecord
+import dev.jowy05.jscraft.model.LagInfo
 import dev.jowy05.jscraft.model.PlayerPosition
 import dev.jowy05.jscraft.model.PlayerRecord
 import dev.jowy05.jscraft.model.PowerCostEstimate
@@ -76,6 +77,11 @@ class ServerManager(
         @Volatile var bulkClient: ControlSocketClient? = null,
         @Volatile var reachedOnline: Boolean = false,
         @Volatile var pregenPausedByHeat: Boolean = false,
+        val lag: LagTracker = LagTracker(),
+        /** Memoria que se le dio al arrancar: el tope del móvil es para todos los servidores juntos. */
+        val budgetMb: Int = 0,
+        /** La primera muestra del histórico se guarda con los TPS medidos, no con unos supuestos. */
+        @Volatile var firstSampleDue: Boolean = true,
         @Volatile var panicWorking: Boolean = false,
         /** Nombres que solo ha visto el sondeo: el motor los lista antes de que estén en el mundo. */
         @Volatile var seenOnlyByPoll: Set<String> = emptySet(),
@@ -163,6 +169,9 @@ class ServerManager(
 
     fun activeServerIds(): List<String> = running.keys().toList()
 
+    /** Todos los parones desde que arrancó el servidor en marcha. */
+    fun lagTotals(serverId: String): LagInfo = running[serverId]?.lag?.total ?: LagInfo()
+
     /** Configuración con la que arrancó el servidor en marcha (los cambios esperan al reinicio). */
     fun runningConfig(serverId: String): ServerConfig? = running[serverId]?.config
 
@@ -170,10 +179,7 @@ class ServerManager(
 
     fun computeAutoMemoryBudgetMb(): Int {
         val tel = readDeviceTelemetry()
-        val reserve = if (tel.totalRamMb >= 5500) 1200 else 650
-        val usable = (tel.availRamMb - reserve).coerceAtLeast(256)
-        val count = (running.size + 1).coerceAtLeast(1)
-        return ((usable * 0.65) / count).toInt().coerceIn(256, 3072)
+        return DeviceTuning.memoryBudgetMb(tel.totalRamMb, tel.availRamMb, givenMb = running.values.sumOf { it.budgetMb })
     }
 
     fun startServer(serverId: String, safeMode: Boolean = false) {
@@ -266,7 +272,7 @@ class ServerManager(
                 val proc = pb.start()
                 val pid = extractPid(proc)
                 val stdin = BufferedWriter(OutputStreamWriter(proc.outputStream, Charsets.UTF_8))
-                val inst = RunningInstance(config, proc, stdin, System.currentTimeMillis(), pid)
+                val inst = RunningInstance(config, proc, stdin, System.currentTimeMillis(), pid, budgetMb = budgetMb)
                 running[serverId] = inst
                 starting.remove(serverId)
 
@@ -358,6 +364,7 @@ class ServerManager(
             inst.commandClient?.close()
             inst.bulkClient?.close()
             running.remove(serverId, inst)
+            recordLastLags(serverId, inst)
             repository.syncWhitelistFromEngine(serverId, inst.config.whitelist)
             // El motor avisa «stopping» también cuando se cae: solo cuenta como parada la que se pidió.
             val wasStopping = inst.manualStop || inst.emergencyStopping
@@ -406,6 +413,8 @@ class ServerManager(
                     shutdownAtMs = 0L,
                     idleShutdownMinutes = 0,
                     activeBossBar = BossBarState(),
+                    silentSinceMs = 0L,
+                    pregen = null,
                     crashRestartCount = if (willWatchdogRestart) recentCrashes else st.crashRestartCount,
                     lastError = if (wasStopping || code == 0 || isScheduledRestart) null else msg,
                     activityEvents = (listOf(ActivityEvent(t, msg, kind = "stop")) + st.activityEvents).take(60),
@@ -440,6 +449,10 @@ class ServerManager(
         val clean = raw.replace(logPrefixRegex, "").trim()
         if (clean.isEmpty()) return
         val t = nowTime()
+        if (!EngineLog.isOwn(raw)) {
+            updateState(serverId) { it.copy(consoleLines = (it.consoleLines + ConsoleLine(t, clean)).takeLast(250)) }
+            return
+        }
         val isChat = isPlayerChatLogLine(clean)
 
         val captcha = EngineLog.captchaUrl(clean)
@@ -519,8 +532,6 @@ class ServerManager(
                 ioExec.execute {
                     // El motor guarda la barra con el mundo; la app empieza sin ninguna.
                     running[serverId]?.let { quietCommand(it, "bossbar remove jscraft:announce") }
-                    val telNow = readDeviceTelemetry()
-                    recordTelemetrySnapshot(serverId, 20.0, getState(serverId).serverRamMb, 0, telNow, force = true)
                 }
             } else if (next.status == ServerStatus.STARTING) {
                 val noNet = clean.contains("failed to lookup address information", true) ||
@@ -548,6 +559,15 @@ class ServerManager(
                 )
             }
             EngineLog.backupFile(clean)?.let { next = withBackup(next, t, it) }
+            EngineLog.behindMs(clean)?.let { next = withLag(serverId, next, t, lateMs = it) }
+            EngineLog.terrainWaitMs(clean)?.let { next = withLag(serverId, next, t, terrainMs = it) }
+            EngineLog.pregenProgress(clean)?.let { next = next.copy(pregen = it.copy(atMs = System.currentTimeMillis())) }
+            if (clean == "Stopping server" && next.status == ServerStatus.ONLINE) next = next.copy(status = ServerStatus.STOPPING, silentSinceMs = 0L)
+            EngineLog.pregenEnded(clean)?.let { disk ->
+                val event = if (disk.isEmpty()) ActivityEvent(t, "Pregeneración cancelada", kind = "save")
+                else ActivityEvent(t, "Terreno generado", "$disk en disco", "save")
+                next = next.copy(pregen = null, activityEvents = (listOf(event) + next.activityEvents).take(60))
+            }
             next
         }
     }
@@ -556,6 +576,34 @@ class ServerManager(
     private fun withBackup(st: ServerRuntimeState, t: String, file: String): ServerRuntimeState =
         if (st.activityEvents.any { it.kind == "backup" && it.subtitle == file }) st
         else st.copy(activityEvents = (listOf(ActivityEvent(t, "Copia completada", file, "backup")) + st.activityEvents).take(60))
+
+    /** El motor solo apunta un parón cada 15 s: los que se calla se cuentan por lo que tardó en contestar. */
+    private fun noteLateAnswer(serverId: String, inst: RunningInstance, waitedMs: Long) {
+        val askedAtMs = System.currentTimeMillis() - waitedMs
+        // Si lo ha apuntado, esa línea llega a la vez que la respuesta y su cifra es mejor.
+        scheduler.schedule({
+            if (running[serverId] === inst && inst.reachedOnline && !inst.manualStop && !inst.lag.lateSince(askedAtMs)) {
+                updateState(serverId) { st -> withLag(serverId, st, nowTime(), lateMs = waitedMs, guessed = true) }
+            }
+        }, 1500, TimeUnit.MILLISECONDS)
+    }
+
+    /** Apunta un parón. Los que van seguidos forman una racha y ocupan una sola línea en la actividad. */
+    private fun withLag(
+        serverId: String, st: ServerRuntimeState, t: String, lateMs: Long = 0L, terrainMs: Long = 0L, guessed: Boolean = false
+    ): ServerRuntimeState {
+        val inst = running[serverId] ?: return st
+        val now = System.currentTimeMillis()
+        val lag = inst.lag.add(lateMs, terrainMs, now, t, guessed)
+        if (lag == st.lag) return st
+        if (lateMs > 0 && inst.lag.alertDue(st.onlineCount, now)) adminAlerts.notifyLag(serverId, inst.config.name, lag)
+        val same = if (lag.sinceMs == st.lag.sinceMs) st.activityEvents.firstOrNull { it.kind == "lag" } else null
+        val events = st.activityEvents.filterNot { it === same }
+        return st.copy(
+            lag = lag,
+            activityEvents = (listOf(ActivityEvent(t, LagTracker.title(lag), LagTracker.detail(lag), "lag")) + events).take(60)
+        )
+    }
 
     /** Apunta a quien acaba de entrar y lanza lo que toca: aviso, saludo, pánico y barra superior. */
     private fun withJoinedPlayer(serverId: String, st: ServerRuntimeState, name: String, t: String): ServerRuntimeState {
@@ -607,7 +655,8 @@ class ServerManager(
             val client = ControlSocketClient(
                 socketSpec = socketSpec,
                 onEvent = { ev -> handleSocketEvent(serverId, inst, ev) },
-                onDisconnect = {}
+                onDisconnect = {},
+                onLateAnswer = { waited -> noteLateAnswer(serverId, inst, waited) }
             )
             if (client.connect()) {
                 inst.controlClient = client
@@ -616,7 +665,8 @@ class ServerManager(
 
         val rssMb = readProcessRssMb(inst.pid)
         val tel = readDeviceTelemetry()
-        val uptimeMin = ((System.currentTimeMillis() - inst.startedAtMs) / 60_000L).toInt()
+        val askedAtMs = System.currentTimeMillis()
+        val uptimeMin = ((askedAtMs - inst.startedAtMs) / 60_000L).toInt()
         val resp = inst.controlClient?.request("state", timeoutMs = 2000)
 
         if (resp != null) inst.silentPolls = 0
@@ -658,7 +708,8 @@ class ServerManager(
                     maxPlayers = maxPlayers,
                     serverRamMb = if (rssMb > 0) rssMb else st.serverRamMb,
                     tpsHistory = hist,
-                    uptimeMinutes = uptimeMin
+                    uptimeMinutes = uptimeMin,
+                    silentSinceMs = 0L
                 )
             }
             ServerService.updateNotification(
@@ -680,10 +731,26 @@ class ServerManager(
                     uptimeMs = System.currentTimeMillis() - inst.startedAtMs
                 )
             }
-            recordTelemetrySnapshot(serverId, tps, rssMb, players, tel, force = false)
+            if (status != ServerStatus.STARTING) {
+                val first = inst.firstSampleDue && status == ServerStatus.ONLINE
+                recordTelemetrySnapshot(serverId, tps, rssMb, players, tel, force = first)
+                if (first) inst.firstSampleDue = false
+            }
         } else if (rssMb > 0) {
+            // Dos segundos sin respuesta: el ciclo en curso no ha terminado. Los TPS de antes ya no valen.
+            val mute = resp == null && inst.controlClient?.isConnected() == true
             updateState(serverId) { st ->
-                st.copy(serverRamMb = rssMb, uptimeMinutes = uptimeMin)
+                val frozen = mute && st.status == ServerStatus.ONLINE
+                st.copy(
+                    serverRamMb = rssMb,
+                    uptimeMinutes = uptimeMin,
+                    tps = if (frozen) 0.0 else st.tps,
+                    tpsHistory = if (frozen) (st.tpsHistory + 0f).takeLast(40) else st.tpsHistory,
+                    silentSinceMs = if (!frozen) 0L else if (st.silentSinceMs > 0L) st.silentSinceMs else askedAtMs
+                )
+            }
+            getState(serverId).takeIf { it.silentSinceMs > 0L }?.let {
+                ServerService.updateNotification(context, inst.config.name, "${silentText(it.silentSinceMs)} · ${it.onlineCount}/${it.maxPlayers} jugadores")
             }
             if (resp == null) handleSilentEngine(serverId, inst)
         }
@@ -1259,13 +1326,25 @@ class ServerManager(
     // -------------------------------------------------------------------------
     // Telemetry History (24h / 7d including battery % & power draw mA / W)
     // -------------------------------------------------------------------------
+    /** Al cerrarse el motor: los parones desde la última muestra, incluido el silencio en el que se haya quedado. */
+    private fun recordLastLags(serverId: String, inst: RunningInstance) {
+        val st = getState(serverId)
+        val now = System.currentTimeMillis()
+        val mute = if (st.silentSinceMs > 0L) now - st.silentSinceMs else 0L
+        if (mute >= 2_000L) inst.lag.add(mute, 0L, now, nowTime(), guessed = true)
+        if (inst.reachedOnline && inst.lag.hasPending()) {
+            recordTelemetrySnapshot(serverId, st.tps, st.serverRamMb, st.onlineCount, readDeviceTelemetry(), force = true, lag = inst.lag)
+        }
+    }
+
     private fun recordTelemetrySnapshot(
         serverId: String,
         tps: Double,
         rssMb: Int,
         players: Int,
         tel: DeviceTelemetry,
-        force: Boolean
+        force: Boolean,
+        lag: LagTracker? = null
     ) {
         val drawMa = when {
             !tel.batteryPlugged && tel.batteryCurrentMa in 25..4500 -> tel.batteryCurrentMa
@@ -1286,7 +1365,9 @@ class ServerManager(
             drawMa = drawMa,
             wallWatts = wallW
         )
-        if (force) historyStore.recordNow(sample) else historyStore.recordIfDue(sample)
+        if (!force && !historyStore.isDue(serverId, sample.timestampMs)) return
+        val (lags, worst) = (lag ?: running[serverId]?.lag)?.takeSample() ?: (0 to 0L)
+        historyStore.recordNow(sample.copy(lags = lags, worstLagMs = worst))
     }
 
     private fun sendChatBroadcast(inst: RunningInstance, plainMsg: String, color: String, bold: Boolean) {
@@ -2569,6 +2650,10 @@ class ServerManager(
         fun isValidCommandTarget(target: String): Boolean = validTargetRegex.matches(target)
 
         fun isPlayerChatLogLine(cleanLine: String): Boolean = chatLogRegex.containsMatchIn(cleanLine.trim())
+
+        /** El motor contesta al empezar cada ciclo: mientras uno se alarga, no contesta. */
+        fun silentText(sinceMs: Long, nowMs: Long = System.currentTimeMillis()): String =
+            "Sin respuesta desde hace ${((nowMs - sinceMs) / 1000).coerceAtLeast(1)} s"
 
         fun shouldTriggerCriticalShutdown(
             criticalThresholdPct: Int,

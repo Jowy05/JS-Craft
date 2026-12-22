@@ -15,7 +15,9 @@ adb = [ADB, '-s', serial]
 hport = 40000 + (os.getpid() % 20000)
 subprocess.run(adb + ['logcat', '-c'])
 lc = subprocess.Popen(adb + ['logcat', '-v', 'raw', '-s', 'LIVE:I', 'AndroidRuntime:E'], stdout=subprocess.PIPE, text=True, encoding='utf8', errors='replace')
-ins = subprocess.Popen(adb + ['shell', 'am', 'instrument', '-w', '-e', 'scenario', scen, *extras, 'dev.jowy05.jscraft.test/dev.jowy05.jscraft.live.EngineLiveRunner'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+# Las pruebas van en su propia APK o dentro de la app (-PpruebasDentro).
+aparte = 'dev.jowy05.jscraft.test/' in subprocess.run(adb + ['shell', 'pm', 'list', 'instrumentation'], capture_output=True, text=True).stdout
+ins = subprocess.Popen(adb + ['shell', 'am', 'instrument', '-w', '-e', 'scenario', scen, *extras, ('dev.jowy05.jscraft.test' if aparte else 'dev.jowy05.jscraft') + '/dev.jowy05.jscraft.live.EngineLiveRunner'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 bot = None; chat = []; res = []; threads = []
 def botreader(p):
     for l in p.stdout: chat.append(l)

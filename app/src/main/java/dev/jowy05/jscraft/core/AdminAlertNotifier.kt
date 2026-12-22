@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import dev.jowy05.jscraft.R
+import dev.jowy05.jscraft.model.LagInfo
 import dev.jowy05.jscraft.ui.ServerDetailActivity
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -126,6 +127,19 @@ class AdminAlertNotifier(
                 body = "El teléfono está caliente ejecutando $serverName. Mejora la ventilación o usa modo Pantalla."
             )
         }
+    }
+
+    /** Un parón o varios seguidos: los TPS vuelven a 20 antes de que [checkTpsAndTemp] los vea bajos. */
+    fun notifyLag(serverId: String, serverName: String, lag: LagInfo) {
+        if (!prefs.alertOnLowTps) return
+        val terrain = lag.terrainMs >= LagTracker.MIN_TERRAIN_MS
+        post(
+            notifId = NOTIF_BASE_TPS + (serverId.hashCode() and 0xFF),
+            serverId = serverId,
+            title = "Tirones en $serverName",
+            body = "${LagTracker.title(lag)}. ${LagTracker.detail(lag)}." +
+                if (terrain) " Con «Pregenerar mundo» el terreno ya está hecho cuando llegan." else ""
+        )
     }
 
     fun sendTestNotification(serverId: String?, serverName: String) {
