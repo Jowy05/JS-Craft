@@ -1,12 +1,11 @@
 ﻿# Compila el mismo Soulshale (mismo commit y mismo port) para el emulador x86_64 de Android, y el jugador-bot.
 # Trabaja sobre una copia: no toca native\soulshale. Solo para pruebas; la APK que se publica lleva el ARM64.
-# -Plugins compila además los cuatro plugins oficiales. Con -Ndk, -CMake, -JavaHome y -RustToolchain se usan otras versiones instaladas.
+# Con -Ndk, -CMake, -JavaHome y -RustToolchain se usan otras versiones instaladas.
 param(
     [string]$Ndk = '28.2.13676358',
     [string]$CMake = '4.4.5',
     [string]$JavaHome = 'C:\Program Files\Java\jdk-21',
-    [string]$RustToolchain = 'stable-x86_64-pc-windows-gnullvm',
-    [switch]$Plugins
+    [string]$RustToolchain = 'stable-x86_64-pc-windows-gnullvm'
 )
 $ErrorActionPreference = 'Stop'
 $native = $PSScriptRoot
@@ -52,21 +51,4 @@ if ($LASTEXITCODE -ne 0) { throw "Falló la compilación del bot ($LASTEXITCODE)
 New-Item -ItemType Directory -Force (Join-Path $out 'x86_64') | Out-Null
 & "$b\llvm-strip.exe" -o (Join-Path $out 'x86_64\libsoulshale.so') 'target\x86_64-linux-android\release\soulshale'
 Copy-Item 'target\release\loadbot.exe' (Join-Path $out 'loadbot.exe') -Force
-if ($Plugins) {
-    # Con el SDK de la copia, que ya conoce x86_64-linux-android; el código es el que baja build-soulshale-android.ps1 -Plugins.
-    $sdk = $src -replace '\\', '/'
-    $patch = Join-Path $out 'sdk-del-motor.toml'
-    $lines = @('[patch."https://github.com/hthoene/soulshale"]')
-    foreach ($crate in 'soulshale-plugin', 'soulshale-nbt', 'soulshale-protocol') { $lines += "$crate = { path = '$sdk/crates/$crate' }" }
-    $lines += "microbench = { path = '$sdk/tools/microbench' }"
-    [IO.File]::WriteAllLines($patch, $lines)
-    foreach ($name in 'voice', 'distant', 'tablist', 'trim') {
-        $dir = Join-Path $native "plugins\$name"
-        if (-not (Test-Path (Join-Path $dir 'Cargo.toml'))) { throw 'Falta el código de los plugins: ejecuta antes native/build-soulshale-android.ps1 -Plugins' }
-        Set-Location $dir
-        cargo "+$RustToolchain" build --release --lib --target x86_64-linux-android --target-dir (Join-Path $out 'plugins') --config $patch
-        if ($LASTEXITCODE -ne 0) { throw "Falló la compilación del plugin $name ($LASTEXITCODE)" }
-        Copy-Item (Join-Path $out "plugins\x86_64-linux-android\release\libsoulshale_$name.so") (Join-Path $out 'x86_64') -Force
-    }
-}
 Write-Host "Listo en $out (se puede borrar $src)"

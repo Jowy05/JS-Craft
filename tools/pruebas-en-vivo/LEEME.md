@@ -7,9 +7,7 @@ habla con el motor se quedaba sin probar. Estas corren **dentro del proceso de l
 ## Preparar (una vez, o al cambiar de versión de Soulshale)
 1. `powershell -File native/build-soulshale-emulator.ps1` → deja `native/emulador/x86_64/libsoulshale.so` y
    `native/emulador/loadbot.exe` (ignorados por git).
-   Con otras versiones instaladas: `-Ndk`, `-CMake`, `-JavaHome` y `-RustToolchain`. Con `-Plugins` compila también los plugins
-   oficiales; antes hay que haber lanzado `native/build-soulshale-android.ps1 -Plugins`, que baja su código. Después copia
-   `native/emulador/x86_64` dentro de `native/emulador/libs` y usa esa carpeta en `-PengineTestLibs`.
+   Con otras versiones instaladas: `-Ndk`, `-CMake`, `-JavaHome` y `-RustToolchain`.
 2. Dos emuladores x86_64 arrancados; lo ideal, Android 10 y Android 16.
 
 ## Compilar e instalar
@@ -24,7 +22,7 @@ adb -s <serial> install -r -t app/build/outputs/apk/androidTest/debug/app-debug-
 - Un caso: `python -I drive.py <serial> <escenario> [segundos]`.
 - Consumo en reposo: `python -I reposo.py <serial> [segundos] [bots] [on]`. Apaga la pantalla (salvo con `on`) y necesita haber pasado antes el escenario `reposo`.
 - `medir` acepta `perfil=vanilla` o `perfil=balanced` para comparar los dos.
-- `pantallas` abre todas las de un servidor, parado y en marcha; `plugins`, `opciones`, `sleep` y `copiaauto` cubren lo que dice su nombre.
+- `pantallas` abre todas las de un servidor, parado y en marcha; `opciones`, `sleep` y `copiaauto` cubren lo que dice su nombre.
 - Pantallas con el servidor encendido: `python ui.py <serial> <prefijo> "<nombre del servidor>" 0 22`.
 
 Los escenarios están en `app/src/androidTest/java/dev/jowy05/jscraft/live/EngineLiveRunner.kt`.

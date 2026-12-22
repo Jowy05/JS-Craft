@@ -148,7 +148,6 @@ class EngineLiveRunner : Instrumentation() {
                 "sleep" -> sleep()
                 "pantallas" -> pantallas()
                 "copiaauto" -> copiaAuto()
-                "plugins" -> plugins()
                 "opciones" -> opciones()
                 "external" -> external()
                 "tuning" -> tuning()
@@ -599,52 +598,6 @@ class EngineLiveRunner : Instrumentation() {
         } finally {
             android.system.Os.unsetenv("SOULSHALE_PERFORMANCE__SLEEP__AFTER")
         }
-    }
-
-    /** Los plugins oficiales: cargan, dejan dormir al motor y se quitan. */
-    private fun plugins() {
-        val id = "plug"; mk(id); val dir = repo.serverDir(id); val all = dev.jowy05.jscraft.core.EnginePlugin.entries
-        check("la APK los trae", all.all { repo.plugins.isIncluded(it) })
-        // El registro es lo fiable: «/plugins» enseña también los rechazados, y con su nombre en inglés.
-        fun console() = sm.getState(id).consoleLines.map { it.text }
-        fun enabled(x: String) = waitFor(5000) { console().any { it.contains("Enabled plugin $x") } }
-        fun loaded() = cmd(id, "plugins").joinToString(" ").also { log("/plugins: $it") }
-        fun logs() = sm.getState(id).consoleLines.map { it.text }.filter { l -> listOf("plugin", "voice", "distant").any { l.contains(it, true) } }.takeLast(12).forEach { log("  consola: $it") }
-        for (p in all) {
-            for (q in all) repo.plugins.setEnabled(dir, q, q == p)
-            if (!startAndWait(id)) { check("arranca con ${p.id}", false); logs(); return }
-            check("carga ${p.id}", enabled(p.id)); loaded()
-            waitFor(10_000) { sm.getState(id).serverRamMb > 0 }
-            log("RAM con ${p.id}: ${sm.getState(id).serverRamMb} MB")
-            stopAndWait(id)
-        }
-        for (p in all) repo.plugins.setEnabled(dir, p, true)
-        // Uno que no es de la app no se puede colar, aunque venga en un servidor importado.
-        val foreign = File(dir, "plugins/ajeno").apply { mkdirs() }
-        File(app.applicationInfo.nativeLibraryDir, "libsoulshale_tablist.so").copyTo(File(foreign, "libsoulshale_tablist.so"), true)
-        File(foreign, "plugin.toml").writeText(app.assets.open("plugins/soulshale-tablist.toml").bufferedReader().readText().replace("soulshale-tablist", "ajeno"))
-        android.system.Os.setenv("SOULSHALE_PERFORMANCE__SLEEP__AFTER", "15", true)
-        try {
-            repo.loadServer(id)!!.let { repo.saveServer(it.copy(pauseWhenEmptySec = 5)) }
-            check("arranca con los cuatro", startAndWait(id))
-            check("están los cuatro", all.all { enabled(it.id) })
-            check("el ajeno se rechaza", console().any { it.contains("Skipping plugin ajeno") } && console().none { it.contains("Enabled plugin ajeno") })
-            check("un jugador entra con los cuatro", bots(id, 1, 25565)); Thread.sleep(8000)
-            check("y sigue dentro", sm.getState(id).onlineCount == 1, "RAM ${sm.getState(id).serverRamMb} MB")
-            cmd(id, "trim start minecraft:overworld"); check("recortar solo calcula", waitFor(15_000) { console().any { it.contains("Chunks to remove") } })
-            log("HOST stopbots")
-            check("con plugins también se duerme", waitFor(120_000, 500) { sm.getState(id).status == ServerStatus.SLEEPING }, "${sm.getState(id).status}")
-            check("y despierta", cmd(id, "list").isNotEmpty() && waitFor(20_000) { sm.getState(id).status == ServerStatus.ONLINE })
-        } finally {
-            android.system.Os.unsetenv("SOULSHALE_PERFORMANCE__SLEEP__AFTER")
-        }
-        stopAndWait(id)
-        for (p in all) repo.plugins.setEnabled(dir, p, false)
-        foreign.deleteRecursively()
-        check("arranca sin plugins", startAndWait(id))
-        check("no queda ninguno", loaded().contains("(0)") && console().none { it.contains("Enabled plugin") })
-        captura(id, dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage.PLUGINS)
-        stopAndWait(id)
     }
 
     /** Las opciones de server.properties llegan al motor y sobreviven a su reescritura. */

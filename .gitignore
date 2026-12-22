@@ -3,7 +3,6 @@
 build/
 app/build/
 app/src/main/jniLibs/arm64-v8a/libsoulshale.so
-app/src/main/jniLibs/arm64-v8a/libsoulshale_*.so
 local.properties
 *.jks
 *.keystore
@@ -14,7 +13,6 @@ keystore.properties
 .claude/
 native/soulshale/target/
 native/soulshale/
-native/plugins/
 apk/
 *.apk
 native/emulador/

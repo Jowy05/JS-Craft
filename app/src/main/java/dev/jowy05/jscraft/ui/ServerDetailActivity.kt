@@ -74,7 +74,6 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
         VANILLA_PROPERTIES("Opciones oficiales"),
         BACKUPS("Copias y migración"),
         DATAPACKS("Datapacks"),
-        PLUGINS("Plugins"),
         KIOSK("Modo kiosco")
     }
 
@@ -602,7 +601,6 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
             SubPage.VANILLA_PROPERTIES -> VanillaPropertiesPanel(this).build(config)
             SubPage.BACKUPS -> panels.buildBackups(config, state)
             SubPage.DATAPACKS -> panels.buildDatapacks(config, state)
-            SubPage.PLUGINS -> PluginsPanel(this).build(config, state)
             SubPage.KIOSK -> panels.buildKiosk()
         }
         val page = listOf(serverId, currentSubPage, currentTab, showLiveConsole)
@@ -1671,7 +1669,6 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
             Triple(R.drawable.ic_database, "Copias y migración", SubPage.BACKUPS),
             Triple(R.drawable.ic_database, "Almacenamiento", SubPage.STORAGE),
             Triple(R.drawable.ic_puzzle, "Datapacks", SubPage.DATAPACKS),
-            Triple(R.drawable.ic_puzzle, "Plugins", SubPage.PLUGINS),
             Triple(R.drawable.ic_puzzle, "Pack de recursos", SubPage.RESOURCE_PACK),
             Triple(R.drawable.ic_monitor, "Modo kiosco", SubPage.KIOSK)
         )
@@ -1684,7 +1681,6 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                 SubPage.BOSSBAR -> "Anuncio fijo arriba en pantalla para todos (/bossbar)"
                 SubPage.HISTORY -> "Gráficas de TPS, temp, RAM, batería y consumo"
                 SubPage.MAINTENANCE -> "Pánico, limpieza, WorldBorder y temporizador"
-                SubPage.PLUGINS -> "Voz por proximidad, terreno lejano, tabulador y recorte"
                 SubPage.HEALTH_CHECK -> "Semáforo de Wi-Fi, ping, túnel, RAM y batería"
                 SubPage.ALERTS -> "Notificaciones de jugadores, TPS bajos, calor y whitelist"
                 SubPage.VANILLA_PROPERTIES -> "server.properties: vuelo, inactividad, red, privacidad…"
