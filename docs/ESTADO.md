@@ -2,13 +2,15 @@
 
 - **Última actualización**: 22-12-2026
 - **Repositorio**: https://github.com/Jowy05/JS-Craft (cómo compilarla, en el [README](../README.md))
-- **APK Release**: [`JS-Craft-0.6.2.apk`](https://github.com/Jowy05/JS-Craft/releases/tag/v0.6.2) (`versionCode = 14`, `27,27 MB`, `classes.dex` único, `zipalign -P 16` OK, firma `ec5b568e…8320d6`, SHA-256 `d4c3715bdc2b9285837f6b536bf5347227a031788751e757d25bbbde6f9e6257`). Es la primera que se puede descargar.
-- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, Apache-2.0) con el parche de `native/` y nada más (SHA-256 `2bb442e3d993a693c77ecba383e755578caa8d2cdc785e167612ba3f602e7fb8`).
+- **APK Release**: [`JS-Craft-0.6.2.apk`](https://github.com/Jowy05/JS-Craft/releases/tag/v0.6.2) (`versionCode = 14`, `27,27 MB`, `classes.dex` único, `zipalign -P 16` OK, firma `ec5b568e…8320d6`, SHA-256 `90841a07f7a9d7e4de15ccf2bf374f278d0767eb2313d5d87b32a420376250eb`). Es la primera que se puede descargar.
+- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, Apache-2.0) con el parche de `native/` y nada más (SHA-256 `0a1254c22daf83f27732ba343b887d8439193477ec5859b52abf3f7f0c400c6f`).
 - **Pruebas en vivo**: ver `tools/pruebas-en-vivo/LEEME.md`. **Mods**: ver `docs/SOPORTE-MODS.md` y, sobre todo, `docs/TRADUCTOR-MODS.md` (Fabric sin Java aparte y con la mitad de RAM; prototipo en `native/experimentos/traductor`).
 
 ## Novedades de `v0.6.2` (primera versión para descargar)
-- **El motor ya no lleva rutas del PC**: Rust dejaba escritas dentro del archivo las carpetas donde se compila, con el nombre de usuario. `build-soulshale-android.ps1` las cambia por `cargo` y `soulshale`. El código del motor es el mismo.
-- **Pruebas**: 83 JUnit, 0 errores de Lint y la batería en vivo entera en un Redmi Note 8T real con el motor nuevo: 25 escenarios, 222 comprobaciones, sin fallos.
+- **Un servidor nuevo con los datapacks marcados de fábrica no arrancaba.** La última versión de Towns and Towers trae una errata (`Snowy` en vez de `snowy`) y el motor se cerraba. Ahora ignora la propiedad desconocida, como hace Minecraft. Si otro datapack impide generar el mundo, la app dice cuál es. Arreglo de Elgeryy1 (PR #9).
+- **El motor ya no lleva rutas del PC**: Rust dejaba escritas dentro del archivo las carpetas donde se compila, con el nombre de usuario. `build-soulshale-android.ps1` las cambia por `cargo` y `soulshale`.
+- **Pruebas**: 83 JUnit, 0 errores de Lint y la batería en vivo entera en un Redmi Note 8T real con el motor nuevo: 26 escenarios, 247 comprobaciones, sin fallos. El escenario nuevo, `packs`, crea un servidor con los datapacks de fábrica y otro con los diez.
+- **Medido en el Redmi Note 8T** (visión 8, simulación 6, bots volando 1 min): 8 jugadores, 20 TPS (20,6 ms por ciclo, 601 MB); 10 jugadores, 20 TPS (20,8 ms, 666 MB).
 
 ## Novedades de `v0.6.1` (probada a mano en un móvil real)
 Se ha usado en un Redmi Note 8T tocando la pantalla, con un Minecraft de PC conectado por el Wi-Fi. Salieron tres cosas que las pruebas automáticas no veían:
