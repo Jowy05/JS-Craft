@@ -48,7 +48,8 @@ $env:JAVA_HOME = 'C:\Program Files\Java\jdk-21'
 ```
 
 - Sin el paso 1 la app también compila, pero ningún servidor arranca.
-- La APK se firma con la clave de depuración de tu PC, así que no se puede instalar encima de una compilada en otro.
+- La APK se firma con tu propia clave: créala una vez siguiendo [docs/FIRMA.md](docs/FIRMA.md). Sin clave sale sin firmar y no se puede instalar; para probar, usa `.\gradlew.bat assembleDebug`.
+- **Si ya tenías la app con otra firma, no la desinstales sin leer antes [cómo salvar tus mundos](docs/FIRMA.md#si-ya-tienes-la-app-instalada).**
 - Las pruebas unitarias se pasan con `.\gradlew.bat testDebugUnitTest`. Las que encienden el motor y meten jugadores-bot están en [tools/pruebas-en-vivo](tools/pruebas-en-vivo/LEEME.md).
 
 ## Qué hay en cada carpeta
