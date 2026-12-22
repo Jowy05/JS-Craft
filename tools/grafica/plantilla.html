@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Hasta dónde aguanta el servidor</title>
+<style>
+@font-face{font-family:Pixel;src:url(data:font/woff2;base64,@@LETRA@@) format("woff2");font-weight:400}
+:root{--fondo:#0d1220;--panel:#161d2e;--panel2:#1c2539;--linea:#2a3550;--tinta:#f1f4fa;--tinta2:#a9b4ca;--cora:#ff4d57;--coraL:#ffb0b4;--coraO:#b8242e;--vacio:#2b3650;--ram:#338ced;--ramV:#25334f;--normal:#7f8aa3}
+*{box-sizing:border-box}html{color-scheme:dark}
+body{margin:0;background:var(--fondo);color:var(--tinta);font:16px/1.45 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
+.hoja{position:relative;max-width:1240px;margin:0 auto;padding:46px 36px 132px;overflow:hidden}
+h1,h2,.n,.pj b{font-family:Pixel,"Segoe UI",sans-serif;font-weight:400;letter-spacing:.3px}
+h1{font-size:76px;line-height:.95;margin:0 0 14px;text-wrap:balance}
+.bajo{color:var(--tinta2);font-size:18px;max-width:70ch;margin:0 0 26px}
+.clave{display:flex;flex-wrap:wrap;gap:10px 30px;align-items:center;margin:0 0 22px;font-size:15px;color:var(--tinta2)}
+.clave span{display:inline-flex;align-items:center;gap:9px}
+.ap{background:var(--panel);border-radius:14px;padding:22px 24px 24px;margin:0 0 18px;position:relative}
+.ap header{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:baseline;margin:0 0 14px}
+h2{font-size:38px;line-height:1;margin:0}.ap header p{margin:0;color:var(--tinta2);font-size:15px}
+.rej{display:grid;grid-template-columns:minmax(186px,1.15fr) repeat(4,minmax(150px,1fr));gap:8px}
+.pj{display:flex;flex-direction:column;justify-content:flex-end;gap:7px;padding:0 12px 4px}
+.pj b{font-size:27px;line-height:1}.pj .cab{display:flex;flex-wrap:wrap;gap:3px;width:92px}
+.fila svg{flex:none}.fila{display:flex;gap:13px;align-items:center;padding:10px 6px 10px 0}
+.fila strong{display:block;font-size:17px;line-height:1.2}.fila small{display:block;color:var(--tinta2);font-size:13.5px;line-height:1.35;margin-top:3px}
+.c{background:var(--panel2);border-radius:9px;padding:12px 12px 12px;display:flex;flex-direction:column;gap:9px;outline:0;cursor:default;text-align:left;border:0;color:inherit;font:inherit}
+.c:hover,.c:focus-visible{background:#25304a}.c:focus-visible{box-shadow:0 0 0 2px var(--tinta)}
+.t{display:flex;align-items:baseline;gap:7px}.n{font-size:50px;line-height:.8}.t i{font-style:normal;color:var(--tinta2);font-size:14px}.t em{font-style:normal;margin-left:auto;font-size:14px;color:var(--tinta)}
+.co{display:grid;grid-template-columns:repeat(10,1fr);gap:2px;max-width:190px}.co svg{display:block;width:100%;height:auto}.clave svg{display:block;flex:none}
+.xp{display:grid;grid-template-columns:repeat(16,1fr);gap:2px;height:8px}.xp i{background:var(--ramV);border-radius:1px}.xp i.on{background:var(--ram)}
+.m{font-size:14px;color:var(--tinta2);margin-top:-3px}.m b{color:var(--tinta);font-weight:600}
+.pend{padding:18px 24px}.pend header{margin:0;align-items:center}.pend .co{margin-left:6px}
+.sello{margin-left:auto;font-family:Pixel,sans-serif;font-size:24px;line-height:1;color:var(--tinta);background:var(--linea);border-radius:7px;padding:6px 14px 7px}
+.duelo{display:grid;grid-template-columns:repeat(3,1fr);gap:30px}
+.duelo h3{font-size:16px;margin:0 0 10px;font-weight:600}.b{display:grid;grid-template-columns:92px 1fr;gap:10px;align-items:center;margin:0 0 8px;font-size:15px}
+.b span{color:var(--tinta2)}.b div{display:flex;align-items:center;gap:9px;min-width:0}.b u{display:block;flex:none;height:20px;border-radius:0 4px 4px 0;background:var(--normal);min-width:3px;text-decoration:none}.b.nos u{background:var(--ram)}.b.nos span{color:var(--tinta);font-weight:600}
+.b b{font-weight:600;white-space:nowrap}
+.pie{color:var(--tinta2);font-size:14px;margin:20px 0 0;max-width:95ch}
+details{margin-top:14px;font-size:14px;color:var(--tinta2)}summary{cursor:pointer;color:var(--tinta)}
+table{border-collapse:collapse;margin-top:10px;width:100%}th,td{text-align:right;padding:6px 10px;border-bottom:1px solid var(--linea);font-variant-numeric:tabular-nums}th:first-child,td:first-child,th:nth-child(2),td:nth-child(2){text-align:left}
+.monte{position:absolute;left:0;right:0;bottom:0;width:100%;height:120px;display:block}
+#nota{position:fixed;pointer-events:none;background:#fff;color:#151a26;border-radius:9px;padding:10px 13px;font-size:14px;line-height:1.5;box-shadow:0 8px 26px #0009;opacity:0;transition:opacity .12s ease-in-out;z-index:9;min-width:190px}#nota b{font-size:16px}#nota.si{opacity:1}
+@media (prefers-reduced-motion:reduce){#nota{transition:none}}
+@media (max-width:900px){html:not(.chat) .hoja{padding:28px 16px 130px}html:not(.chat) h1{font-size:52px}html:not(.chat) .rej{grid-template-columns:1fr 1fr}html:not(.chat) .pj{display:none}html:not(.chat) .fila{grid-column:1/-1;padding:14px 0 2px}html:not(.chat) .duelo{grid-template-columns:1fr;gap:18px}}
+.c .j{display:none;font-size:13.5px;color:var(--tinta2)}@media (max-width:900px){html:not(.chat) .c .j{display:block}}
+/* version para el chat: sin fondo ni margenes, con los colores del programa */
+html.chat{--fondo:transparent;--panel:var(--card,#161d2e);--panel2:var(--muted,#1c2539);--linea:var(--border,#2a3550);--tinta:var(--foreground,#f1f4fa);--tinta2:var(--muted-foreground,#a9b4ca);--vacio:color-mix(in srgb,var(--foreground,#fff) 16%,transparent);--ramV:color-mix(in srgb,var(--foreground,#fff) 13%,transparent)}
+.chat body{background:none}.chat .hoja{padding:0;max-width:none}.chat h1{font-size:46px;margin:0 0 8px}.chat .bajo{font-size:15px;margin:0 0 14px}.chat .clave{font-size:13px;margin:0 0 12px;gap:6px 20px}.chat .monte{display:none}
+.chat .ap{padding:16px;border-radius:var(--radius,10px);margin:0 0 12px}.chat .ap header{margin:0 0 8px}.chat h2{font-size:30px}.chat .rej{grid-template-columns:minmax(118px,1fr) repeat(4,minmax(0,1fr));gap:6px}.chat .pj{padding:0 8px 2px}.chat .pj b{font-size:20px}.chat .pj .cab{width:66px;gap:2px}.chat .pj .cab svg{width:11px;height:11px}
+.chat .fila{gap:9px;padding:4px 4px 4px 0}.chat .fila svg{width:28px;height:28px}.chat .fila strong{font-size:14px}.chat .fila small{font-size:12px}.chat .c{padding:9px 8px;gap:7px}.chat .n{font-size:36px}.chat .t{gap:4px}.chat .t i{font-size:11px}.chat .t em{font-size:11.5px}.chat .co{gap:1px}.chat .xp{height:6px;gap:1px}.chat .m{font-size:12px}
+.chat .pend{padding:12px 16px}.chat .sello{font-size:19px}.chat .duelo{gap:16px}.chat .duelo h3{font-size:13px}.chat .b{grid-template-columns:58px 1fr;font-size:13px;gap:7px}.chat .b u{height:16px}.chat .pie,.chat details{font-size:12.5px}
+@media (max-width:560px){.chat .rej{grid-template-columns:1fr 1fr}.chat .pj{display:none}.chat .fila{grid-column:1/-1}.chat .duelo{grid-template-columns:1fr}.chat .c .j{display:block}}
+@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+</style></head><body><main class="hoja" id="h"></main><div id="nota" role="status"></div>
+<script>
+const D=@@DATOS@@;
+const N='http://www.w3.org/2000/svg',el=(t,a={},...h)=>{const e=document.createElement(t);for(const k in a)k==='class'?e.className=a[k]:e.setAttribute(k,a[k]);h.flat().forEach(x=>x!=null&&e.append(x));return e};
+// dibujos de pixeles hechos a mano: cada letra es un color
+const pix=(filas,col,t)=>{const w=filas[0].length,h=filas.length,s=document.createElementNS(N,'svg');s.setAttribute('viewBox',`0 0 ${w} ${h}`);s.setAttribute('width',w*t);s.setAttribute('height',h*t);s.setAttribute('shape-rendering','crispEdges');s.setAttribute('aria-hidden','true');filas.forEach((f,y)=>[...f].forEach((c,x)=>{if(col[c]){const r=document.createElementNS(N,'rect');r.setAttribute('x',x);r.setAttribute('y',y);r.setAttribute('width',1.02);r.setAttribute('height',1.02);r.setAttribute('fill',col[c]);s.append(r)}}));return s};
+const F=['.XX.XX.','XLXXXXX','XXXXXXX','.XXXXO.','..XXO..','...O...'],V={X:'var(--cora)',L:'var(--coraL)',O:'var(--coraO)'},Z={X:'var(--vacio)',L:'var(--vacio)',O:'var(--vacio)'};
+const cora=(q,t)=>q>=1?pix(F,V,t):q<=0?pix(F,Z,t):pix(F.map(f=>[...f].map((c,x)=>c==='.'?'.':x<4?c:c.toLowerCase()).join('')),{...V,x:'var(--vacio)',l:'var(--vacio)',o:'var(--vacio)'},t);
+const corazones=(tps,t=2.15)=>{const m=Math.round(tps),d=el('div',{class:'co',role:'img','aria-label':`${m} de 20 TPS`});for(let i=0;i<10;i++)d.append(cora((m-2*i)/2,t));return d};
+const cab=()=>pix(['HHHHHHHH','HHHHHHHH','HSSSSSSH','SSSSSSSS','SWASSAWS','SSSNNSSS','SSBBBBSS','SSSBBSSS'],{H:'#5b3d28',S:'#d9a07c',W:'#ffffff',A:'#3a5bd0',N:'#b87a5a',B:'#8b5340'},2);
+const DIB={hierba:[['GGGGGGGG','gGGgGGGg','TgTTgTgT','TTtTTTTT','TTTTtTTT','tTTTTTtT','TTTtTTTT','TTTTTTtT'],{G:'#79c24c',g:'#5a9a36',T:'#8a5f3d',t:'#6e4a2e'}],
+ llave:[['.SS..SS.','.S....S.','.SS..SS.','..SSSS..','...SS...','...SS...','..SssS..','...SS...'],{S:'#c9d2e3',s:'#8390ab'}],
+ sol:[['..OOOO..','.OYYYYO.','OYYWWYYO','OYWWWWYO','OYWWWWYO','OYYWWYYO','.OYYYYO.','..OOOO..'],{O:'#e8671c',Y:'#ffb52e',W:'#fff0b8'}]};
+const num=(x,d=0)=>x.toLocaleString('es-ES',{maximumFractionDigits:d,useGrouping:true}),mb=x=>x>=1000?num(x/1000,1)+' GB':num(x)+' MB',estado=t=>t>=19.5?'fluido':t>=15?'se juega':t>=10?'lento':'muy lento';
+const nota=document.getElementById('nota'),h=document.getElementById('h');
+const ver=(e,c)=>{nota.replaceChildren(el('b',{},`${num(c.tps,1)} TPS`),el('div',{},`${c.j} jugadores`),el('div',{},`${num(c.ms,1)} ms por ciclo (límite: 50)`),el('div',{},`${mb(c.ram)} de RAM`),c.cpu?el('div',{},`${num(c.cpu/100,1)} núcleos ocupados`):null);nota.classList.add('si');const r=e.currentTarget.getBoundingClientRect(),n=nota.getBoundingClientRect();nota.style.left=Math.max(8,Math.min(innerWidth-n.width-8,r.left+r.width/2-n.width/2))+'px';nota.style.top=(r.top-n.height-8>4?r.top-n.height-8:r.bottom+8)+'px'},fuera=()=>nota.classList.remove('si');
+h.append(el('h1',{},D.titulo),el('p',{class:'bajo'},D.bajada),el('div',{class:'clave'},el('span',{},cora(1,2.15),'2 TPS. Los 10 corazones son 20: el juego va fluido'),el('span',{},(()=>{const x=el('div',{class:'xp',style:'width:96px'});for(let i=0;i<16;i++)x.append(el('i',i<9?{class:'on'}:{}));return x})(),'RAM que gasta, de la que el aparato tiene libre')));
+for(const a of D.aparatos){
+  if(a.pendiente){h.append(el('section',{class:'ap pend'},el('header',{},el('h2',{},a.nombre),el('p',{},a.detalle),el('span',{class:'sello'},a.pendiente))));continue}
+  const js=D.jugadores,r=el('div',{class:'rej'}); r.append(el('div')); for(const j of js){const c=el('div',{class:'cab'});for(let i=0;i<j;i++)c.append(cab());r.append(el('div',{class:'pj'},c,el('b',{},`${j} jugadores`)))}
+  for(const f of a.filas){const [q,w]=DIB[f.dibujo];r.append(el('div',{class:'fila'},pix(q,w,5),el('div',{},el('strong',{},f.mods),el('small',{},f.servidor))));
+    for(const j of js){const c=(f.v||[]).find(x=>x.j===j);if(!c){r.append(el('div',{class:'c'},el('span',{class:'m'},'sin medir')));continue}
+      const x=el('div',{class:'xp',role:'img','aria-label':`${mb(c.ram)} de ${mb(a.libre)} libres`});const k=Math.max(1,Math.round(c.ram/a.libre*16));for(let i=0;i<16;i++)x.append(el('i',i<k?{class:'on'}:{}));
+      const b=el('div',{class:'c',tabindex:0},el('span',{class:'j'},`${j} jugadores`),el('div',{class:'t'},el('span',{class:'n'},num(Math.round(c.tps))),el('i',{},'TPS'),el('em',{},estado(c.tps))),corazones(c.tps),x,(()=>{const m=el('div',{class:'m'});m.append(el('b',{},mb(c.ram)),' de RAM');return m})());
+      b.addEventListener('pointerenter',e=>ver(e,c));b.addEventListener('focus',e=>ver(e,c));b.addEventListener('pointerleave',fuera);b.addEventListener('blur',fuera);r.append(b)}}
+  h.append(el('section',{class:'ap'},el('header',{},el('h2',{},a.nombre),el('p',{},a.detalle)),r));
+}
+if(D.duelo){const s=el('div',{class:'duelo'});for(const m of D.duelo.medidas){const mx=Math.max(m.normal,m.nuestro),v=x=>`${num(x,1)} ${m.unidad}`;s.append(el('div',{},el('h3',{},m.nombre),...[['Oficial',m.normal,''],['JS-Craft',m.nuestro,' nos']].map(([n,x,k])=>{const u=el('u');u.style.width=`calc((100% - 74px)*${x/mx})`;return el('div',{class:'b'+k},el('span',{},n),el('div',{},u,el('b',{},v(x))))})))}h.append(el('section',{class:'ap'},el('header',{},el('h2',{},D.duelo.titulo),el('p',{},D.duelo.detalle)),s,D.duelo.nota?el('p',{class:'pie',style:'margin:14px 0 0'},D.duelo.nota):null))}
+const t=el('table',{},el('tr',{},...['Aparato','Mods','Jugadores','TPS','ms por ciclo','RAM','Núcleos'].map(x=>el('th',{},x))));for(const a of D.aparatos)for(const f of a.filas||[])for(const c of f.v||[])t.append(el('tr',{},...[a.nombre,f.mods,c.j,num(c.tps,1),num(c.ms,1),mb(c.ram),c.cpu?num(c.cpu/100,1):'–'].map(x=>el('td',{},String(x)))));
+h.append(el('details',{},el('summary',{},'Ver los números en una tabla'),t),el('p',{class:'pie'},D.pie));
+// monte de bloques al fondo
+const mo=document.createElementNS(N,'svg');mo.setAttribute('class','monte');mo.setAttribute('viewBox','0 0 124 12');mo.setAttribute('preserveAspectRatio','none');mo.setAttribute('shape-rendering','crispEdges');mo.setAttribute('aria-hidden','true');const capa=(sem,base,amp,c)=>{let y=base;for(let x=0;x<124;x++){sem=(sem*16807)%2147483647;if(sem%5<2)y+=sem%2?1:-1;y=Math.max(12-amp,Math.min(11,y));const r=document.createElementNS(N,'rect');r.setAttribute('x',x);r.setAttribute('y',y);r.setAttribute('width',1.05);r.setAttribute('height',12-y+.1);r.setAttribute('fill',c);mo.append(r)}};capa(77,5,9,'#16203a');capa(2612,8,6,'#1b2b3f');capa(909,10,4,'#21402f');h.append(mo);
+document.documentElement.dataset.alto=Math.ceil(h.getBoundingClientRect().height);
+</script></body></html>

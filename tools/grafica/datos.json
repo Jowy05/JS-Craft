@@ -1,0 +1,58 @@
+{
+ "titulo": "¿Cuánta gente aguanta un móvil?",
+ "bajada": "Un servidor de Minecraft metido en un móvil, con 2, 4, 8 y 10 jugadores, sin mods y con ellos. Va perfecto a 20 TPS, igual que la vida son 20 puntos.",
+ "jugadores": [2, 4, 8, 10],
+ "aparatos": [
+  {
+   "nombre": "Redmi Note 8T",
+   "detalle": "Snapdragon 665 · 4 GB de RAM (1,9 GB libres) · Android 10",
+   "libre": 1900,
+   "filas": [
+    {"mods": "Sin mods", "servidor": "JS-Craft, el de la app", "dibujo": "hierba", "v": [
+     {"j": 2, "ms": 29.4, "ram": 300, "cpu": 248},
+     {"j": 4, "ms": 19.9, "ram": 569, "cpu": 420},
+     {"j": 8, "ms": 20.6, "ram": 601, "cpu": 427},
+     {"j": 10, "ms": 20.8, "ram": 666, "cpu": 429}
+    ]},
+    {"mods": "12 mods ligeros", "servidor": "Fabric traducido a Android", "dibujo": "llave", "v": [
+     {"j": 2, "ms": 42.7, "ram": 604, "cpu": 208},
+     {"j": 4, "ms": 45.0, "ram": 507, "cpu": 225},
+     {"j": 8, "ms": 50.8, "ram": 551, "cpu": 303},
+     {"j": 10, "ms": 65.1, "ram": 471, "cpu": 353}
+    ]},
+    {"mods": "270 mods", "servidor": "The Solar Apocalypse, un paquete gigante", "dibujo": "sol", "v": [
+     {"j": 2, "ms": 70.3, "ram": 1118, "cpu": 140},
+     {"j": 4, "ms": 83.8, "ram": 1143, "cpu": 157},
+     {"j": 8, "ms": 116.3, "ram": 1153, "cpu": 203},
+     {"j": 10, "ms": 130.9, "ram": 1124, "cpu": 211}
+    ]}
+   ]
+  }
+ ],
+ "duelo": {
+  "titulo": "Contra el servidor oficial",
+  "detalle": "El motor de JS-Craft (Soulshale) y el de Mojang, en el mismo PC, con los mismos 10 jugadores",
+  "medidas": [
+   {
+    "nombre": "RAM con 10 jugadores",
+    "unidad": "MB",
+    "normal": 1324,
+    "nuestro": 427
+   },
+   {
+    "nombre": "Procesador, en % de un núcleo",
+    "unidad": "%",
+    "normal": 55,
+    "nuestro": 11
+   },
+   {
+    "nombre": "Tiempo por ciclo (límite: 50 ms)",
+    "unidad": "ms",
+    "normal": 6.7,
+    "nuestro": 2.8
+   }
+  ],
+  "nota": "Vacío, el oficial ocupa 1.025 MB y el nuestro 71. Con los 270 mods y 10 jugadores: 2,6 GB en un PC con Java normal y 1,1 GB en el móvil."
+ },
+ "pie": "Medido el 22-12-2026 con visión 8 y simulación 6, cerca de un minuto por casilla. Los jugadores son bots; con los 270 mods, uno es un Minecraft de verdad. Sin mods exploran terreno nuevo volando; con mods andan por un mapa ya generado. El duelo es la media de dos vueltas."
+}

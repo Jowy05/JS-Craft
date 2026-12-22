@@ -20,17 +20,12 @@ También puedes [compilarla tú](#compilarla).
 
 ## Qué rinde
 
-En un Redmi Note 8T (4 GB de RAM, Android 10), con jugadores-bot volando sin parar y distancia de visión 8:
+![Un Redmi Note 8T mantiene 20 TPS con 10 jugadores sin mods. Con 12 mods ligeros, 20 TPS con 8 jugadores y 15 con 10. Con 270 mods, de 14 a 8 TPS.](docs/img/limites.png)
 
-| Jugadores | Velocidad del servidor | RAM que gasta |
-|---|---|---|
-| 0 | 20 TPS (el máximo) | 80 MB |
-| 2 | 20 TPS | 300 MB |
-| 4 | 20 TPS | 569 MB |
-| 8 | 20 TPS | 601 MB |
-| 10 | 20 TPS | 666 MB |
-
-La batería no pasó de 30 °C. Son pruebas de un minuto: con partidas largas gastará más.
+- **Sin mods, 20 TPS (el máximo) con 10 jugadores y 666 MB de RAM** en un Redmi Note 8T, un móvil de 4 GB. La batería no pasó de 30 °C. Son pruebas de un minuto: con partidas largas gastará más.
+- **Frente al servidor oficial** con 10 jugadores en el mismo PC, el motor gasta 3 veces menos RAM y 5 veces menos procesador. Vacío, 14 veces menos RAM.
+- Las filas con mods son de un [prototipo aparte](docs/TRADUCTOR-MODS.md): la app todavía no carga mods.
+- ¿Lo has medido en otro móvil? [Así se añade a la gráfica](tools/grafica/LEEME.md).
 
 ## Qué puedes hacer
 
@@ -87,6 +82,7 @@ $env:JAVA_HOME = 'C:\Program Files\Java\jdk-21'
 | `native/` | El parche que adapta Soulshale a Android y los guiones que lo compilan |
 | `native/experimentos/` | El prototipo para mods de Fabric. No forma parte de la app |
 | `tools/pruebas-en-vivo/` | Las pruebas con el motor encendido |
+| `tools/grafica/` | La gráfica de arriba y cómo añadirle otro aparato |
 | `docs/ESTADO.md` | Qué cambió en cada versión, las medidas y lo que falta |
 
 ## Código de otros
@@ -96,6 +92,7 @@ Estas partes conservan su propia licencia:
 - **Soulshale** (Apache-2.0, © 2026 Hannes Thöne): el motor y el código suyo que aparece en `native/android-port.patch`. [Licencia](app/src/main/assets/licenses/SOULSHALE-LICENSE.txt) y [avisos](app/src/main/assets/licenses/SOULSHALE-NOTICE.txt).
 - **Feather** (MIT, © 2013-2023 Cole Bemis): varios iconos. [Licencia](app/src/main/assets/licenses/FEATHER-LICENSE.txt).
 - **Prebake** (Apache-2.0, © 2026 TheLinuxSeal): un fichero del prototipo de mods, `Bucle.java`.
+- **Jersey 20** (SIL Open Font License 1.1, © 2023 The Soft Type Project Authors): la letra de la gráfica. [Licencia](tools/grafica/letra-jersey-20-OFL.txt).
 - **Gradle Wrapper** (Apache-2.0): `gradlew`, `gradlew.bat` y `gradle/wrapper/`.
 
 JS-Craft no es un producto oficial de Minecraft. Mojang y Microsoft no lo han aprobado ni tienen relación con él. Para crear un servidor hay que aceptar el [EULA de Minecraft](https://aka.ms/MinecraftEULA).
