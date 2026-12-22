@@ -787,7 +787,11 @@ class EngineLiveRunner : Instrumentation() {
         // El selector se abre ya en la carpeta de prueba: no se recorre nada del dueño del móvil.
         val start = android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents/JSCraft-prueba")
         check("se ve el botón", row("Guardar copia fuera de la app").let { waitFor(5000) { uiAutomation.rootInActiveWindow?.packageName?.let { p -> p != app.packageName } == true } })
-        uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK); Thread.sleep(1500)
+        // El selector recuerda la última carpeta: ahí «Atrás» sube un nivel, y solo se cierra al llegar arriba.
+        check("«Atrás» cierra el selector", (1..6).any {
+            uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+            waitFor(1500) { uiAutomation.rootInActiveWindow?.packageName == app.packageName }
+        })
         runOnMainSync { act.startActivityForResult(ext.pickFolderIntent().putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, start), 405) }
         check("selector: usar esta carpeta", tapSystem(dialog = false))
         check("selector: permitir", tapSystem(dialog = true))
