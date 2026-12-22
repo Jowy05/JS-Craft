@@ -17,6 +17,8 @@ En Minecraft la vida son 20 puntos, como los 20 TPS de un servidor que va perfec
 | `ram` | MB que llega a gastar el servidor |
 | `cpu` | Procesador, en % de un núcleo. Se puede quitar |
 | `dibujo` | `hierba`, `llave` o `sol` |
+| `nota` | Una frase debajo de sus casillas. Se puede quitar |
+| `jugadores` | Solo si no se ha medido con 2, 4, 8 y 10: sus propias columnas |
 
 Un aparato sin medir se puede dejar anunciado con `"pendiente": "Próximamente"` y sin `filas`.
 

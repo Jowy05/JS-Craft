@@ -149,7 +149,7 @@ class ServerRepository(private val context: Context) {
             seed = sanitizeSingleLine(j.optString("seed", "")).take(64),
             levelType = sanitizeSingleLine(j.optString("levelType", "minecraft:normal")).ifEmpty { "minecraft:normal" }.take(64),
             generateStructures = j.optBoolean("generateStructures", true),
-            maxPlayers = j.optInt("maxPlayers", 8).coerceIn(1, 100),
+            maxPlayers = j.optInt("maxPlayers", 8).coerceIn(1, ServerConfig.MAX_PLAYERS_LIMIT),
             onlineMode = j.optBoolean("onlineMode", true),
             whitelist = j.optBoolean("whitelist", false),
             enforceWhitelist = j.optBoolean("enforceWhitelist", false),
@@ -339,7 +339,7 @@ class ServerRepository(private val context: Context) {
             "level-seed" to sanitizeSingleLine(c.seed),
             "level-type" to sanitizeSingleLine(c.levelType),
             "generate-structures" to c.generateStructures.toString(),
-            "max-players" to c.maxPlayers.coerceIn(1, 100).toString(),
+            "max-players" to c.maxPlayers.coerceIn(1, ServerConfig.MAX_PLAYERS_LIMIT).toString(),
             "online-mode" to c.onlineMode.toString(),
             "white-list" to c.whitelist.toString(),
             "enforce-whitelist" to c.enforceWhitelist.toString(),
@@ -398,13 +398,25 @@ class ServerRepository(private val context: Context) {
         )
         // La protección térmica y el modo noche bajan estas distancias en caliente; si el servidor se
         // corta en ese momento no deben quedarse bajas para siempre.
-        val temporary = setOf(
+        val dropped = hashSetOf(
             "performance.distances.view-distance",
             "performance.distances.simulation-distance"
         )
         val file = File(dir, "soulshale.toml")
         val existing = if (file.exists()) file.readText() else null
-        SafeFiles.writeAtomically(file, EngineConfigFiles.mergeToml(existing, owned, temporary), durable = false)
+        val defaults = linkedMapOf<String, Map<String, String>>(
+            // Con poca memoria, bajar la visión en cualquier perfil: la otra salida es que Android cierre el servidor.
+            "performance.overload" to linkedMapOf("memory-percent" to "85", "min-view-distance" to "4")
+        )
+        // Sin cargar las esquinas que nadie ve: un 8 % menos de RAM y se mueven los mismos trozos. El perfil
+        // Vanilla se queda como el original, y el de alto rendimiento ya lo trae.
+        when (c.profile) {
+            ServerProfile.BALANCED -> defaults["performance.chunks"] = linkedMapOf("full-ring-shape" to str("circle"))
+            ServerProfile.VANILLA -> dropped.add("performance.chunks.full-ring-shape")
+            ServerProfile.PERFORMANCE -> {}
+        }
+        val added = defaults.mapValues { (table, keys) -> EngineConfigFiles.missing(existing, table, keys) }.filterValues { it.isNotEmpty() }
+        SafeFiles.writeAtomically(file, EngineConfigFiles.mergeToml(existing, owned + added, dropped), durable = false)
     }
 
     fun listDatapacks(id: String): List<File> {
@@ -878,13 +890,16 @@ class ServerRepository(private val context: Context) {
         return freed
     }
 
+    /** Sitio libre donde se guardan los mundos. */
+    fun freeStorageBytes(): Long = try {
+        StatFs(serversRoot.absolutePath).availableBytes
+    } catch (_: Exception) {
+        MAX_EXTRACT_BYTES
+    }
+
     /** Límite al descomprimir un ZIP elegido por el usuario: lo que cabe dejando 512 MB libres. */
     private fun importLimitBytes(): Long {
-        val free = try {
-            StatFs(serversRoot.absolutePath).availableBytes
-        } catch (_: Exception) {
-            MAX_EXTRACT_BYTES
-        }
+        val free = freeStorageBytes()
         return (free - 512L * 1024 * 1024).coerceIn(16L * 1024 * 1024, MAX_IMPORT_BYTES)
     }
 

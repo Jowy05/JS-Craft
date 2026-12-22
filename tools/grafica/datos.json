@@ -1,6 +1,6 @@
 {
  "titulo": "¿Cuánta gente aguanta un móvil?",
- "bajada": "Un servidor de Minecraft metido en un móvil, con 2, 4, 8 y 10 jugadores, sin mods y con ellos. Va perfecto a 20 TPS, igual que la vida son 20 puntos.",
+ "bajada": "Un servidor de Minecraft metido en un móvil, sin mods y con ellos. Va perfecto a 20 TPS, igual que la vida son 20 puntos.",
  "jugadores": [2, 4, 8, 10],
  "aparatos": [
   {
@@ -27,32 +27,57 @@
      {"j": 10, "ms": 130.9, "ram": 1124, "cpu": 211}
     ]}
    ]
+  },
+  {
+   "nombre": "Redmi Note 11 Pro 5G",
+   "detalle": "Snapdragon 695 · 8 GB de RAM (3,9 GB libres) · Android 13",
+   "libre": 3920,
+   "filas": [
+    {"mods": "Sin mods", "servidor": "JS-Craft, el de la app", "dibujo": "hierba", "v": [
+     {"j": 2, "ms": 19.5, "ram": 302, "cpu": 156},
+     {"j": 4, "ms": 29.6, "ram": 454, "cpu": 401},
+     {"j": 8, "ms": 31.5, "ram": 503, "cpu": 413},
+     {"j": 10, "ms": 34.2, "ram": 530, "cpu": 371}
+    ]},
+    {"mods": "12 mods ligeros", "servidor": "Fabric traducido a Android", "dibujo": "llave", "v": [
+     {"j": 2, "ms": 24.0, "ram": 427, "cpu": 88},
+     {"j": 4, "ms": 27.7, "ram": 489, "cpu": 120},
+     {"j": 8, "ms": 27.5, "ram": 451, "cpu": 141},
+     {"j": 10, "ms": 31.3, "ram": 465, "cpu": 179}
+    ]},
+    {"mods": "270 mods", "servidor": "The Solar Apocalypse, un paquete gigante", "dibujo": "sol", "v": [
+     {"j": 2, "ms": 39.4, "ram": 1017, "cpu": 111},
+     {"j": 4, "ms": 46.0, "ram": 1050, "cpu": 134},
+     {"j": 8, "ms": 54.1, "ram": 1101, "cpu": 164},
+     {"j": 10, "ms": 58.9, "ram": 1111, "cpu": 176}
+    ]}
+   ],
+   "nota": "Sin mods y a tope llegó a 55 jugadores a la vez, a 19-20 TPS, con 1 GB de RAM y la batería a 34 °C."
+  },
+  {
+   "nombre": "Galaxy S25+",
+   "detalle": "Snapdragon 8 Elite · 12 GB de RAM (3,1 GB libres) · Android 17",
+   "libre": 3100,
+   "filas": [
+    {"mods": "Sin mods", "servidor": "JS-Craft, el de la app", "dibujo": "hierba", "v": [
+     {"j": 2, "ms": 7.4, "ram": 309, "cpu": 84},
+     {"j": 4, "ms": 9.4, "ram": 744, "cpu": 310},
+     {"j": 8, "ms": 8.9, "ram": 823, "cpu": 328},
+     {"j": 10, "ms": 9.1, "ram": 836, "cpu": 326}
+    ]}
+   ],
+   "nota": "Con visión 12 y todos corriendo hacia terreno nuevo aguantó unos 120 jugadores a la vez, a 20 TPS y con 1,3 GB de RAM. Con mods está sin medir."
   }
  ],
+ "pie": "Medido el 22-12-2026 con visión 8 y simulación 6, cerca de un minuto por casilla. Los jugadores son bots; en el Note 8T con 270 mods, uno es un Minecraft de verdad. Sin mods exploran terreno nuevo volando; con mods andan por un mapa ya generado. Las medidas del Galaxy S25+ son de Elgeryy1. El duelo es la media de dos vueltas.",
  "duelo": {
   "titulo": "Contra el servidor oficial",
   "detalle": "El motor de JS-Craft (Soulshale) y el de Mojang, en el mismo PC, con los mismos 10 jugadores",
   "medidas": [
-   {
-    "nombre": "RAM con 10 jugadores",
-    "unidad": "MB",
-    "normal": 1324,
-    "nuestro": 427
-   },
-   {
-    "nombre": "Procesador, en % de un núcleo",
-    "unidad": "%",
-    "normal": 55,
-    "nuestro": 11
-   },
-   {
-    "nombre": "Tiempo por ciclo (límite: 50 ms)",
-    "unidad": "ms",
-    "normal": 6.7,
-    "nuestro": 2.8
-   }
+   {"nombre": "RAM con 10 jugadores", "unidad": "MB", "normal": 1324, "nuestro": 427},
+   {"nombre": "Procesador, en % de un núcleo", "unidad": "%", "normal": 55, "nuestro": 11},
+   {"nombre": "Tiempo por ciclo (límite: 50 ms)", "unidad": "ms", "normal": 6.7, "nuestro": 2.8}
   ],
   "nota": "Vacío, el oficial ocupa 1.025 MB y el nuestro 71. Con los 270 mods y 10 jugadores: 2,6 GB en un PC con Java normal y 1,1 GB en el móvil."
- },
- "pie": "Medido el 22-12-2026 con visión 8 y simulación 6, cerca de un minuto por casilla. Los jugadores son bots; con los 270 mods, uno es un Minecraft de verdad. Sin mods exploran terreno nuevo volando; con mods andan por un mapa ya generado. El duelo es la media de dos vueltas."
+ }
 }

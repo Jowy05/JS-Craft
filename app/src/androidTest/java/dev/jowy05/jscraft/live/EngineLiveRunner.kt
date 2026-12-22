@@ -142,6 +142,8 @@ class EngineLiveRunner : Instrumentation() {
                 "night" -> night()
                 "medir" -> medir()
                 "hung" -> hung()
+                "stall" -> stall()
+                "idlepregen" -> idlePregen()
                 "modrinth" -> modrinth()
                 "packs" -> packs()
                 "external" -> external()
@@ -395,8 +397,12 @@ class EngineLiveRunner : Instrumentation() {
         val id = "panic2"; mk(id)
         if (!startAndWait(id)) { check("arranca", false); return }
         check("entran 2 bots", bots(id, 2, 25565))
+        Thread.sleep(6000) // la app también congela a quien acaba de entrar: que eso ya haya pasado
         cmd(id, "gamemode creative bot00000"); cmd(id, "op bot00001")
+        // Durante la copia vuelve a creativo, como si la orden no le hubiera llegado: el repaso final lo corrige.
+        val undo = kotlin.concurrent.thread { waitFor(20_000, 20) { sm.getState(id).panicModeActive }; cmd(id, "gamemode creative bot00000") }
         val on = await(60, false to "") { cb -> sm.activatePanicMode(id) { o, m -> cb(o to m) } }
+        undo.join()
         check("pánico activado", on.first, on.second)
         check("el creativo pasa a aventura", gameType(id, "bot00000") == "adventure", "${gameType(id, "bot00000")}")
         check("al OP no se le toca", gameType(id, "bot00001") == "survival", "${gameType(id, "bot00001")}")
@@ -467,11 +473,26 @@ class EngineLiveRunner : Instrumentation() {
         log("HOST stopbots")
     }
 
+    /** La visión rebajada por calor o de noche (`min-view-distance` es otro ajuste, y ese va siempre). */
+    private fun lowView(id: String) = File(repo.serverDir(id), "soulshale.toml").readLines().any { it.trim() == "view-distance = 4" }
+
     // --- Temperatura: baja visión, pausa pregeneración, y todo vuelve
     private fun heat() {
         val id = "heat"; mk(id) { it.copy(viewDistance = 8, simulationDistance = 6) }
         log("HOST adb dumpsys battery set temp 300")
         if (!startAndWait(id)) { check("arranca", false); return }
+        // Con un jugador dentro: lo que cuenta es el mundo cargado, no lo que diga el fichero.
+        check("entra un jugador", bots(id, 1, 25565))
+        fun loaded() = sm.getState(id).chunks
+        // El motor carga de más al empezar y lo suelta: se compara cuando ya no cambia.
+        var last = -1; var same = 0
+        waitFor(90_000, 2500) { same = if (loaded() == last && last > 250) same + 1 else 0; last = loaded(); same >= 5 }
+        val before = loaded()
+        log("HOST adb dumpsys battery set temp 460")
+        check("con calor se descarga mundo de verdad", waitFor(60_000, 1000) { loaded() < before * 0.6 }, "$before -> ${loaded()} trozos")
+        log("HOST adb dumpsys battery set temp 300")
+        check("y vuelve al enfriarse", waitFor(60_000, 1000) { loaded() > before * 0.85 }, "${loaded()} de $before trozos")
+        log("HOST stopbots"); waitFor(15_000) { sm.getState(id).onlineCount == 0 }
         cmd(id, "soulshale pregen start minecraft:overworld spawn radius 3000 blocks shape circle")
         cmd(id, "soulshale pregen confirm")
         check("pregeneración en marcha", waitFor(8000, 500) { cmd(id, "soulshale pregen status").joinToString().contains("%") || cmd(id, "soulshale pregen status").joinToString().contains("chunks", true) }, cmd(id, "soulshale pregen status").joinToString(" · "))
@@ -479,12 +500,12 @@ class EngineLiveRunner : Instrumentation() {
         check("se activa la protección a 46 °C", waitFor(15_000) { sm.getState(id).thermalThrottled })
         Thread.sleep(2500)
         val toml = { File(repo.serverDir(id), "soulshale.toml").readText() }
-        check("visión reducida a 4", toml().contains("view-distance = 4"))
+        check("visión reducida a 4", lowView(id))
         check("pregeneración pausada", cmd(id, "soulshale pregen status").joinToString().contains("paused", true), cmd(id, "soulshale pregen status").joinToString(" · "))
         log("HOST adb dumpsys battery set temp 330")
         check("se restaura a 33 °C", waitFor(15_000) { !sm.getState(id).thermalThrottled })
         Thread.sleep(2500)
-        check("visión restaurada", !toml().contains("view-distance = 4"), toml().lines().filter { it.contains("distance") }.toString())
+        check("visión restaurada", !lowView(id), toml().lines().filter { it.contains("distance") }.toString())
         check("pregeneración reanudada", !cmd(id, "soulshale pregen status").joinToString().contains("paused", true), cmd(id, "soulshale pregen status").joinToString(" · "))
         cmd(id, "soulshale pregen cancel")
         // Corte en plena protección: al volver no se puede quedar en 4 para siempre
@@ -493,7 +514,7 @@ class EngineLiveRunner : Instrumentation() {
         log("HOST adb dumpsys battery set temp 300")
         android.os.Process.sendSignal(enginePid(), 9)
         check("vuelve tras el corte", waitFor(30_000) { sm.getState(id).status == ServerStatus.STARTING } && waitFor(40_000) { sm.getState(id).status == ServerStatus.ONLINE })
-        check("sin la visión reducida pegada", !toml().contains("view-distance = 4"), toml().lines().filter { it.contains("distance") }.toString())
+        check("sin la visión reducida pegada", !lowView(id), toml().lines().filter { it.contains("distance") }.toString())
         log("HOST adb dumpsys battery reset")
     }
 
@@ -504,16 +525,16 @@ class EngineLiveRunner : Instrumentation() {
         app.prefs.nightModeStartHour = h; app.prefs.nightModeEndHour = (h + 2) % 24; app.prefs.nightModeEnabled = true
         if (!startAndWait(id)) { check("arranca", false); return }
         val toml = { File(repo.serverDir(id), "soulshale.toml").readText() }
-        check("vacío: entra en modo noche", waitFor(12_000) { sm.getState(id).nightModeActive } && waitFor(8000) { toml().contains("view-distance = 4") })
+        check("vacío: entra en modo noche", waitFor(12_000) { sm.getState(id).nightModeActive } && waitFor(8000) { lowView(id) })
         check("entra un jugador", bots(id, 1, 25565))
         log("HOST expect saludo-en-modo-noche|confiar en JS-Servers")
-        check("vuelve a la normalidad", waitFor(12_000) { !sm.getState(id).nightModeActive } && waitFor(12_000) { !toml().contains("view-distance = 4") }, toml().lines().filter { it.contains("distance") }.toString())
+        check("vuelve a la normalidad", waitFor(12_000) { !sm.getState(id).nightModeActive } && waitFor(12_000) { !lowView(id) }, toml().lines().filter { it.contains("distance") }.toString())
         check("sigue conectado y consta su entrada", sm.getState(id).onlinePlayers == listOf("bot00000") && sm.getState(id).activityEvents.count { it.title.contains("se ha conectado") } == 1, sm.getState(id).activityEvents.map { it.title }.toString())
         Thread.sleep(4000) // El saludo llega unos segundos después de entrar: si el bot se va antes, no lo ve.
         log("HOST stopbots")
         check("se va: vuelve el modo noche", waitFor(20_000) { sm.getState(id).nightModeActive })
         app.prefs.nightModeEnabled = false
-        check("al apagarlo se restaura", waitFor(12_000) { !sm.getState(id).nightModeActive } && waitFor(12_000) { !toml().contains("view-distance = 4") })
+        check("al apagarlo se restaura", waitFor(12_000) { !sm.getState(id).nightModeActive } && waitFor(12_000) { !lowView(id) })
     }
 
     // --- Órdenes sobre un jugador justo después de entrar: ¿hacen efecto de verdad?
@@ -645,7 +666,11 @@ class EngineLiveRunner : Instrumentation() {
         // El selector se abre ya en la carpeta de prueba: no se recorre nada del dueño del móvil.
         val start = android.provider.DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Documents/JSCraft-prueba")
         check("se ve el botón", row("Guardar copia fuera de la app").let { waitFor(5000) { uiAutomation.rootInActiveWindow?.packageName?.let { p -> p != app.packageName } == true } })
-        uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK); Thread.sleep(1500)
+        // El selector recuerda la última carpeta: ahí «Atrás» sube un nivel, y solo se cierra al llegar arriba.
+        check("«Atrás» cierra el selector", (1..6).any {
+            uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+            waitFor(1500) { uiAutomation.rootInActiveWindow?.packageName == app.packageName }
+        })
         runOnMainSync { act.startActivityForResult(ext.pickFolderIntent().putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, start), 405) }
         check("selector: usar esta carpeta", tapSystem(dialog = false))
         check("selector: permitir", tapSystem(dialog = true))
@@ -695,6 +720,20 @@ class EngineLiveRunner : Instrumentation() {
         val c = repo.loadServer(id)!!
         check("quedan los valores del móvil", c.viewDistance == auto.viewDistance && c.simulationDistance == auto.simulationDistance && c.computeThreads == auto.computeThreads, "${c.viewDistance}/${c.simulationDistance}/${c.computeThreads}")
         act.finish()
+        // El terreno se carga en círculo, salvo en el perfil Vanilla o si el dueño lo ha cambiado a mano.
+        fun ring(profile: dev.jowy05.jscraft.model.ServerProfile, then: String? = null): String {
+            repo.saveServer(repo.loadServer(id)!!.copy(profile = profile))
+            if (!startAndWait(id)) return "no arranca"
+            val shape = cmd(id, "soulshale config get performance.chunks.full-ring-shape").firstOrNull { it.startsWith("Value") } ?: "sin respuesta"
+            then?.let { cmd(id, it) }
+            stopAndWait(id); waitFor(5000) { !repo.isServerActive(id) }
+            return shape
+        }
+        val balanced = dev.jowy05.jscraft.model.ServerProfile.BALANCED; val vanilla = dev.jowy05.jscraft.model.ServerProfile.VANILLA
+        ring(balanced).let { check("equilibrado: en círculo", "circle" in it, it) }
+        ring(vanilla).let { check("Vanilla: como el original", "square" in it, it) }
+        ring(balanced, "soulshale config set performance.chunks.full-ring-shape square").let { check("de vuelta, en círculo otra vez", "circle" in it, it) }
+        ring(balanced).let { check("lo cambiado a mano se respeta", "square" in it, it) }
     }
 
     // --- «Atrás» con el servidor encendido y sin kiosco: vuelve a la lista y no apaga nada
@@ -730,6 +769,69 @@ class EngineLiveRunner : Instrumentation() {
         android.os.Process.sendSignal(pid, 19)
         check("detecta el cuelgue", waitFor(200_000, 500) { sm.getState(id).activityEvents.any { it.title.contains("dejó de responder") } }, "${(System.currentTimeMillis() - t0) / 1000} s")
         check("y vuelve solo", waitFor(40_000) { sm.getState(id).status == ServerStatus.ONLINE } && enginePid() != pid, "${sm.getState(id).status}")
+    }
+
+    // --- Parones: mientras duran se ve que no contesta, y después queda apuntado cuánto fueron
+    private fun stall() {
+        val id = "stall"; mk(id)
+        if (!startAndWait(id)) { check("arranca", false); return }
+        check("entra un jugador", bots(id, 1, 25565)); Thread.sleep(4000)
+        fun compute() = File("/proc/${enginePid()}/task").listFiles().orEmpty().mapNotNull { t ->
+            val stat = try { File(t, "stat").readText() } catch (_: Exception) { return@mapNotNull null }
+            if (!stat.contains("(Compute #")) null else stat.substringAfterLast(") ").split(" ").getOrNull(16)?.toIntOrNull()
+        }
+        check("los hilos de cálculo ceden el paso al juego", compute().let { it.isNotEmpty() && it.all { n -> n == 10 } }, "prioridad ${compute()}")
+        fun freeze(ms: Long): Boolean {
+            val pid = enginePid(); android.os.Process.sendSignal(pid, 19)
+            val seen = waitFor(ms, 200) { sm.getState(id).let { it.silentSinceMs > 0L && it.tps == 0.0 } }
+            if (seen) Thread.sleep(300)
+            log("  congelado: ${sm.getState(id).let { "${it.tps} TPS, sin respuesta=${it.silentSinceMs > 0}" }}")
+            val left = ms - 300; if (left > 0 && seen) Thread.sleep(1500)
+            android.os.Process.sendSignal(pid, 18)
+            return seen
+        }
+        check("durante el parón no enseña TPS viejos", freeze(9000))
+        check("se apunta el retraso", waitFor(12_000) { sm.getState(id).lag.count == 1 }, "${sm.getState(id).lag}")
+        val first = sm.getState(id).lag
+        check("con lo que duró", first.worstMs in 2_000..14_000, "${first.worstMs} ms")
+        check("y los TPS vuelven", waitFor(15_000) { sm.getState(id).let { it.silentSinceMs == 0L && it.tps > 15 } }, "${sm.getState(id).tps}")
+        Thread.sleep(20_000)
+        freeze(9000)
+        check("el segundo se suma a la racha", waitFor(12_000) { sm.getState(id).lag.count == 2 }, "${sm.getState(id).lag}")
+        val events = sm.getState(id).activityEvents.filter { it.kind == "lag" }
+        check("en una sola línea de actividad", events.size == 1 && events[0].title == "El servidor se retrasó 2 veces", events.map { "${it.title} / ${it.subtitle}" }.toString())
+        check("sigue el mismo servidor", sm.getState(id).status == ServerStatus.ONLINE && sm.getState(id).onlineCount == 1, "${sm.getState(id).onlineCount} dentro")
+        log("HOST stopbots")
+    }
+
+    // --- Pregeneración en reposo: enseña el avance y una pausa pedida se respeta sin nadie dentro
+    private fun idlePregen() {
+        val id = "idlepregen"; mk(id)
+        if (!startAndWait(id)) { check("arranca", false); return }
+        cmd(id, "soulshale config set pregen.idle-radius 3000"); cmd(id, "soulshale config set pregen.idle true")
+        fun status() = cmd(id, "soulshale pregen status").joinToString(" · ")
+        check("empieza sola sin nadie", waitFor(20_000, 1000) { status().contains("%") }, status())
+        check("la app enseña el avance", waitFor(45_000, 500) { sm.getState(id).pregen != null }, "${sm.getState(id).pregen}")
+        cmd(id, "soulshale pregen pause"); Thread.sleep(9000)
+        check("la pausa se respeta", status().contains("paused", true), status())
+        cmd(id, "soulshale pregen continue"); Thread.sleep(7000)
+        check("y sigue al pedirlo", !status().contains("paused", true), status())
+        // Entra alguien (y con eso ya se para), el móvil se calienta y se enfría: al irse todos tiene que seguir sola.
+        log("HOST adb dumpsys battery set temp 300")
+        check("entra un jugador y se para", bots(id, 1, 25565) && waitFor(12_000, 1000) { status().contains("paused", true) }, status())
+        log("HOST adb dumpsys battery set temp 460")
+        check("con calor también", waitFor(15_000) { sm.getState(id).thermalThrottled } && run { Thread.sleep(3000); status().contains("paused", true) }, status())
+        log("HOST adb dumpsys battery set temp 300")
+        check("se enfría", waitFor(15_000) { !sm.getState(id).thermalThrottled })
+        log("HOST stopbots")
+        check("se va y sigue sola", waitFor(15_000) { sm.getState(id).onlineCount == 0 } && waitFor(15_000, 1000) { !status().contains("paused", true) }, status())
+        log("HOST adb dumpsys battery reset")
+        cmd(id, "soulshale pregen pause"); stopAndWait(id); waitFor(5000) { !repo.isServerActive(id) }
+        check("arranca otra vez", startAndWait(id)); Thread.sleep(9000)
+        check("la pausa pedida aguanta un reinicio", status().contains("paused", true), status())
+        cmd(id, "soulshale pregen continue"); waitFor(45_000, 500) { sm.getState(id).pregen != null }
+        cmd(id, "soulshale config set pregen.idle false")
+        check("al quitarla acaba", waitFor(15_000, 500) { sm.getState(id).pregen == null }, "${sm.getState(id).pregen}")
     }
 
     // --- Batería crítica → apagado limpio; vuelve la corriente → se reanuda solo
@@ -812,7 +914,9 @@ class EngineLiveRunner : Instrumentation() {
     }
 
     /**
-     * Rendimiento en un móvil real. Extras: view, sim, threads (0 = los que elija la app), bots, secs, move.
+     * Rendimiento en un móvil real. Extras: view, sim, threads (0 = los que elija la app), bots, secs, move,
+     * packs (all, all-slug para quitar uno, o solo-slug), pregen (radio en bloques que se genera antes de que entren) y
+     * orden (con _ en vez de espacios: la manda cada 15 s y escribe lo que contesta; p. ej. soulshale_memory).
      * Escribe una línea MED cada 5 s y un RESUMEN, para comparar dos configuraciones con el mismo mundo.
      */
     private fun medir() {
@@ -833,15 +937,25 @@ class EngineLiveRunner : Instrumentation() {
         val screen = if (args.getString("ui") == "1") {
             startActivitySync(android.content.Intent(app, dev.jowy05.jscraft.ui.MainActivity::class.java).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
         } else null
+        args.getString("packs")?.let { p ->
+            val slug = p.split('-', limit = 2).getOrNull(1); val dp = File(repo.serverDir(id), "world/datapacks").apply { mkdirs() }
+            for (k in ModrinthCatalog.TOP_10_PACKS.filter { (it.slug == slug) == p.startsWith("solo-") }) { val r = ModrinthCatalog.downloadPack(k, dp); if (!r.first) check("baja ${k.slug}", false, r.second) }
+            log("PACKS ${dp.list()?.size}")
+        }
         val t0 = System.currentTimeMillis()
         if (!startAndWait(id)) { check("arranca", false); return }
+        n("pregen", 0).takeIf { it > 0 }?.let { r ->
+            cmd(id, "soulshale pregen start minecraft:overworld spawn radius $r blocks shape circle"); cmd(id, "soulshale pregen confirm")
+            val done = waitFor(3_600_000, 2000) { sm.getState(id).activityEvents.any { it.title == "Terreno generado" } }
+            log("PREGEN radio=$r hecho=$done en ${(System.currentTimeMillis() - t0) / 1000} s ${sm.getState(id).activityEvents.firstOrNull { it.title == "Terreno generado" }?.subtitle}")
+        }
         val pid = enginePid()
         fun proc(f: String) = try { File("/proc/$pid/$f").readText() } catch (_: Exception) { "" }
         fun ticks(): Long = proc("stat").substringAfterLast(") ").split(" ").let { (it.getOrNull(11)?.toLongOrNull() ?: 0L) + (it.getOrNull(12)?.toLongOrNull() ?: 0L) }
         fun cpus() = proc("status").lines().firstOrNull { it.startsWith("Cpus_allowed_list") }?.substringAfter(":")?.trim()
         val pm = app.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
         fun thermal() = if (android.os.Build.VERSION.SDK_INT >= 29) pm.currentThermalStatus else -1
-        log("CONFIG visión=${c.viewDistance} simulación=${c.simulationDistance} hilos=${c.computeThreads} memoria=${sm.computeAutoMemoryBudgetMb()} MB")
+        log("CONFIG visión=${c.viewDistance} simulación=${c.simulationDistance} hilos=${c.computeThreads} ${sm.getState(id).activityEvents.lastOrNull { it.title == "Iniciando servidor" }?.subtitle}")
         log("MOTOR cpus=${cpus()} cpuset=${proc("cpuset").trim()} oom=${proc("oom_score_adj").trim()}")
         if (screen != null) {
             screen.finish(); Thread.sleep(4000)
@@ -857,7 +971,12 @@ class EngineLiveRunner : Instrumentation() {
             mspt += st.msptMean; p95 += st.msptP95; tps += st.tps; ram = maxOf(ram, st.serverRamMb); worst = maxOf(worst, thermal())
             log("MED t=${(now - t0) / 1000} tps=%.1f mspt=%.2f p95=%.2f chunks=${st.chunks} ent=${st.entities} jug=${st.onlineCount} ram=${st.serverRamMb} libre=${tel.availRamMb} cpu=%.0f%% bat=%.1f termico=${thermal()} cpus=${cpus()}".format(java.util.Locale.US, st.tps, st.msptMean, st.msptP95, (tk - lastTicks) * 10.0 * 100 / (now - lastMs), tel.batteryTempC))
             lastTicks = tk; lastMs = now
+            if (it % 3 == 2) args.getString("orden")?.let { o -> log("ORDEN ${cmd(id, o.replace('_', ' ')).joinToString(" ¦ ")}") }
         }
+        // Las esperas de terreno las suma el motor una vez por minuto: falta la del último.
+        waitFor(65_000, 1000) { false }
+        val lag = sm.lagTotals(id)
+        log("PARONES retrasos=${lag.count} peor=${lag.worstMs} ms esperando_terreno=${lag.terrainMs} ms trozos=${sm.getState(id).chunks}")
         log("RESUMEN mspt=%.2f p95max=%.2f tpsmin=%.1f ram=$ram cpu=%.0f%% termico=$worst jugadores=${sm.getState(id).onlineCount}".format(java.util.Locale.US, mspt.average(), p95.maxOrNull() ?: 0.0, tps.minOrNull() ?: 0.0, (lastTicks - firstTicks) * 1000.0 / (lastMs - firstMs)))
         log("HOST stopbots")
     }

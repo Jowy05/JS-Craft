@@ -66,6 +66,7 @@ data class ServerConfig(
     val resourcePackLocalFile: String = ""
 ) {
     companion object {
+        const val MAX_PLAYERS_LIMIT = 100
         const val DEFAULT_WELCOME_GREETING = "Bienvenido al server gracias por confiar en JS-Servers"
     }
 }
@@ -121,7 +122,9 @@ data class DeviceTelemetry(
     /** Estado térmico de Android (0 normal … 3 grave … 6 apagado); mide el chip, no solo la batería. */
     val thermalStatus: Int = 0,
     /** Enchufado, pero el cargador no da abasto y el porcentaje sigue bajando. */
-    val batteryDraining: Boolean = false
+    val batteryDraining: Boolean = false,
+    /** Con el ahorro de energía puesto el procesador va más lento, y el servidor con él. */
+    val powerSave: Boolean = false
 ) {
     fun formatRemainingTime(includeTag: Boolean = false): String {
         if (batteryRemainingMin <= 0) return "Calculando…"
@@ -277,7 +280,10 @@ data class TelemetrySample(
     val batteryPct: Int,
     val batteryPlugged: Boolean,
     val drawMa: Int,
-    val wallWatts: Float
+    val wallWatts: Float,
+    /** Retrasos del servidor desde la muestra anterior, y el peor. -1: las muestras de antes de la 0.6.3 no lo dicen. */
+    val lags: Int = 0,
+    val worstLagMs: Long = 0L
 )
 
 data class HistorySummary(
@@ -294,8 +300,34 @@ data class HistorySummary(
     val avgDrawMa: Int = 0,
     val avgWallWatts: Float = 0f,
     val estimatedWh: Double = 0.0,
-    val estimatedEur: Double = 0.0
+    val estimatedEur: Double = 0.0,
+    val lags: Int = 0,
+    val worstLagMs: Long = 0L
 )
+
+/** Una racha de parones del servidor: los que van seguidos se cuentan juntos. */
+data class LagInfo(
+    val count: Int = 0,
+    val worstMs: Long = 0L,
+    /** Tiempo que el juego estuvo parado esperando a que se generara o cargara terreno. */
+    val terrainMs: Long = 0L,
+    val lastMs: Long = 0L,
+    val lastTime: String = "",
+    val sinceMs: Long = 0L,
+    val lastAtMs: Long = 0L
+)
+
+/** Avance de la pregeneración, según lo apunta el motor cada 30 s. */
+data class PregenProgress(
+    val dimension: String,
+    val percent: Double,
+    val secondsLeft: Long?,
+    val disk: String,
+    /** Cuándo llegó. En pausa el motor deja de escribirlo. */
+    val atMs: Long = 0L
+) {
+    fun isPaused(nowMs: Long): Boolean = nowMs - atMs > 75_000L
+}
 
 data class ServerRuntimeState(
     val serverId: String,
@@ -326,5 +358,9 @@ data class ServerRuntimeState(
     val nightModeActive: Boolean = false,
     val shutdownAtMs: Long = 0L,
     val idleShutdownMinutes: Int = 0,
-    val activeBossBar: BossBarState = BossBarState()
+    val activeBossBar: BossBarState = BossBarState(),
+    /** Desde cuándo no contesta el motor (0 = contesta): el ciclo en curso no ha terminado. */
+    val silentSinceMs: Long = 0L,
+    val lag: LagInfo = LagInfo(),
+    val pregen: PregenProgress? = null
 )

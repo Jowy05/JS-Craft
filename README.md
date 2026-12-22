@@ -10,7 +10,7 @@ JS-Craft crea un servidor de Minecraft dentro de un móvil, lo enciende y lo adm
 
 Por dentro lleva [Soulshale](https://github.com/hthoene/soulshale), un servidor para Minecraft 26.4.1 escrito en Rust que gasta mucho menos que el oficial.
 
-**Está en beta (0.6.2).** La hemos probado en un Redmi Note 8T con Android 10 y en emuladores con Android 10 y 16.
+**Está en beta (0.6.2).** La hemos probado en un Redmi Note 8T (Android 10), un Redmi Note 11 Pro 5G (Android 13), un Galaxy S25+ (Android 17) y emuladores con Android 10 y 16.
 
 ## Descargarla
 
@@ -38,11 +38,11 @@ También se maneja desde el navegador del PC, con PIN y solo dentro de tu Wi-Fi:
 
 ## Qué rinde
 
-![Un Redmi Note 8T mantiene 20 TPS con 10 jugadores sin mods. Con 12 mods ligeros, 20 TPS con 8 jugadores y 15 con 10. Con 270 mods, de 14 a 8 TPS.](docs/img/limites.png)
+![Tres móviles con 2, 4, 8 y 10 jugadores. Sin mods, los tres van a 20 TPS. Con 12 mods ligeros y 10 jugadores, un Redmi Note 8T baja a 15 TPS y un Redmi Note 11 Pro 5G sigue a 20. Con 270 mods, el primero va de 14 a 8 TPS y el segundo, de 20 a 17.](docs/img/limites.png)
 
 - **10 jugadores a 20 TPS, el máximo, con 666 MB de RAM** en un móvil de 4 GB. La batería no pasó de 30 °C. Son pruebas de un minuto: con partidas largas gastará más.
 - **Frente al servidor oficial**, con 10 jugadores en el mismo PC, gasta 3 veces menos RAM y 5 veces menos procesador. Vacío, 14 veces menos RAM.
-- **En un Galaxy S25+** llegó a mover 166 jugadores falsos a la vez, ya al límite: [así fue la prueba](https://github.com/Jowy05/JS-Craft/issues/10).
+- **Al límite**, con jugadores falsos: 55 a la vez en un Redmi Note 11 Pro 5G y unos 120 en un Galaxy S25+ ([así fue la prueba](https://github.com/Jowy05/JS-Craft/issues/10)), a 19-20 TPS.
 - ¿Lo has medido en otro móvil? [Añádelo a la gráfica](tools/grafica/LEEME.md).
 
 ## Cómo está construida
@@ -71,12 +71,12 @@ También se maneja desde el navegador del PC, con PIN y solo dentro de tu Wi-Fi:
 
 | Qué se ha probado | Mods | Cómo fue |
 |---|---|---|
-| **12 ligeros** | Lithium, FerriteCore, Collective, Jade, Chunky, FallingTree, No Chat Reports, AppleSkin, Simple Voice Chat, Healing Campfire, Village Spawn Point y Fabric API | 20 TPS con 8 jugadores, 15 con 10 |
+| **12 ligeros** | Lithium, FerriteCore, Collective, Jade, Chunky, FallingTree, No Chat Reports, AppleSkin, Simple Voice Chat, Healing Campfire, Village Spawn Point y Fabric API | 20 TPS con 8 jugadores y 15 con 10. En el Note 11 Pro 5G, 20 con 10 |
 | **8 que añaden mundo** | Biomes O' Plenty, Enderscape, Mutant Monsters, Farmer's Delight, Waystones, Traveler's Backpack, Ecologics y Advanced Netherite | Va bien con 1 o 2 jugadores. Lo que más cuesta es estrenar terreno |
-| **Un paquete de 270** | [The Solar Apocalypse](https://modrinth.com/modpack/the-solar-apocalypse), con Create y Tech Reborn | Cargan todos, pero no va fluido: 14 TPS con 2 jugadores y 8 con 10 |
+| **Un paquete de 270** | [The Solar Apocalypse](https://modrinth.com/modpack/the-solar-apocalypse), con Create y Tech Reborn | Cargan todos, pero no va fluido: 14 TPS con 2 jugadores y 8 con 10. En el Note 11 Pro 5G, 20 y 17 |
 | **Solo ver si arrancan** | 297 mods de Fabric, en un Android virtual | Arrancan 286 |
 
-Los tres primeros, en un Redmi Note 8T. De NeoForge y Forge no hay nada hecho.
+Los tres primeros, en un Redmi Note 8T; el de 12 y el de 270, también en un Redmi Note 11 Pro 5G. De NeoForge y Forge no hay nada hecho.
 
 En este repositorio no hay ningún mod: son de sus autores y se bajan de sus páginas. Cómo funciona el prototipo y qué le falta, en [docs/TRADUCTOR-MODS.md](docs/TRADUCTOR-MODS.md); lo último, en la [PR 8](https://github.com/Jowy05/JS-Craft/pull/8).
 

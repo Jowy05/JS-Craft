@@ -46,8 +46,8 @@ android {
         applicationId = "dev.jowy05.jscraft"
         minSdk = 29
         targetSdk = 34
-        versionCode = 14
-        versionName = "0.6.2"
+        versionCode = 15
+        versionName = "0.6.3"
 
         testInstrumentationRunner = "dev.jowy05.jscraft.live.EngineLiveRunner"
 
@@ -72,6 +72,17 @@ android {
         sourceSets {
             getByName("main") {
                 jniLibs.setSrcDirs(emptyList<String>())
+            }
+        }
+    }
+
+    // Las pruebas en vivo dentro de la misma APK de debug: -PpruebasDentro. Un Xiaomi pide permiso en pantalla
+    // por cada instalación, y así basta con uno.
+    if (project.hasProperty("pruebasDentro")) {
+        sourceSets {
+            getByName("debug") {
+                java.srcDir("src/androidTest/java")
+                manifest.srcFile("src/androidTest/PruebasDentro.xml")
             }
         }
     }

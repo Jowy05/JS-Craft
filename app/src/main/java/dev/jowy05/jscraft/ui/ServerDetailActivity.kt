@@ -36,6 +36,7 @@ import dev.jowy05.jscraft.core.ServerRepository
 import dev.jowy05.jscraft.model.DeviceTelemetry
 import dev.jowy05.jscraft.model.IpBanRecord
 import dev.jowy05.jscraft.model.PlayerRecord
+import dev.jowy05.jscraft.model.PregenProgress
 import dev.jowy05.jscraft.model.ServerConfig
 import dev.jowy05.jscraft.model.ServerRuntimeState
 import dev.jowy05.jscraft.model.ServerStatus
@@ -92,6 +93,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
     private var cachedPlayers: List<PlayerRecord> = emptyList()
     private var cachedIpBans: List<IpBanRecord> = emptyList()
     private var lastRenderedOnlinePlayers: List<String> = emptyList()
+    private var lastRenderedPregen: Pair<PregenProgress, Boolean>? = null
     private var lastTelemetry = DeviceTelemetry()
     private var kioskEngaged = false
     private var screenSaverOn = false
@@ -379,6 +381,9 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
             lastRenderedOnlinePlayers = state.onlinePlayers
             refreshPlayersList()
             queueRender()
+        } else if (currentSubPage == SubPage.PREGEN && pregenView(state) != lastRenderedPregen) {
+            lastRenderedPregen = pregenView(state)
+            queueRender()
         } else if (currentSubPage in LIVE_PAGES || (currentSubPage == SubPage.NONE && currentTab == 0)) {
             queueRender()
         } else if (state.status != lastRenderedStatus) {
@@ -394,6 +399,8 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
     }
 
     /** Agrupa los refrescos (llega uno por línea de log) y espera a que se levante el dedo. */
+    private fun pregenView(state: ServerRuntimeState) = state.pregen?.let { it to it.isPaused(System.currentTimeMillis()) }
+
     private fun queueRender() {
         if (renderQueued) return
         renderQueued = true
@@ -461,7 +468,9 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
         } else {
             "${state.serverRamMb} MB RAM"
         }
-        tvHeaderMetrics.text = if (state.status == ServerStatus.ONLINE) {
+        tvHeaderMetrics.text = if (state.status == ServerStatus.ONLINE && state.silentSinceMs > 0L) {
+            ServerManager.silentText(state.silentSinceMs)
+        } else if (state.status == ServerStatus.ONLINE) {
             String.format(Locale.US, "%.1f TPS · %.1f ms · %s", state.tps, state.msptMean, ramText)
         } else if (state.status == ServerStatus.STARTING) {
             state.startStep.ifEmpty { "Cargando mundo…" }
@@ -796,8 +805,11 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                 })
             }
 
-            // Thermal throttling alert pill when active
-            if (state.thermalThrottled) {
+            // Lo que tiene el móvil a medio gas: protección térmica y ahorro de energía
+            val slowdowns = ArrayList<Pair<Int, String>>()
+            if (state.thermalThrottled) slowdowns.add(R.drawable.ic_thermometer to String.format(Locale.US, "Protección térmica activa (%.1f °C) · visión a 4 chunks", lastTelemetry.batteryTempC))
+            if (lastTelemetry.powerSave && state.status == ServerStatus.ONLINE) slowdowns.add(R.drawable.ic_battery to "Ahorro de energía activado · el servidor va más lento")
+            for ((icon, label) in slowdowns) {
                 feed.addView(LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -807,13 +819,13 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                         bottomMargin = Ui.dp(this@ServerDetailActivity, 10)
                     }
                     addView(ImageView(this@ServerDetailActivity).apply {
-                        setImageResource(R.drawable.ic_thermometer)
+                        setImageResource(icon)
                         layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 18), Ui.dp(this@ServerDetailActivity, 18)).apply {
                             marginEnd = Ui.dp(this@ServerDetailActivity, 10)
                         }
                     })
                     addView(TextView(this@ServerDetailActivity).apply {
-                        text = String.format(Locale.US, "Protección térmica activa (%.1f °C) · visión a 4 chunks", lastTelemetry.batteryTempC)
+                        text = label
                         setTextColor(getColor(R.color.status_starting))
                         textSize = 12.5f
                     })
@@ -909,6 +921,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                         "join", "leave" -> R.drawable.ic_users
                         "backup", "save" -> R.drawable.ic_database
                         "tunnel" -> R.drawable.ic_link
+                        "lag" -> R.drawable.ic_warning
                         else -> R.drawable.ic_server_stack
                     }
                     feed.addView(LinearLayout(this).apply {
@@ -1871,10 +1884,11 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
             "${lastTelemetry.batteryPct}% (${lastTelemetry.formatRemainingTime()})"
         }
         tvSaverMetrics.text = if (state.status == ServerStatus.ONLINE) {
+            val pace = if (state.silentSinceMs > 0L) ServerManager.silentText(state.silentSinceMs) else String.format(Locale.US, "%.1f TPS", state.tps)
             String.format(
                 Locale.US,
-                "%.1f TPS · %d/%d jugadores · %d MB\n%s · %.1f °C",
-                state.tps, state.onlineCount, state.maxPlayers, state.serverRamMb,
+                "%s · %d/%d jugadores · %d MB\n%s · %.1f °C",
+                pace, state.onlineCount, state.maxPlayers, state.serverRamMb,
                 battPart, lastTelemetry.batteryTempC
             )
         } else {
