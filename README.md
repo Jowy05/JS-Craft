@@ -50,7 +50,8 @@ $env:JAVA_HOME = 'C:\Program Files\Java\jdk-21'
 - Sin el paso 1 la app también compila, pero ningún servidor arranca.
 - Para ver qué herramientas usaría el guion del motor sin compilar, añade `-Comprobar`. Para elegirlas tú: `-AndroidSdk`, `-Ndk`, `-CMake`, `-JavaHome` y `-RustToolchain`. `-Ndk` y `-CMake` aceptan una versión instalada (`-Ndk 27.2.12479018`) o una carpeta.
 - El guion del emulador (`native/build-soulshale-emulator.ps1`), que solo hace falta para las pruebas en vivo, sigue pidiendo versiones y rutas fijas: NDK 28.2.13676358, CMake 4.4.5, JDK en `C:\Program Files\Java\jdk-21` y Rust con LLVM-MinGW.
-- La APK se firma con la clave de depuración de tu PC, así que no se puede instalar encima de una compilada en otro.
+- La APK se firma con tu propia clave: créala una vez siguiendo [docs/FIRMA.md](docs/FIRMA.md). Sin clave sale sin firmar y no se puede instalar; para probar, usa `.\gradlew.bat assembleDebug`.
+- **Si ya tenías la app con otra firma, no la desinstales sin leer antes [cómo salvar tus mundos](docs/FIRMA.md#si-ya-tienes-la-app-instalada).**
 - Las pruebas unitarias se pasan con `.\gradlew.bat testDebugUnitTest`. Las que encienden el motor y meten jugadores-bot están en [tools/pruebas-en-vivo](tools/pruebas-en-vivo/LEEME.md).
 - Cada pull request y cada cambio en `master` pasan solos los tests, Lint y la compilación en GitHub Actions. La APK que sale de ahí va **sin motor**: sirve para comprobar que compila, no para jugar.
 
