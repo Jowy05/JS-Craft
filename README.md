@@ -23,14 +23,14 @@ Sí. Puedes usar JS-Craft, hacer forks, cambiar el código y compartirlo, **siem
 
 ## Compilarla
 
-Los guiones del motor son para Windows y buscan cada cosa en su carpeta habitual:
+El motor se compila en Windows. El guion busca solo estas herramientas y, si falta alguna, dice cuál es y cómo instalarla:
 
 | Qué | Cuál |
 |---|---|
-| JDK 21 | En `C:\Program Files\Java\jdk-21` |
-| Android SDK | Plataforma 34, NDK 28.2.13676358 y CMake 4.4.5, en `%LOCALAPPDATA%\Android\Sdk`. Gradle lo encuentra con `ANDROID_HOME` o `local.properties` |
-| Rust | `rustup toolchain install stable-x86_64-pc-windows-gnullvm`<br>`rustup target add aarch64-linux-android --toolchain stable-x86_64-pc-windows-gnullvm` |
-| LLVM-MinGW | `winget install MartinStorsjo.LLVM-MinGW.UCRT` |
+| JDK | 21. El motor también acepta uno más nuevo |
+| Android SDK | Plataforma 34, NDK y CMake, desde el SDK Manager de Android Studio. Probado con NDK 27.2.12479018 y CMake 3.22.1, y con NDK 28.2.13676358 y CMake 4.4.5. Gradle lo encuentra con `ANDROID_HOME` o `local.properties` |
+| Rust estable | Con uno de estos dos enlazadores:<br>**MSVC**: Visual Studio Build Tools, con «Desarrollo para el escritorio con C++», y `rustup toolchain install stable-x86_64-pc-windows-msvc`<br>**LLVM-MinGW**: `winget install MartinStorsjo.LLVM-MinGW.UCRT` y `rustup toolchain install stable-x86_64-pc-windows-gnullvm` |
+| Rust para Android | `rustup target add aarch64-linux-android --toolchain <la toolchain de arriba>` |
 
 ```powershell
 git clone https://github.com/Jowy05/JS-Craft.git
@@ -48,6 +48,8 @@ $env:JAVA_HOME = 'C:\Program Files\Java\jdk-21'
 ```
 
 - Sin el paso 1 la app también compila, pero ningún servidor arranca.
+- Para ver qué herramientas usaría el guion del motor sin compilar, añade `-Comprobar`. Para elegirlas tú: `-AndroidSdk`, `-Ndk`, `-CMake`, `-JavaHome` y `-RustToolchain`. `-Ndk` y `-CMake` aceptan una versión instalada (`-Ndk 27.2.12479018`) o una carpeta.
+- El guion del emulador (`native/build-soulshale-emulator.ps1`), que solo hace falta para las pruebas en vivo, sigue pidiendo versiones y rutas fijas: NDK 28.2.13676358, CMake 4.4.5, JDK en `C:\Program Files\Java\jdk-21` y Rust con LLVM-MinGW.
 - La APK se firma con la clave de depuración de tu PC, así que no se puede instalar encima de una compilada en otro.
 - Las pruebas unitarias se pasan con `.\gradlew.bat testDebugUnitTest`. Las que encienden el motor y meten jugadores-bot están en [tools/pruebas-en-vivo](tools/pruebas-en-vivo/LEEME.md).
 
