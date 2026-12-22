@@ -82,6 +82,14 @@ class EngineContractTest {
     // --- Respuestas de órdenes -------------------------------------------------------------------
 
     @Test
+    fun finishedBackupsShowOnlyTheFileName() {
+        assertEquals("world-2026-12-22_15-51-30.manifest", EngineLog.backupFile("Backup saved to /data/user/0/dev.jowy05.jscraft/files/servers/a b/backups/world-2026-12-22_15-51-30.manifest (0.3s)"))
+        assertEquals("antes de probar.zip", EngineLog.backupFile("Backup saved to backups/antes de probar.zip (12.0s)"))
+        assertNull(EngineLog.backupFile("<bot> Backup saved to /x/y.manifest (0.3s)"))
+        assertNull(EngineLog.backupFile("Backup saved to /x/y.manifest"))
+    }
+
+    @Test
     fun feedbackIsTranslatedTruthfully() {
         fun t(cmd: String, vararg fb: String) = ServerManager.translateCommandFeedback(cmd, fb.toList())
         assertEquals(true to "Ana ya no es operador", t("deop Ana", "Made Ana no longer a server operator"))

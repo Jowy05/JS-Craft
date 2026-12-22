@@ -6,7 +6,7 @@
 
 El servidor es [Soulshale](https://github.com/hthoene/soulshale), escrito en Rust y compatible con Minecraft 26.4.1.
 
-**Estado: beta (0.6.0).** Está probada en un Redmi Note 8T con Android 10 y en emuladores con Android 10 y 16. Todavía no hay APK para descargar: hay que [compilarla](#compilarla).
+**Estado: beta (0.6.1).** Está probada en un Redmi Note 8T con Android 10 y en emuladores con Android 10 y 16. Todavía no hay APK para descargar: hay que [compilarla](#compilarla).
 
 ## Qué rinde
 

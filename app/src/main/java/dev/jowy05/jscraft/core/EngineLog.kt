@@ -12,6 +12,7 @@ object EngineLog {
     private val doneRegex = Regex("""^Done \([\d.,]+\s*m?s\)!""")
     private val relayMsRegex = Regex("""(\d+)\s*ms""")
     private val stoppedRegex = Regex("""^Tunnel stopped: (.+)$""")
+    private val backupRegex = Regex("""^Backup saved to (?:.*/)?([^/]+) \([\d.]+s\)$""")
 
     fun captchaUrl(line: String): String? = captchaRegex.find(line)?.groupValues?.get(1)
 
@@ -26,6 +27,9 @@ object EngineLog {
     fun tunnelEnded(line: String): Boolean = line == "Tunnel off" || stoppedRegex.matches(line)
 
     fun tunnelStopReason(line: String): String? = stoppedRegex.find(line)?.groupValues?.get(1)
+
+    /** Nombre del archivo de una copia terminada, sin la ruta interna de la app. */
+    fun backupFile(line: String): String? = backupRegex.find(line)?.groupValues?.get(1)
 
     fun isDone(line: String): Boolean = doneRegex.containsMatchIn(line)
 }

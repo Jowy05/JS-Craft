@@ -1440,7 +1440,11 @@ class ServerSettingsPanels(
 
             val external = ExternalBackups(app, app.repository)
             val folder = external.folderUri?.takeIf { external.hasFolderAccess() }
-            val folderName = folder?.lastPathSegment?.substringAfterLast(':')?.ifEmpty { null } ?: "carpeta elegida"
+            val folderName = when (val last = folder?.lastPathSegment?.substringAfterLast(':')) {
+                null, "" -> "carpeta elegida"
+                "downloads" -> "Descargas" // Así se llama por dentro en Android 10
+                else -> last
+            }
             list.addView(Ui.navRow(
                 activity,
                 R.drawable.ic_save,

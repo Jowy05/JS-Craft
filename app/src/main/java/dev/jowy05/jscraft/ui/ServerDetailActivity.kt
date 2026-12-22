@@ -329,8 +329,10 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
             popSubPage()
             return
         }
+        // Con la pantalla fijada solo se sale apagando. Sin kiosco se vuelve a la lista y el servidor sigue encendido.
         val st = app.serverManager.getState(serverId)
-        if (st.status == ServerStatus.ONLINE || st.status == ServerStatus.STARTING || st.status == ServerStatus.SLEEPING) {
+        val active = st.status == ServerStatus.ONLINE || st.status == ServerStatus.STARTING || st.status == ServerStatus.SLEEPING
+        if (active && (kioskEngaged || app.kioskManager.isLocked())) {
             showStopKioskSheet()
             return
         }

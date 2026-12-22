@@ -145,6 +145,7 @@ class EngineLiveRunner : Instrumentation() {
                 "modrinth" -> modrinth()
                 "external" -> external()
                 "tuning" -> tuning()
+                "back" -> back()
                 else -> check("escenario desconocido", false, sc)
             }
         } catch (t: Throwable) {
@@ -250,6 +251,8 @@ class EngineLiveRunner : Instrumentation() {
             val r = await(60, false to "") { cb -> sm.createBackup(id, null) { o, m -> cb(o to m) } }
             check("copia $i", r.first, r.second); Thread.sleep(1100)
         }
+        val shown = sm.getState(id).activityEvents.filter { it.kind == "backup" }
+        check("cada copia sale una vez y sin rutas internas", shown.size == 3 && shown.none { it.subtitle.orEmpty().contains('/') }, shown.map { it.subtitle }.toString())
         stopAndWait(id)
         val dir = File(repo.serverDir(id), "backups")
         log("backups/: " + dir.listFiles()?.joinToString { it.name })
@@ -671,6 +674,23 @@ class EngineLiveRunner : Instrumentation() {
         val c = repo.loadServer(id)!!
         check("quedan los valores del móvil", c.viewDistance == auto.viewDistance && c.simulationDistance == auto.simulationDistance && c.computeThreads == auto.computeThreads, "${c.viewDistance}/${c.simulationDistance}/${c.computeThreads}")
         act.finish()
+    }
+
+    // --- «Atrás» con el servidor encendido y sin kiosco: vuelve a la lista y no apaga nada
+    private fun back() {
+        val id = "back"; mk(id)
+        if (!startAndWait(id)) { check("arranca", false); return }
+        val act = startActivitySync(android.content.Intent(app, dev.jowy05.jscraft.ui.ServerDetailActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(dev.jowy05.jscraft.ui.ServerDetailActivity.EXTRA_SERVER_ID, id)) as dev.jowy05.jscraft.ui.ServerDetailActivity
+        waitForIdleSync()
+        runOnMainSync { act.openSubPage(dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage.BACKUPS); act.onBackPressed() }
+        check("desde una página interior solo retrocede una", !act.isFinishing)
+        runOnMainSync { act.onBackPressed() }
+        check("desde el servidor vuelve a la lista", act.isFinishing)
+        Thread.sleep(1500)
+        check("y el servidor sigue encendido", sm.getState(id).status == ServerStatus.ONLINE)
+        stopAndWait(id)
     }
 
     // --- Motor vivo pero congelado: se detecta y se reinicia
