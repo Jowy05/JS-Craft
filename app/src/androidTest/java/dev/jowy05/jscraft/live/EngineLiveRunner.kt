@@ -146,6 +146,8 @@ class EngineLiveRunner : Instrumentation() {
                 "reposo" -> prepararReposo()
                 "wifi" -> wifi()
                 "sleep" -> sleep()
+                "plugins" -> plugins()
+                "opciones" -> opciones()
                 "external" -> external()
                 "tuning" -> tuning()
                 else -> check("escenario desconocido", false, sc)
@@ -594,6 +596,83 @@ class EngineLiveRunner : Instrumentation() {
         } finally {
             android.system.Os.unsetenv("SOULSHALE_PERFORMANCE__SLEEP__AFTER")
         }
+    }
+
+    /** Los plugins oficiales: cargan, dejan dormir al motor y se quitan. */
+    private fun plugins() {
+        val id = "plug"; mk(id); val dir = repo.serverDir(id); val all = dev.jowy05.jscraft.core.EnginePlugin.entries
+        check("la APK los trae", all.all { repo.plugins.isIncluded(it) })
+        fun loaded() = cmd(id, "plugins").joinToString(" ").also { log("/plugins: $it") }
+        fun logs() = sm.getState(id).consoleLines.map { it.text }.filter { l -> listOf("plugin", "voice", "distant").any { l.contains(it, true) } }.takeLast(12).forEach { log("  consola: $it") }
+        for (p in all) {
+            for (q in all) repo.plugins.setEnabled(dir, q, q == p)
+            if (!startAndWait(id)) { check("arranca con ${p.id}", false); logs(); return }
+            check("carga ${p.id}", loaded().contains(p.id.removePrefix("soulshale-"), true)); logs()
+            log("RAM con ${p.id}: ${sm.getState(id).serverRamMb} MB")
+            stopAndWait(id)
+        }
+        for (p in all) repo.plugins.setEnabled(dir, p, true)
+        // Uno que no es de la app no se puede colar, aunque venga en un servidor importado.
+        val foreign = File(dir, "plugins/ajeno").apply { mkdirs() }
+        File(app.applicationInfo.nativeLibraryDir, "libsoulshale_tablist.so").copyTo(File(foreign, "libsoulshale_tablist.so"), true)
+        File(foreign, "plugin.toml").writeText(app.assets.open("plugins/soulshale-tablist.toml").bufferedReader().readText().replace("soulshale-tablist", "ajeno"))
+        android.system.Os.setenv("SOULSHALE_PERFORMANCE__SLEEP__AFTER", "15", true)
+        try {
+            repo.loadServer(id)!!.let { repo.saveServer(it.copy(pauseWhenEmptySec = 5)) }
+            check("arranca con los cuatro", startAndWait(id))
+            val out = loaded(); logs()
+            check("están los cuatro", all.all { out.contains(it.id.removePrefix("soulshale-"), true) })
+            check("el ajeno no entra", !out.contains("ajeno"))
+            check("un jugador entra con los cuatro", bots(id, 1, 25565)); Thread.sleep(8000)
+            check("y sigue dentro", sm.getState(id).onlineCount == 1, "RAM ${sm.getState(id).serverRamMb} MB")
+            check("recortar solo calcula", cmd(id, "trim start minecraft:overworld").also { log("trim: $it") }.isNotEmpty())
+            log("HOST stopbots")
+            check("con plugins también se duerme", waitFor(120_000, 500) { sm.getState(id).status == ServerStatus.SLEEPING }, "${sm.getState(id).status}")
+            check("y despierta", cmd(id, "list").isNotEmpty() && waitFor(20_000) { sm.getState(id).status == ServerStatus.ONLINE })
+        } finally {
+            android.system.Os.unsetenv("SOULSHALE_PERFORMANCE__SLEEP__AFTER")
+        }
+        stopAndWait(id)
+        for (p in all) repo.plugins.setEnabled(dir, p, false)
+        foreign.deleteRecursively()
+        check("arranca sin plugins", startAndWait(id))
+        check("no queda ninguno", loaded().let { o -> all.none { o.contains(it.id, true) } })
+        captura(id, dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage.PLUGINS)
+        stopAndWait(id)
+    }
+
+    /** Las opciones de server.properties llegan al motor y sobreviven a su reescritura. */
+    private fun opciones() {
+        val id = "opc"; mk(id); val f = File(repo.serverDir(id), "server.properties"); val vp = dev.jowy05.jscraft.core.VanillaProperties
+        check("primer arranque", startAndWait(id)); stopAndWait(id)
+        val wanted = mapOf("allow-flight" to "true", "force-gamemode" to "true", "hide-online-players" to "true", "player-idle-timeout" to "7",
+            "rate-limit" to "500", "network-compression-threshold" to "512", "max-world-size" to "5000", "entity-broadcast-range-percentage" to "80",
+            "max-chained-neighbor-updates" to "50000", "max-tick-time" to "30000", "region-file-compression" to "lz4", "bug-report-link" to "https://example.com/fallos",
+            "generator-settings" to """{"layers":[{"block":"stone","height":3}],"biome":"plains"}""", "initial-enabled-packs" to "vanilla,trade_rebalance")
+        vp.write(f, wanted)
+        check("arranca con las opciones cambiadas", startAndWait(id))
+        check("el motor no las deshace", wanted.all { (k, v) -> vp.read(f)[k] == v }, wanted.filter { (k, v) -> vp.read(f)[k] != v }.map { (k, v) -> "$k: $v → ${vp.read(f)[k]}" }.joinToString())
+        check("el borde del mundo hace caso", cmd(id, "worldborder get").also { log("borde: $it") }.joinToString().contains("10000"))
+        check("entra un jugador", bots(id, 1, 25565)); log("HOST stopbots")
+        check("inactividad en vivo", cmd(id, vp.liveCommand("player-idle-timeout", "9")!!).also { log("orden: $it") }.isNotEmpty() && waitFor(5000) { vp.read(f)["player-idle-timeout"] == "9" }, "${vp.read(f)["player-idle-timeout"]}")
+        captura(id, dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage.VANILLA_PROPERTIES)
+        stopAndWait(id)
+    }
+
+    /** Dibuja solo la ventana de la app, nunca la pantalla del móvil. */
+    private fun captura(id: String, page: dev.jowy05.jscraft.ui.ServerDetailActivity.SubPage) {
+        val act = startActivitySync(android.content.Intent(app, dev.jowy05.jscraft.ui.ServerDetailActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(dev.jowy05.jscraft.ui.ServerDetailActivity.EXTRA_SERVER_ID, id)) as dev.jowy05.jscraft.ui.ServerDetailActivity
+        runOnMainSync { act.openSubPage(page) }; Thread.sleep(1500)
+        runOnMainSync {
+            val v = act.window.decorView
+            val b = android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)
+            v.draw(android.graphics.Canvas(b))
+            File(app.filesDir, "captura-${page.name}.png").outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, it) }
+            act.finish()
+        }
+        check("se dibuja ${page.title}", File(app.filesDir, "captura-${page.name}.png").length() > 10_000)
     }
 
     /** Coge cada tipo de bloqueo Wi-Fi durante 20 s; el guion del PC mira cuál aplica Android con la pantalla apagada. */
