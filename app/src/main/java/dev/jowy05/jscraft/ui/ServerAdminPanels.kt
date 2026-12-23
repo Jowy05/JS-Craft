@@ -15,20 +15,28 @@ import android.widget.TextView
 import android.widget.Toast
 import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
+import dev.jowy05.jscraft.core.LagTracker
+import dev.jowy05.jscraft.core.PregenPlan
 import dev.jowy05.jscraft.core.ServerManager
+import dev.jowy05.jscraft.core.ServerRepository
 import dev.jowy05.jscraft.core.TelemetryHistoryStore
 import dev.jowy05.jscraft.core.WorldStatsReader
 import dev.jowy05.jscraft.model.DeviceTelemetry
+import dev.jowy05.jscraft.model.OutsideAccess
 import dev.jowy05.jscraft.model.HealthCheckItem
 import dev.jowy05.jscraft.model.HealthStatus
 import dev.jowy05.jscraft.model.ServerConfig
+import dev.jowy05.jscraft.model.ServerKind
 import dev.jowy05.jscraft.model.ServerRuntimeState
 import dev.jowy05.jscraft.model.ServerStatus
 import dev.jowy05.jscraft.model.Waypoint
+import dev.jowy05.jscraft.model.WorldFormat
 import dev.jowy05.jscraft.ui.views.HistoryChartView
 import dev.jowy05.jscraft.ui.views.PlayerAvatarView
 import dev.jowy05.jscraft.ui.views.QrCodeView
 import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
@@ -127,6 +135,14 @@ class ServerAdminPanels(
     // -------------------------------------------------------------------------
     // 1. PREGENERADOR DE MUNDO (soulshale pregen)
     // -------------------------------------------------------------------------
+    /** Llenar el almacenamiento puede dejar el mundo sin guardar. */
+    private fun hasRoomFor(bytes: Long): Boolean {
+        val free = app.repository.freeStorageBytes()
+        if (free >= bytes + PregenPlan.KEEP_FREE_BYTES) return true
+        Ui.toast(activity, "No cabe: ocuparía unos ${PregenPlan.sizeText(bytes)} y hay que dejar ${PregenPlan.sizeText(PregenPlan.KEEP_FREE_BYTES)} libres. Quedan ${PregenPlan.sizeText(free)}.", long = true)
+        return false
+    }
+
     fun buildPregen(cfg: ServerConfig, state: ServerRuntimeState): View {
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
 
@@ -156,7 +172,24 @@ class ServerAdminPanels(
             })
             list.addView(Ui.divider(activity))
 
-            list.addView(Ui.navRow(activity, R.drawable.ic_globe, "Radio desde el spawn", "$pregenRadiusBlocks bloques") {
+            state.pregen?.let { p ->
+                val left = if (p.isPaused(System.currentTimeMillis())) "En pausa" else p.secondsLeft?.let { "Quedan ${PregenPlan.timeText(it)}" }
+                val disk = if (p.disk == "0 B") null else "${p.disk} en disco"
+                list.addView(Ui.navRow(
+                    activity,
+                    R.drawable.ic_clock,
+                    "Generando terreno · ${dimLabels[p.dimension] ?: p.dimension}",
+                    listOfNotNull(left, disk).joinToString(" · ").ifEmpty { null },
+                    trailingText = String.format(Locale.US, "%.1f %%", p.percent),
+                    showChevron = false
+                ) {})
+                list.addView(Ui.divider(activity))
+            }
+
+            val anvil = cfg.worldFormat != WorldFormat.SOULSHALE
+            val needed = PregenPlan.bytes(pregenRadiusBlocks, pregenShape, pregenWorld, anvil)
+            val radiusText = "$pregenRadiusBlocks bloques · unos ${PregenPlan.sizeText(needed)}"
+            list.addView(Ui.navRow(activity, R.drawable.ic_globe, "Radio desde el spawn", radiusText) {
                 val opts = arrayOf("500 bloques (rápido)", "1000 bloques (recomendado)", "1500 bloques", "2000 bloques", "Personalizado…")
                 val vals = intArrayOf(500, 1000, 1500, 2000, -1)
                 AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
@@ -201,6 +234,7 @@ class ServerAdminPanels(
                 })
                 if (pregenAwaitingConfirm) {
                     addView(actionBtn("Confirmar e iniciar", primary = true) {
+                        if (!hasRoomFor(needed)) return@actionBtn
                         app.serverManager.runCommand(cfg.id, "soulshale pregen confirm") { fb ->
                             pregenOutput = fb.joinToString("\n").ifBlank { "Pregeneración iniciada." }
                             pregenAwaitingConfirm = false
@@ -264,6 +298,7 @@ class ServerAdminPanels(
                     .setTitle("Pregeneración sin jugadores")
                     .setItems(items) { _, which ->
                         if (which == 0) {
+                            if (!hasRoomFor(PregenPlan.bytes(pregenRadiusBlocks, "circle", "minecraft:overworld", anvil))) return@setItems
                             app.serverManager.runCommand(cfg.id, "soulshale config set pregen.idle-radius $pregenRadiusBlocks") {}
                             app.serverManager.runCommand(cfg.id, "soulshale config set pregen.idle true") { fb ->
                                 pregenOutput = fb.joinToString("\n")
@@ -293,7 +328,7 @@ class ServerAdminPanels(
                     }
                 })
                 addView(TextView(activity).apply {
-                    text = "Recomendado hacerlo con el móvil enchufado. Soulshale frena automáticamente la pregeneración si entra algún jugador."
+                    text = "Hazlo con el móvil enchufado. Mientras haya gente jugando va más despacio si el servidor se resiente; la de reposo se para del todo."
                     setTextColor(activity.getColor(R.color.text_secondary))
                     textSize = 12.5f
                 })
@@ -697,6 +732,7 @@ class ServerAdminPanels(
             ) {
                 editDialog("Puerto del panel web (1024 a 65535)", app.prefs.webPanelPort.toString(), numeric = true) { v ->
                     v.toIntOrNull()?.coerceIn(1024, 65535)?.let { newPort ->
+                        if (newPort in app.repository.usedPorts()) return@editDialog Ui.toast(activity, "El puerto $newPort es el de un servidor", long = true)
                         val previous = app.prefs.webPanelPort
                         app.prefs.webPanelPort = newPort
                         if (app.webPanel.isRunning() && !app.webPanel.start(newPort)) {
@@ -733,6 +769,33 @@ class ServerAdminPanels(
 
         rebuild()
         return wrapScroll(list)
+    }
+
+    /** Volver a uno de los mundos que se cambiaron por otro, o borrarlos todos. */
+    private fun previousWorlds(cfg: ServerConfig, fmtSize: (Long) -> String, rebuild: () -> Unit) {
+        val worlds = app.repository.listPreviousWorlds(cfg.id)
+        val fmt = SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault())
+        val names = worlds.map { w -> w.name.removePrefix(ServerRepository.PREVIOUS_PREFIX).toLongOrNull()?.let { "Hasta el ${fmt.format(Date(it * 1000))}" } ?: w.name }
+        AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Mundos anteriores: toca uno para volver a él")
+            .setItems(names.toTypedArray()) { _, i ->
+                Ui.confirm(activity, "Volver a este mundo", "${names[i]}. El de ahora pasa a «Mundos anteriores», así que puedes deshacerlo.", "Volver") {
+                    Ui.work(activity, "Cambiando de mundo", { app.repository.returnToWorld(cfg.id, worlds[i]) }) { (_, msg) ->
+                        Ui.toast(activity, msg, long = true)
+                        rebuild()
+                    }
+                }
+            }
+            .setNegativeButton("Cerrar", null)
+            .setNeutralButton("Borrar todos") { _, _ ->
+                Ui.confirm(activity, "Borrar mundos anteriores", "Se borran para siempre. El mundo actual no se toca.", "Borrar") {
+                    Ui.work(activity, "Borrando mundos anteriores", { app.repository.deletePreviousWorlds(cfg.id) }) { freed ->
+                        Ui.toast(activity, "Liberados ${fmtSize(freed)}")
+                        rebuild()
+                    }
+                }
+            }
+            .show()
     }
 
     // -------------------------------------------------------------------------
@@ -791,15 +854,10 @@ class ServerAdminPanels(
                     activity,
                     R.drawable.ic_world,
                     "Mundos anteriores",
-                    "Lo que había antes de importar otro mundo (${s.previousWorldsCount}) · toca para borrar",
+                    "Lo que había antes de importar otro mundo o de restaurar una copia (${s.previousWorldsCount})",
                     trailingText = fmtSize(s.previousWorldsBytes)
                 ) {
-                    Ui.confirm(activity, "Borrar mundos anteriores", "Se liberarán ${fmtSize(s.previousWorldsBytes)}. El mundo actual no se toca.", "Borrar") {
-                        Ui.work(activity, "Borrando mundos anteriores", { app.repository.deletePreviousWorlds(cfg.id) }) { freed ->
-                            Ui.toast(activity, "Liberados ${fmtSize(freed)}")
-                            rebuild()
-                        }
-                    }
+                    previousWorlds(cfg, ::fmtSize, rebuild)
                 })
                 list.addView(Ui.divider(activity))
             }
@@ -807,8 +865,10 @@ class ServerAdminPanels(
             list.addView(Ui.divider(activity))
             list.addView(Ui.navRow(activity, R.drawable.ic_terminal, "Registros (logs/)", "${s.logCount} archivos de log", trailingText = fmtSize(s.logsBytes), showChevron = false) {})
             list.addView(Ui.divider(activity))
-            list.addView(Ui.navRow(activity, R.drawable.ic_server_stack, "Caché Vanilla compartida", "Se comparte entre todos tus servidores", trailingText = fmtSize(s.sharedCacheBytes), showChevron = false) {})
-            list.addView(Ui.divider(activity))
+            if (cfg.kind != ServerKind.MODS) {
+                list.addView(Ui.navRow(activity, R.drawable.ic_server_stack, "Caché Vanilla compartida", "Se comparte entre todos tus servidores", trailingText = fmtSize(s.sharedCacheBytes), showChevron = false) {})
+                list.addView(Ui.divider(activity))
+            }
 
             list.addView(Ui.navRow(
                 activity,
@@ -923,7 +983,10 @@ class ServerAdminPanels(
                     } else {
                         AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
                             .setTitle("Desactivar modo pánico")
-                            .setMessage("Cada jugador recuperará el modo de juego que tenía (los desconectados, al volver a entrar). ¿Qué quieres hacer con la lista blanca?")
+                            .setMessage(
+                                "Cada jugador recuperará el modo de juego que tenía (los desconectados, al volver a entrar). ¿Qué quieres hacer con la lista blanca?" +
+                                    if (cfg.outside == OutsideAccess.HOME) "" else "\n\nEste servidor está abierto a internet: mejor déjala puesta."
+                            )
                             .setNegativeButton("Cancelar", null)
                             .setNeutralButton("Mantener whitelist ON") { _, _ ->
                                 app.serverManager.deactivatePanicMode(cfg.id, disableWhitelist = false) { _, msg ->
@@ -1241,7 +1304,7 @@ class ServerAdminPanels(
                     setPadding(Ui.dp(activity, 16), Ui.dp(activity, 13), Ui.dp(activity, 16), Ui.dp(activity, 13))
                     if (item.title.contains("Estabilidad") && item.status != HealthStatus.OK) {
                         setOnClickListener { activity.openSubPage(ServerDetailActivity.SubPage.KIOSK) }
-                    } else if (item.title.contains("Túnel") && item.status != HealthStatus.OK) {
+                    } else if (item.title.contains("desde fuera") && item.status != HealthStatus.OK) {
                         setOnClickListener { activity.openSubPage(ServerDetailActivity.SubPage.CONNECTION) }
                     }
                     addView(View(activity).apply {
@@ -1673,6 +1736,16 @@ class ServerAdminPanels(
                     "TPS y jugadores",
                     String.format(Locale.US, "Mínimo: %.1f TPS · Pico jugadores: %d · %d muestras", summary.minTps, summary.maxPlayers, summary.sampleCount),
                     String.format(Locale.US, "%.1f TPS", summary.avgTps)
+                )
+                row(
+                    R.drawable.ic_warning,
+                    "Retrasos",
+                    when {
+                        summary.lags < 0 -> "Se cuentan desde la versión 0.6.3"
+                        summary.lags == 0 -> "Ningún parón de más de 2 s"
+                        else -> "El peor, ${LagTracker.seconds(summary.worstLagMs)}"
+                    },
+                    if (summary.lags < 0) "—" else summary.lags.toString()
                 )
                 row(
                     R.drawable.ic_cpu,

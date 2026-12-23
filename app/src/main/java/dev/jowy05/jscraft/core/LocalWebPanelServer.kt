@@ -1,5 +1,6 @@
 package dev.jowy05.jscraft.core
 
+import dev.jowy05.jscraft.model.ServerKind
 import dev.jowy05.jscraft.model.ServerStatus
 import dev.jowy05.jscraft.model.Waypoint
 import org.json.JSONArray
@@ -55,6 +56,8 @@ class LocalWebPanelServer(
     ).apply { allowCoreThreadTimeOut(true) }
     private val sessions = ConcurrentHashMap<String, Long>()
     private val failTracker = ConcurrentHashMap<String, Pair<Int, Long>>()
+    /** Cuándo han sido los últimos PIN equivocados, sean de quien sean. */
+    private val recentFails = ArrayDeque<Long>()
     private val random = SecureRandom()
 
     fun isRunning(): Boolean = running.get()
@@ -122,6 +125,8 @@ class LocalWebPanelServer(
 
     private fun handleClient(socket: Socket) {
         socket.use { s ->
+            // Es solo para la red de casa: a quien llegue de otra (datos móviles, IPv6, un puerto abierto en el router) no se le contesta.
+            if (!isFromHome(s.inetAddress)) return
             try {
                 s.soTimeout = 2500
                 val input = BufferedInputStream(s.getInputStream())
@@ -173,7 +178,13 @@ class LocalWebPanelServer(
                 }
                 val clientIp = s.inetAddress?.hostAddress ?: "unknown"
 
-                // CSRF / DNS-rebinding defense: if Origin is sent on state-changing POST, it must match Host
+                // Una página de internet puede hacer que su nombre lleve hasta este móvil: aquí solo se entra por la IP.
+                if (!isIpHost(headers["host"])) {
+                    writeJson(out, 403, JSONObject().put("ok", false).put("error", "Entra con la dirección que sale en la app"))
+                    return
+                }
+
+                // CSRF: if Origin is sent on state-changing POST, it must match Host
                 if (method == "POST" && !isOriginAllowed(headers)) {
                     writeJson(out, 403, JSONObject().put("ok", false).put("error", "Origen HTTP no autorizado"))
                     drain(s, input, maxMs = 1000, maxBytes = 512L * 1024)
@@ -272,6 +283,15 @@ class LocalWebPanelServer(
 
     private fun handleLogin(out: OutputStream, bodyText: String, clientIp: String) {
         val now = System.currentTimeMillis()
+        // Además del freno de cada aparato, uno para todos: cambiar de dirección no puede dar más intentos.
+        val waitAll = synchronized(recentFails) {
+            while (recentFails.isNotEmpty() && now - recentFails.first() > FAILS_WINDOW_MS) recentFails.removeFirst()
+            if (recentFails.size < MAX_FAILS_ALL) 0L else (FAILS_WINDOW_MS - (now - recentFails.first())) / 60_000L + 1
+        }
+        if (waitAll > 0) {
+            writeJson(out, 429, JSONObject().put("ok", false).put("error", "Demasiados intentos. Espera $waitAll min."))
+            return
+        }
         val fail = failTracker[clientIp]
         if (fail != null && fail.first >= 5 && (now - fail.second) < 30_000L) {
             val waitSec = ((30_000L - (now - fail.second)) / 1000L).coerceAtLeast(1)
@@ -286,6 +306,7 @@ class LocalWebPanelServer(
         val expected = prefs.webPanelPin
         val ok = pin.isNotEmpty() && MessageDigest.isEqual(pin.toByteArray(), expected.toByteArray())
         if (!ok) {
+            synchronized(recentFails) { recentFails.addLast(now) }
             if (failTracker.size >= MAX_FAIL_TRACKERS) {
                 failTracker.entries.removeIf { (now - it.value.second) > 120_000L }
                 if (failTracker.size >= MAX_FAIL_TRACKERS) failTracker.clear()
@@ -488,6 +509,12 @@ class LocalWebPanelServer(
                         return
                     }
                 }
+                if (repository.loadServer(id)?.kind == ServerKind.MODS && (action == "restart60" || action == "lag15")) {
+                    val ok = action == "restart60" && serverManager.restartServer(id, afterS = 60)
+                    val message = if (action == "lag15") "El detector de lag no funciona en servidores con mods" else if (ok) "Se reinicia en 60 segundos" else "El servidor está detenido"
+                    writeJson(out, 200, JSONObject().put("ok", ok).put("message", message))
+                    return
+                }
                 val cmd = when (action) {
                     "day" -> "time set day"
                     "clear" -> "weather clear"
@@ -547,6 +574,7 @@ class LocalWebPanelServer(
                 JSONObject()
                     .put("id", cfg.id)
                     .put("name", cfg.name)
+                    .put("kind", cfg.kind.key)
                     .put("status", st.status.name)
                     .put("onlineCount", st.onlineCount)
                     .put("maxPlayers", st.maxPlayers)
@@ -620,13 +648,14 @@ class LocalWebPanelServer(
                     .put("tps", st.tps)
                     .put("msptMean", st.msptMean)
                     .put("msptP95", st.msptP95)
+                    .put("silentSeconds", if (st.silentSinceMs > 0L) ((System.currentTimeMillis() - st.silentSinceMs) / 1000).coerceAtLeast(1) else 0)
                     .put("chunks", st.chunks)
                     .put("entities", st.entities)
                     .put("ramMb", st.serverRamMb)
                     .put("uptimeMinutes", st.uptimeMinutes)
                     .put("thermalThrottled", st.thermalThrottled)
                     .put("panicModeActive", st.panicModeActive)
-                    .put("address", st.tunnelAddress.ifEmpty { "${tel.localIp}:${cfg?.javaPort ?: 25565}" })
+                    .put("address", cfg?.let { repository.friendAddress(it, st, tel).text }.orEmpty().ifEmpty { "${tel.localIp}:${cfg?.javaPort ?: 25565}" })
                     .put("players", playersArr)
                     .put("console", consoleArr)
                     .put("events", eventsArr)
@@ -748,6 +777,7 @@ class LocalWebPanelServer(
                     .put("avgTps", String.format(Locale.US, "%.1f", summary.avgTps))
                     .put("minTps", String.format(Locale.US, "%.1f", summary.minTps))
                     .put("maxPlayers", summary.maxPlayers)
+                    .put("lags", LagTracker.summary(summary.lags, summary.worstLagMs))
                     .put("avgRamMb", summary.avgRamMb)
                     .put("maxRamMb", summary.maxRamMb)
                     .put("avgTempC", String.format(Locale.US, "%.1f", summary.avgTempC))
@@ -844,6 +874,8 @@ class LocalWebPanelServer(
             .put("worldSizeBytes", repository.worldSizeBytes(serverId))
             .put("backups", backupsArr)
             .put("datapacks", dpArr)
+            .put("mods", JSONArray(if (repository.loadServer(serverId)?.kind != ServerKind.MODS) emptyList<String>() else
+                repository.listMods(dir).filter { !it.file.name.endsWith(ServerRepository.MOD_OFF) }.map { "${it.title} ${it.version}".trim() }))
     }
 
     private fun handleFileDownload(out: OutputStream, query: Map<String, String>) {
@@ -1006,7 +1038,7 @@ class LocalWebPanelServer(
             writeJson(out, 404, JSONObject().put("ok", false).put("error", "Servidor no encontrado"))
             return
         }
-        val maxAllowed = if (path.endsWith("upload-world")) MAX_WORLD_UPLOAD_BYTES else MAX_DATAPACK_UPLOAD_BYTES
+        val maxAllowed = if (path.endsWith("upload-world")) MAX_WORLD_UPLOAD_BYTES else MAX_FILE_UPLOAD_BYTES
         if (contentLen <= 4L || contentLen > maxAllowed) {
             writeJson(out, 400, JSONObject().put("ok", false).put("error", "Tamaño inválido (máx. ${maxAllowed / (1024 * 1024)} MB)"))
             return
@@ -1045,22 +1077,19 @@ class LocalWebPanelServer(
             }
 
             if (path.endsWith("upload-datapack")) {
-                val rawFn = query["filename"]?.ifBlank { "datapack.zip" } ?: "datapack.zip"
-                val safeName = File(rawFn).name
-                    .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                    .trimStart('.')
-                    .ifBlank { "datapack" }
-                    .let { if (it.endsWith(".zip", true)) it else "$it.zip" }
-                if (repository.installDatapack(id, tempFile, safeName) == null) {
-                    writeJson(out, 400, JSONObject().put("ok", false).put("error", "No es un datapack: falta pack.mcmeta"))
-                    return
-                }
-                if (serverManager.getState(id).status == ServerStatus.ONLINE) {
-                    serverManager.runCommand(id, "reload") {}
-                    writeJson(out, 200, JSONObject().put("ok", true).put("message", "Datapack $safeName subido y /reload ejecutado"))
-                } else {
-                    writeJson(out, 200, JSONObject().put("ok", true).put("message", "Datapack $safeName instalado en world/datapacks/"))
-                }
+                val name = query["filename"]?.ifBlank { null } ?: "archivo.zip"
+                val withMods = repository.loadServer(id)?.kind == ServerKind.MODS
+                val added = repository.addUserFiles(dir, listOf(android.net.Uri.fromFile(tempFile) to name), withMods) {}
+                val live = serverManager.getState(id).status == ServerStatus.ONLINE && added.files.isNotEmpty()
+                val onlyPacks = added.files.all { it.kind == UserFile.Kind.DATAPACK }
+                if (live && onlyPacks) serverManager.runCommand(id, "reload") {}
+                val what = if (added.files.size == 1) "${added.files.single().title} añadido" else "${added.files.size} añadidos"
+                val message = what + if (!live) "" else if (onlyPacks) " y recargado" else ". Reinicia el servidor para que se note"
+                // De un ZIP con muchos pueden entrar unos y otros no: se cuentan las dos cosas.
+                val bad = added.rejected.take(10).joinToString("\n") { (file, why) -> if (file == name) "$file: $why" else "$name → $file: $why" } +
+                    if (added.rejected.size > 10) "\n…y ${added.rejected.size - 10} más" else ""
+                if (bad.isEmpty()) writeJson(out, 200, JSONObject().put("ok", true).put("message", message))
+                else writeJson(out, 400, JSONObject().put("ok", false).put("error", if (added.files.isEmpty()) bad else "$message, pero no todos:\n$bad"))
             } else {
                 val (ok, msg) = FileInputStream(tempFile).use { fis ->
                     repository.importWorldZipFromStream(id, fis)
@@ -1236,11 +1265,22 @@ class LocalWebPanelServer(
         private const val MAX_HEADER_BYTES = 16 * 1024
         private const val MAX_BODY_BYTES = 64 * 1024
         private const val MAX_LOGIN_BYTES = 1024L
-        private const val MAX_DATAPACK_UPLOAD_BYTES = 64L * 1024L * 1024L
+        private const val MAX_FILE_UPLOAD_BYTES = 256L * 1024L * 1024L
         private const val MAX_WORLD_UPLOAD_BYTES = 256L * 1024L * 1024L
         private const val SESSION_TTL_MS = 12 * 60 * 60 * 1000L
         private const val MAX_SESSIONS = 64
         private const val MAX_FAIL_TRACKERS = 256
+        private const val MAX_FAILS_ALL = 20
+        private const val FAILS_WINDOW_MS = 10 * 60 * 1000L
+
+        /** Viene de este móvil o de una red privada. */
+        internal fun isFromHome(from: InetAddress?): Boolean = from != null && (from.isLoopbackAddress || from.isSiteLocalAddress || from.isLinkLocalAddress)
+
+        /** La cabecera `Host` de quien ha escrito la IP del móvil, y no el nombre de una página. */
+        internal fun isIpHost(host: String?): Boolean {
+            val name = host?.trim()?.lowercase(Locale.ROOT)?.substringBefore(':') ?: return true
+            return name == "localhost" || OutsideWorld.IPV4.matches(name)
+        }
 
         fun isOriginMatchingHost(origin: String, hostHeader: String): Boolean {
             return try {
@@ -1343,7 +1383,7 @@ button.panic-on{background:#4a1c26;border-color:var(--err);color:#ffd5db;font-we
           <button onclick="quick('day')">Hacer de día</button>
           <button onclick="quick('clear')">Quitar lluvia</button>
           <button onclick="quick('clean_items')">Limpiar ítems</button>
-          <button onclick="quick('lag15')">Analizar lag 15 s</button>
+          <button id="btnLag" onclick="quick('lag15')">Analizar lag 15 s</button>
           <button id="btnPanic" class="danger" onclick="togglePanic()">Modo Pánico</button>
           <button onclick="quick('restart60')">Reinicio 60 s</button>
         </div>
@@ -1409,7 +1449,7 @@ button.panic-on{background:#4a1c26;border-color:var(--err);color:#ffd5db;font-we
         </div>
       </div>
       <div class="row" style="margin-bottom:10px">
-        <label class="pill" style="cursor:pointer">Subir datapack (.zip): <input id="upDp" type="file" accept=".zip" style="border:none;padding:2px"></label>
+        <label class="pill" style="cursor:pointer"><span id="upLabel">Subir datapacks (.zip)</span>: <input id="upDp" type="file" multiple accept=".zip" style="border:none;padding:2px"></label>
         <label class="pill" style="cursor:pointer">Subir mundo (.zip, detenido): <input id="upWorld" type="file" accept=".zip" style="border:none;padding:2px"></label>
       </div>
       <div id="filesBox" class="sub">Cargando archivos…</div>
@@ -1735,15 +1775,17 @@ async function refreshSecondary(){
     lastHistory = hist;
     const sm = hist.summary || {};
     document.getElementById('histSummary').textContent = sm.sampleCount > 0
-      ? ('Muestras: '+sm.sampleCount+' · TPS med/mín: '+sm.avgTps+'/'+sm.minTps+' · Temp máx: '+sm.maxTempC+' °C · Batería med/mín: '+sm.avgBatteryPct+'%/'+sm.minBatteryPct+'% · Consumo: '+sm.avgDrawMa+' mA ('+sm.avgWallWatts+' W · '+sm.estimatedWh+' Wh ≈ '+sm.estimatedEur+' €)')
+      ? ('Muestras: '+sm.sampleCount+' · TPS med/mín: '+sm.avgTps+'/'+sm.minTps+' · Retrasos: '+sm.lags+' · Temp máx: '+sm.maxTempC+' °C · Batería med/mín: '+sm.avgBatteryPct+'%/'+sm.minBatteryPct+'% · Consumo: '+sm.avgDrawMa+' mA ('+sm.avgWallWatts+' W · '+sm.estimatedWh+' Wh ≈ '+sm.estimatedEur+' €)')
       : 'Sin muestras todavía en este rango.';
     drawHistory();
   }
   if (fl && fl.ok) {
     const fb = document.getElementById('filesBox');
     const bHtml = (fl.backups||[]).map(b=>'<div class="player"><span class="mono">'+esc(b.name)+' ('+fmtBytes(b.sizeBytes)+')</span><button onclick="dlFile(\'backup\',\''+escJs(b.name)+'\')">Descargar .zip</button></div>').join('');
-    const dHtml = (fl.datapacks||[]).map(d=>'<span class="coord-pill">'+esc(d.name)+' ('+fmtBytes(d.sizeBytes)+')</span>').join('');
-    fb.innerHTML = '<div class="sub" style="margin-bottom:6px">Mundo: '+fmtBytes(fl.worldSizeBytes||0)+' · Datapacks ('+(fl.datapacks||[]).length+')</div>'
+    const mods = fl.mods||[];
+    const mHtml = mods.map(m=>'<span class="coord-pill">'+esc(m)+'</span>').join('');
+    const dHtml = mHtml + (fl.datapacks||[]).map(d=>'<span class="coord-pill">'+esc(d.name)+' ('+fmtBytes(d.sizeBytes)+')</span>').join('');
+    fb.innerHTML = '<div class="sub" style="margin-bottom:6px">Mundo: '+fmtBytes(fl.worldSizeBytes||0)+(mods.length?' · Mods ('+mods.length+')':'')+' · Datapacks ('+(fl.datapacks||[]).length+')</div>'
       + (dHtml ? '<div class="coord-list" style="margin-bottom:10px">'+dHtml+'</div>' : '')
       + (bHtml || '<div class="sub">Sin copias guardadas todavía.</div>');
   }
@@ -1798,6 +1840,10 @@ async function refreshNow(){
   selectedId = data.selectedServerId || '';
   curStatus = data.detail ? data.detail.status : '';
   const sel = document.getElementById('serverSelect');
+  const withMods = (data.servers.find(s=>s.id===selectedId)||{}).kind === 'mods';
+  document.getElementById('btnLag').style.display = withMods ? 'none' : '';
+  document.getElementById('upLabel').textContent = withMods ? 'Subir mods y datapacks (.jar, .zip, .mrpack)' : 'Subir datapacks (.zip)';
+  document.getElementById('upDp').accept = withMods ? '.jar,.zip,.mrpack' : '.zip';
   sel.innerHTML = data.servers.map(s=>'<option value="'+esc(s.id)+'"'+(s.id===selectedId?' selected':'')+'>'+esc(s.name)+' ('+esc(s.status)+')</option>').join('');
   const d = data.detail;
   const dev = data.device;
@@ -1814,7 +1860,7 @@ async function refreshNow(){
   document.getElementById('btnStart').style.display = (d.status==='STOPPED'||d.status==='ERROR')?'inline-block':'none';
   document.getElementById('btnStop').style.display = (d.status==='ONLINE'||d.status==='STARTING'||d.status==='SLEEPING')?'inline-block':'none';
   document.getElementById('statsGrid').innerHTML = [
-    ['TPS / MSPT', d.status==='ONLINE' ? (d.tps.toFixed(1)+' · '+d.msptMean.toFixed(1)+' ms') : '—'],
+    ['TPS / MSPT', d.status!=='ONLINE' ? '—' : d.silentSeconds>0 ? ('Sin respuesta · '+d.silentSeconds+' s') : (d.tps.toFixed(1)+' · '+d.msptMean.toFixed(1)+' ms')],
     ['RAM server / libre', d.ramMb+' MB / '+dev.availRamMb+' MB'],
     ['Chunks / Entidades', d.chunks+' / '+d.entities],
     ['Batería / Temp.', dev.batteryPct+' % · '+dev.batteryTempC.toFixed(1)+' °C'],
@@ -1840,24 +1886,35 @@ document.getElementById('radarDim').onchange = () => drawRadar();
 document.getElementById('histRange').onchange = () => refreshSecondary();
 document.getElementById('histMetric').onchange = () => drawHistory();
 document.getElementById('upDp').onchange = async e => {
-  const f = e.target.files[0]; if (!f) return; e.target.value = '';
-  if (f.size > 64*1048576) { toast('Datapack demasiado grande (máx. 64 MB)'); return; }
-  toast('Subiendo datapack '+f.name+'…');
-  await upload('/api/files/upload-datapack?serverId='+encodeURIComponent(selectedId)+'&filename='+encodeURIComponent(f.name), f);
+  // Si a mitad se mira otro servidor, lo que falta sigue yendo al que se eligió.
+  const files = [...e.target.files], id = selectedId, bad = []; e.target.value = '';
+  let last = '';
+  for (const [i, f] of files.entries()) {
+    if (f.size > 256*1048576) { bad.push(f.name+' es demasiado grande (máx. 256 MB)'); continue; }
+    toast('Subiendo '+f.name+(files.length > 1 ? ' ('+(i+1)+' de '+files.length+')' : '')+'…', true);
+    const r = await upload('/api/files/upload-datapack?serverId='+encodeURIComponent(id)+'&filename='+encodeURIComponent(f.name), f);
+    if (!r) return;
+    if (r.ok) last = r.message; else bad.push(r.error || f.name);
+  }
+  if (bad.length) alert(bad.join('\n\n'));
+  else toast(files.length > 1 ? files.length+' archivos añadidos'+(last.includes('Reinicia') ? '. Reinicia el servidor para que se note' : '') : last || 'Hecho');
 };
 document.getElementById('upWorld').onchange = async e => {
   const f = e.target.files[0]; if (!f) return; e.target.value = '';
   if (curStatus !== 'STOPPED' && curStatus !== 'ERROR') { toast('Detén el servidor antes de subir un mundo'); return; }
   toast('Subiendo mundo '+f.name+'…', true);
-  await upload('/api/files/upload-world?serverId='+encodeURIComponent(selectedId), f);
+  const r = await upload('/api/files/upload-world?serverId='+encodeURIComponent(selectedId), f);
+  if (r) toast(r.message || r.error || 'Hecho');
 };
 async function upload(url, file){
+  let j;
   try {
     const r = await fetch(url, {method:'POST', body:file});
     if (r.status === 401) { showLogin(); return; }
-    const j = await r.json(); toast(j.message || j.error || 'Hecho');
-  } catch(_) { toast('Se cortó la subida. Comprueba el Wi-Fi y el espacio libre del móvil.'); }
+    j = await r.json();
+  } catch(_) { j = {ok:false, error:file.name+': se cortó la subida. Comprueba el Wi-Fi y el espacio libre del móvil.'}; }
   refreshSecondary();
+  return j;
 }
 window.addEventListener('resize', () => { drawRadar(); drawHistory(); });
 async function quick(action, target){

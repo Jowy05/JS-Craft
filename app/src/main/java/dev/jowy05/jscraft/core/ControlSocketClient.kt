@@ -15,19 +15,31 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class ControlSocketClient(
     private val socketSpec: String,
     private val onEvent: (JSONObject) -> Unit,
-    private val onDisconnect: () -> Unit
+    private val onDisconnect: () -> Unit,
+    /** Vuelve a contestar después de haber dejado algo sin respuesta: el tiempo es lo que ha durado el parón. */
+    private val onLateAnswer: ((waitedMs: Long) -> Unit)? = null
 ) {
     private var socket: LocalSocket? = null
     private var out: OutputStream? = null
     private var readerThread: Thread? = null
     private val connected = AtomicBoolean(false)
     private val nextId = AtomicInteger(1)
-    private val pending = ConcurrentHashMap<Int, Pair<CountDownLatch, Array<JSONObject?>>>()
+    private val pending = ConcurrentHashMap<Int, Waiting>()
+    /** Cuándo se envió la petición más antigua que se quedó sin respuesta (0 = no hay ninguna). */
+    private val silentSince = AtomicLong(0L)
     private val writeLock = Any()
+
+    /** Una petición enviada. Si se cansa de esperar, [late]: su respuesta ya solo sirve para medir el parón. */
+    private class Waiting(val sentAt: Long) {
+        val latch = CountDownLatch(1)
+        var reply: JSONObject? = null
+        var late = false
+    }
 
     fun isConnected(): Boolean = connected.get()
 
@@ -77,11 +89,14 @@ class ControlSocketClient(
                     continue
                 }
                 if (obj.has("id") && !obj.isNull("id")) {
-                    val id = obj.optInt("id", -1)
-                    val entry = pending.remove(id)
-                    if (entry != null) {
-                        entry.second[0] = obj
-                        entry.first.countDown()
+                    val waiting = pending.remove(obj.optInt("id", -1))
+                    if (waiting != null) {
+                        synchronized(waiting) {
+                            if (!waiting.late) waiting.reply = obj
+                        }
+                        waiting.latch.countDown()
+                        // A los 30 s el motor contesta «no answer in time» sin haber salido del parón.
+                        if (obj.optBoolean("ok", false)) endSilence()
                         continue
                     }
                 }
@@ -116,9 +131,8 @@ class ControlSocketClient(
                 if (v != null) put(k, v)
             }
         }
-        val latch = CountDownLatch(1)
-        val box = arrayOfNulls<JSONObject>(1)
-        pending[id] = latch to box
+        val waiting = Waiting(System.nanoTime())
+        pending[id] = waiting
         try {
             try {
                 synchronized(writeLock) {
@@ -132,21 +146,31 @@ class ControlSocketClient(
                 close()
                 return Reply.NotSent
             }
-            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
-            return box[0]?.let { Reply.Answer(it) } ?: Reply.TimedOut
+            waiting.latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            synchronized(waiting) {
+                waiting.reply?.let { return Reply.Answer(it) }
+                waiting.late = true
+                if (onLateAnswer != null && connected.get()) silentSince.compareAndSet(0L, waiting.sentAt)
+            }
+            return Reply.TimedOut
         } catch (_: InterruptedException) {
             return Reply.TimedOut
         } finally {
-            pending.remove(id)
+            // Las que miden parones se quedan apuntadas hasta que llegue su respuesta.
+            if (onLateAnswer == null || !waiting.late) pending.remove(id)
         }
+    }
+
+    private fun endSilence() {
+        val since = silentSince.getAndSet(0L)
+        if (since != 0L) onLateAnswer?.invoke((System.nanoTime() - since) / 1_000_000)
     }
 
     fun close() {
         connected.set(false)
-        for ((_, pair) in pending) {
-            pair.first.countDown()
-        }
+        for (waiting in pending.values) waiting.latch.countDown()
         pending.clear()
+        silentSince.set(0L)
         try {
             socket?.close()
         } catch (_: Exception) {

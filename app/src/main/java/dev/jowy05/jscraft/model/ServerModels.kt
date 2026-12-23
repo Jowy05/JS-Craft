@@ -11,6 +11,28 @@ enum class WorldFormat(val key: String, val label: String, val desc: String) {
     ANVIL("anvil", "Anvil", "Compatibilidad directa con Vanilla y PC.")
 }
 
+/** Qué lleva el servidor. Vanilla y Datapacks van con Soulshale; Mods, con el servidor original de Minecraft y Fabric. */
+enum class ServerKind(val key: String, val label: String, val desc: String) {
+    VANILLA("vanilla", "Vanilla", "Minecraft tal cual, sin nada añadido."),
+    DATAPACKS("datapacks", "Datapacks", "Minecraft con los datapacks que traigas. Tus amigos entran sin instalar nada."),
+    MODS("mods", "Mods", "Con los mods de Fabric que traigas. Tarda más en encenderse, y con algunos tus amigos tendrán que instalarlos también.")
+}
+
+/** Cómo entran los amigos que están fuera de casa. */
+enum class OutsideAccess(val label: String, val desc: String) {
+    DIRECT("Directa", "Entran derechos a tu casa, sin pasar por nadie. Hay que abrir un puerto en tu router, una sola vez. La dirección lleva dentro tu IP: dásela solo a tus amigos."),
+    HOME("Solo en casa", "Solo entra quien esté en tu Wi-Fi. El servidor no deja pasar a nadie más."),
+    TUNNEL("Por el túnel", "Sin tocar el router y sin enseñar tu IP, pero pasando por una máquina gratuita que paga otra persona: puede llenarse o dejar de funcionar. Úsala solo si no puedes abrir el puerto.");
+
+    companion object {
+        /** El túnel es el de Soulshale, y solo se usa con lo que es Soulshale tal cual. */
+        fun of(kind: ServerKind): List<OutsideAccess> = if (kind == ServerKind.VANILLA) entries else listOf(DIRECT, HOME)
+    }
+}
+
+/** Cómo va la entrada directa de un servidor encendido. [reachable]: si se llega desde fuera; `null` si no se ha podido mirar. [ip]: la de casa. */
+data class DirectState(val address: String, val reachable: Boolean?, val note: String, val ip: String = "")
+
 enum class ServerStatus {
     STOPPED,
     STARTING,
@@ -23,6 +45,7 @@ enum class ServerStatus {
 data class ServerConfig(
     val id: String,
     val name: String,
+    val kind: ServerKind = ServerKind.VANILLA,
     val motd: String = "Servidor JS-Craft",
     val gamemode: String = "survival",
     val difficulty: String = "normal",
@@ -37,9 +60,15 @@ data class ServerConfig(
     val spawnProtection: Int = 0,
     val multiversion: String = "all",
     val javaPort: Int = 25565,
-    val tunnelEnabled: Boolean = true,
+    val tunnelEnabled: Boolean = false,
     val tunnelName: String = "",
+    /** Se ha avisado de que, abierto a internet y sin Modo Online, cualquiera puede entrar con el nombre de otro. */
     val tunnelConfirmOffline: Boolean = false,
+    val directEnabled: Boolean = false,
+    /** Lo de delante de la dirección directa. */
+    val directName: String = "",
+    /** Nombres de Minecraft por apuntar en la lista blanca en cuanto arranque: los de quien crea el servidor. */
+    val guests: List<String> = emptyList(),
     val bedrockEnabled: Boolean = false,
     val bedrockPort: Int = 19132,
     val bedrockOnlineMode: Boolean = true,
@@ -65,7 +94,13 @@ data class ServerConfig(
     val resourcePackPrompt: String = "",
     val resourcePackLocalFile: String = ""
 ) {
+    val outside: OutsideAccess
+        get() = if (tunnelEnabled) OutsideAccess.TUNNEL else if (directEnabled) OutsideAccess.DIRECT else OutsideAccess.HOME
+
+    fun withOutside(way: OutsideAccess): ServerConfig = copy(tunnelEnabled = way == OutsideAccess.TUNNEL, directEnabled = way == OutsideAccess.DIRECT)
+
     companion object {
+        const val MAX_PLAYERS_LIMIT = 100
         const val DEFAULT_WELCOME_GREETING = "Bienvenido al server gracias por confiar en JS-Servers"
     }
 }
@@ -121,7 +156,9 @@ data class DeviceTelemetry(
     /** Estado térmico de Android (0 normal … 3 grave … 6 apagado); mide el chip, no solo la batería. */
     val thermalStatus: Int = 0,
     /** Enchufado, pero el cargador no da abasto y el porcentaje sigue bajando. */
-    val batteryDraining: Boolean = false
+    val batteryDraining: Boolean = false,
+    /** Con el ahorro de energía puesto el procesador va más lento, y el servidor con él. */
+    val powerSave: Boolean = false
 ) {
     fun formatRemainingTime(includeTag: Boolean = false): String {
         if (batteryRemainingMin <= 0) return "Calculando…"
@@ -213,18 +250,6 @@ data class PlayerPosition(
     val isOp: Boolean = false
 )
 
-data class CuratedPack(
-    val rank: Int,
-    val slug: String,
-    val title: String,
-    val downloadsLabel: String,
-    val sizeLabel: String,
-    val description: String,
-    val fallbackUrl: String,
-    val fileName: String,
-    val defaultSelected: Boolean = false
-)
-
 data class CuratedSeed(
     val name: String,
     val seed: String,
@@ -277,7 +302,10 @@ data class TelemetrySample(
     val batteryPct: Int,
     val batteryPlugged: Boolean,
     val drawMa: Int,
-    val wallWatts: Float
+    val wallWatts: Float,
+    /** Retrasos del servidor desde la muestra anterior, y el peor. -1: las muestras de antes de la 0.6.3 no lo dicen. */
+    val lags: Int = 0,
+    val worstLagMs: Long = 0L
 )
 
 data class HistorySummary(
@@ -294,8 +322,34 @@ data class HistorySummary(
     val avgDrawMa: Int = 0,
     val avgWallWatts: Float = 0f,
     val estimatedWh: Double = 0.0,
-    val estimatedEur: Double = 0.0
+    val estimatedEur: Double = 0.0,
+    val lags: Int = 0,
+    val worstLagMs: Long = 0L
 )
+
+/** Una racha de parones del servidor: los que van seguidos se cuentan juntos. */
+data class LagInfo(
+    val count: Int = 0,
+    val worstMs: Long = 0L,
+    /** Tiempo que el juego estuvo parado esperando a que se generara o cargara terreno. */
+    val terrainMs: Long = 0L,
+    val lastMs: Long = 0L,
+    val lastTime: String = "",
+    val sinceMs: Long = 0L,
+    val lastAtMs: Long = 0L
+)
+
+/** Avance de la pregeneración, según lo apunta el motor cada 30 s. */
+data class PregenProgress(
+    val dimension: String,
+    val percent: Double,
+    val secondsLeft: Long?,
+    val disk: String,
+    /** Cuándo llegó. En pausa el motor deja de escribirlo. */
+    val atMs: Long = 0L
+) {
+    fun isPaused(nowMs: Long): Boolean = nowMs - atMs > 75_000L
+}
 
 data class ServerRuntimeState(
     val serverId: String,
@@ -312,9 +366,15 @@ data class ServerRuntimeState(
     val onlinePlayers: List<String> = emptyList(),
     val onlineSinceMap: Map<String, String> = emptyMap(),
     val serverRamMb: Int = 0,
+    /** Con qué dirección se entra ahora mismo desde fuera, por el túnel o directa. */
     val tunnelAddress: String = "",
     val tunnelRelayMs: Int = -1,
     val tunnelCaptchaUrl: String? = null,
+    /** Por qué el servicio del túnel no le da su dirección. La que hay guardada no vale. */
+    val tunnelProblem: String? = null,
+    val direct: DirectState? = null,
+    /** No es de entrada directa, pero desde fuera se llega: el puerto sigue abierto en el router. */
+    val leftOpen: Boolean = false,
     val tpsHistory: List<Float> = emptyList(),
     val activityEvents: List<ActivityEvent> = emptyList(),
     val consoleLines: List<ConsoleLine> = emptyList(),
@@ -326,5 +386,9 @@ data class ServerRuntimeState(
     val nightModeActive: Boolean = false,
     val shutdownAtMs: Long = 0L,
     val idleShutdownMinutes: Int = 0,
-    val activeBossBar: BossBarState = BossBarState()
+    val activeBossBar: BossBarState = BossBarState(),
+    /** Desde cuándo no contesta el motor (0 = contesta): el ciclo en curso no ha terminado. */
+    val silentSinceMs: Long = 0L,
+    val lag: LagInfo = LagInfo(),
+    val pregen: PregenProgress? = null
 )

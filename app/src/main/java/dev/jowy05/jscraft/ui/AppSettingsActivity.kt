@@ -16,6 +16,7 @@ import android.widget.TextView
 import android.widget.Toast
 import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
+import dev.jowy05.jscraft.model.ServerKind
 
 class AppSettingsActivity : BaseActivity() {
     private val app get() = JsCraftApp.instance
@@ -76,7 +77,7 @@ class AppSettingsActivity : BaseActivity() {
             showChevron = !isOwner
         ) {
             if (!isOwner) {
-                Ui.copyToClipboard(this, "ADB Device Owner", app.kioskManager.adbProvisionCommand())
+                Ui.confirmDeviceOwner(this) { Ui.copyToClipboard(this, "ADB Device Owner", app.kioskManager.adbProvisionCommand()) }
             } else {
                 Toast.makeText(this, "Device Owner activo correctamente", Toast.LENGTH_SHORT).show()
             }
@@ -170,7 +171,7 @@ class AppSettingsActivity : BaseActivity() {
         body.addView(Ui.navRow(
             this, R.drawable.ic_battery,
             "Apagado limpio por batería crítica",
-            if (critPct > 0) "Guarda y apaga Soulshale al llegar al $critPct % sin cable" else "Desactivado",
+            if (critPct > 0) "Guarda y apaga el servidor al llegar al $critPct % sin cable" else "Desactivado",
             trailingText = if (critPct > 0) "$critPct %" else "Off"
         ) {
             val labels = arrayOf("Al 3 %", "Al 4 % (recomendado)", "Al 5 %", "Desactivado")
@@ -281,6 +282,29 @@ class AppSettingsActivity : BaseActivity() {
         ) {})
         body.addView(Ui.divider(this))
 
+        val runtime = app.serverManager.modsRuntime
+        var hasRuntime = false
+        val runtimeRow = Ui.navRow(this, R.drawable.ic_puzzle, "Java y Minecraft para los mods", "Mirando cuánto ocupa…", showChevron = false) {
+            val inUse = app.serverManager.activeServerIds().any { app.repository.loadServer(it)?.kind == ServerKind.MODS }
+            when {
+                inUse -> Ui.toast(this, "Hay un servidor con mods encendido. Páralo antes.", long = true)
+                hasRuntime -> Ui.confirm(this, "Borrar Java y Minecraft", "No se toca ningún servidor. Se vuelven a descargar la próxima vez que enciendas uno con mods.", "Borrar") {
+                    Ui.work(this, "Borrando", { runtime.remove() }) { recreate() }
+                }
+            }
+        }
+        body.addView(runtimeRow)
+        Thread {
+            // Son miles de archivos: contarlos tarda.
+            val mb = runtime.diskBytes() / (1024 * 1024)
+            runOnUiThread {
+                hasRuntime = mb > 0 // también si la descarga se quedó a medias
+                val sub = (runtimeRow.getChildAt(1) as LinearLayout).getChildAt(1) as TextView
+                sub.text = if (mb > 0) "$mb MB, para todos los servidores con mods · toca para borrar" else "Se descargan al encender el primer servidor con mods"
+            }
+        }.start()
+        body.addView(Ui.divider(this))
+
         body.addView(Ui.navRow(
             this, R.drawable.ic_database,
             "Estado del dispositivo",
@@ -324,10 +348,20 @@ class AppSettingsActivity : BaseActivity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == REQ_IMPORT_FULL_BUNDLE && resultCode == RESULT_OK) {
             val uri = data?.data ?: return
-            Ui.work(this, "Importando servidor completo", { app.repository.importFullServerBundle(uri) }) { (cfg, msg) ->
-                Ui.toast(this, msg, long = true)
-                if (cfg != null) finish()
+            fun import(mine: Boolean) = Ui.work(this, "Importando servidor completo", { app.repository.importFullServerBundle(uri, mine) }) { (cfg, msg) ->
+                if (cfg == null) return@work Ui.toast(this, msg, long = true)
+                AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Servidor importado").setMessage(msg).setPositiveButton("Vale") { _, _ -> finish() }.setOnCancelListener { finish() }.show()
             }
+            AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setTitle("¿Es tuyo este servidor?")
+                .setMessage(
+                    "Si lo has exportado tú desde otro móvil, entra tal cual.\n\nSi te lo ha pasado otra persona, entran el mundo, los datapacks y los mods, pero no sus operadores, " +
+                        "listas, tareas ni ajustes escritos a mano: con ellos podría mandar en él. Se queda en «Solo en casa»."
+                )
+                .setPositiveButton("Es mío") { _, _ -> import(true) }
+                .setNegativeButton("Me lo han pasado") { _, _ -> import(false) }
+                .show()
         }
     }
 

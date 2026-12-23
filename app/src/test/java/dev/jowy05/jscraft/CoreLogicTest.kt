@@ -2,7 +2,7 @@ package dev.jowy05.jscraft
 
 import dev.jowy05.jscraft.core.AdminAlertNotifier
 import dev.jowy05.jscraft.core.DeviceTuning
-import dev.jowy05.jscraft.core.ModrinthCatalog
+import dev.jowy05.jscraft.core.Seeds
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.core.ServerRepository
 import dev.jowy05.jscraft.core.TelemetryHistoryStore
@@ -215,6 +215,9 @@ class CoreLogicTest {
         assertEquals(DeviceTuning.DEFAULT, DeviceTuning.recommend(8, 2_016_000, 3_700))
         // Sin permiso para leer la frecuencia: lo prudente
         assertEquals(DeviceTuning.DEFAULT, DeviceTuning.recommend(8, 0, 11_113))
+        // Con mods, menos mundo a la vez; y en uno de 4 GB, lo que se ha medido.
+        assertEquals(DeviceTuning(8, 6, 3), highEnd.withMods(11_113))
+        assertEquals(DeviceTuning(6, 4, 3), DeviceTuning.DEFAULT.withMods(3_700))
     }
 
     @Test
@@ -269,24 +272,15 @@ class CoreLogicTest {
     }
 
     @Test
-    fun modrinthTop10CatalogAndCuratedSeedsAreValid() {
-        val packs = ModrinthCatalog.TOP_10_PACKS
-        assertEquals(10, packs.size)
-        assertEquals(10, packs.map { it.slug }.distinct().size)
-        assertEquals(10, packs.map { it.fileName }.distinct().size)
-        for ((idx, p) in packs.withIndex()) {
-            assertEquals(idx + 1, p.rank)
-            assertTrue("Fallback URL must be Modrinth CDN HTTPS: ${p.slug}", p.fallbackUrl.startsWith("https://cdn.modrinth.com/"))
-            assertTrue("File must end with .zip: ${p.fileName}", p.fileName.endsWith(".zip"))
-        }
-        assertTrue(ModrinthCatalog.CURATED_SEEDS.size >= 5)
-        assertTrue(ModrinthCatalog.CURATED_SEEDS.all { it.seed.isNotBlank() && it.name.isNotBlank() })
+    fun curatedSeedsAreValid() {
+        assertTrue(Seeds.CURATED.size >= 5)
+        assertTrue(Seeds.CURATED.all { it.seed.isNotBlank() && it.name.isNotBlank() })
     }
 
     @Test
-    fun newServerConfigEnablesExternalNetworkByDefault() {
+    fun newServerConfigIsClosedToTheOutside() {
         val cfg = ServerConfig(id = "prueba", name = "Prueba")
-        assertTrue("External tunnel should be enabled by default", cfg.tunnelEnabled)
+        assertFalse("nadie de fuera entra hasta que se elija cómo", cfg.tunnelEnabled || cfg.directEnabled)
     }
 
     @Test
@@ -382,7 +376,7 @@ class CoreLogicTest {
 
         val invite = ServerRepository.formatServerInvite(
             cfg = cfg,
-            tunnelAddress = "ejemplo.tunnel.soulshale.org",
+            address = "ejemplo.tunnel.soulshale.org",
             localIp = "192.168.1.50",
             onlineCount = 3,
             isOnline = true,

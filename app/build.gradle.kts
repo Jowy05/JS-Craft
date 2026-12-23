@@ -46,8 +46,8 @@ android {
         applicationId = "dev.jowy05.jscraft"
         minSdk = 29
         targetSdk = 34
-        versionCode = 14
-        versionName = "0.6.2"
+        versionCode = 16
+        versionName = "0.7.0"
 
         testInstrumentationRunner = "dev.jowy05.jscraft.live.EngineLiveRunner"
 
@@ -72,6 +72,17 @@ android {
         sourceSets {
             getByName("main") {
                 jniLibs.setSrcDirs(emptyList<String>())
+            }
+        }
+    }
+
+    // Las pruebas en vivo dentro de la misma APK de debug: -PpruebasDentro. Un Xiaomi pide permiso en pantalla
+    // por cada instalación, y así basta con uno.
+    if (project.hasProperty("pruebasDentro")) {
+        sourceSets {
+            getByName("debug") {
+                java.srcDir("src/androidTest/java")
+                manifest.srcFile("src/androidTest/PruebasDentro.xml")
             }
         }
     }
@@ -136,6 +147,8 @@ tasks.matching { it.name == "packageRelease" || it.name == "packageReleaseBundle
 }
 
 dependencies {
+    // Para abrir el paquete de Java, que viene en .tar.xz. Android no trae ese formato. Sin dependencias propias, unos 60 KB en la APK.
+    implementation("org.tukaani:xz:1.12")
     // Intencionalmente sin Jetpack Compose, sin Material3 ni AndroidX pesados:
     // usa unicamente el framework nativo de Android para consumo minimo de RAM (~15-25 MB PSS).
     testImplementation("junit:junit:4.13.2")

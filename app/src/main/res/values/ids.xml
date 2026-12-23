@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Campos cuyo texto recuerda Android si tiene que cerrar la app -->
+    <item name="input_name" type="id" />
+    <item name="input_address" type="id" />
+    <item name="input_direct_name" type="id" />
+    <item name="input_guests" type="id" />
+    <item name="input_motd" type="id" />
+    <item name="input_seed" type="id" />
+    <item name="input_max_players" type="id" />
+    <item name="input_port" type="id" />
+</resources>

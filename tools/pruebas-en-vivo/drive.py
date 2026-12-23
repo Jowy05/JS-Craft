@@ -12,10 +12,12 @@ SALIDA = os.path.join(AQUI, 'salida'); os.makedirs(SALIDA, exist_ok=True)
 ADB = os.path.expandvars(r'%LOCALAPPDATA%\Android\Sdk\platform-tools\adb.exe')
 BOT = os.path.join(REPO, 'native', 'emulador', 'loadbot.exe')
 adb = [ADB, '-s', serial]
-hport = 40000 + (os.getpid() % 20000)
+hport = 30000 + (os.getpid() % 15000)  # por debajo de los que Windows reparte solo (49152 en adelante)
 subprocess.run(adb + ['logcat', '-c'])
 lc = subprocess.Popen(adb + ['logcat', '-v', 'raw', '-s', 'LIVE:I', 'AndroidRuntime:E'], stdout=subprocess.PIPE, text=True, encoding='utf8', errors='replace')
-ins = subprocess.Popen(adb + ['shell', 'am', 'instrument', '-w', '-e', 'scenario', scen, *extras, 'dev.jowy05.jscraft.test/dev.jowy05.jscraft.live.EngineLiveRunner'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+# Las pruebas van en su propia APK o dentro de la app (-PpruebasDentro).
+aparte = 'dev.jowy05.jscraft.test/' in subprocess.run(adb + ['shell', 'pm', 'list', 'instrumentation'], capture_output=True, text=True).stdout
+ins = subprocess.Popen(adb + ['shell', 'am', 'instrument', '-w', '-e', 'scenario', scen, *extras, ('dev.jowy05.jscraft.test' if aparte else 'dev.jowy05.jscraft') + '/dev.jowy05.jscraft.live.EngineLiveRunner'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 bot = None; chat = []; res = []; threads = []
 def botreader(p):
     for l in p.stdout: chat.append(l)
@@ -38,9 +40,9 @@ for line in lc.stdout:
         a = line[5:].split(' ', 1)
         if a[0] == 'bots':
             print('  (pide bots', a[1], 'por el puerto', hport, 'pid', os.getpid(), ')', flush=True)
-            n, port, *mas = a[1].split()  # [visión] [movimiento]
+            n, port, *mas = a[1].split()  # [visión] [movimiento] [cómo empieza el nombre]
             subprocess.run(adb + ['forward', f'tcp:{hport}', f'tcp:{port}'], stdout=subprocess.DEVNULL)
-            bot = subprocess.Popen([BOT, '--host', '127.0.0.1', '--port', str(hport), '--movement', mas[1] if len(mas) > 1 else 'still', '--log-chat', '--view-distance', mas[0] if mas else '4'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf8', errors='replace')
+            bot = subprocess.Popen([BOT, '--host', '127.0.0.1', '--port', str(hport), '--movement', mas[1] if len(mas) > 1 else 'still', '--log-chat', '--view-distance', mas[0] if mas else '4', *(['--prefix', mas[2]] if len(mas) > 2 else [])], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf8', errors='replace')
             threading.Thread(target=botreader, args=(bot,), daemon=True).start()
             bot.stdin.write(f'target {n}\n'); bot.stdin.flush()
         elif a[0] == 'say' and bot: bot.stdin.write('say ' + a[1] + '\n'); bot.stdin.flush()

@@ -21,12 +21,15 @@ git -C native/soulshale checkout aacfa73
 git -C native/soulshale apply ../android-port.patch
 powershell -NoProfile -ExecutionPolicy Bypass -File native/build-soulshale-android.ps1
 
-# 2. La app. Sale en app/build/outputs/apk/release/
+# 2. El lanzador de Java de los servidores con mods. Tarda unos segundos y solo usa el NDK
+powershell -NoProfile -ExecutionPolicy Bypass -File native/lanzador-java/compilar.ps1
+
+# 3. La app. Sale en app/build/outputs/apk/release/
 $env:JAVA_HOME = 'C:\Program Files\Java\jdk-21'
 .\gradlew.bat assembleRelease
 ```
 
-- Sin el paso 1 la app también compila, pero ningún servidor arranca.
+- Sin el paso 1 la app también compila, pero ningún servidor arranca. Sin el 2, no arrancan los servidores con mods.
 - Para ver qué herramientas usaría el guion del motor sin compilar, añade `-Comprobar`. Para elegirlas tú: `-AndroidSdk`, `-Ndk`, `-CMake`, `-JavaHome` y `-RustToolchain`. `-Ndk` y `-CMake` aceptan una versión instalada (`-Ndk 27.2.12479018`) o una carpeta.
 - El guion del emulador (`native/build-soulshale-emulator.ps1`), que solo hace falta para las pruebas en vivo, sigue pidiendo versiones y rutas fijas: NDK 28.2.13676358, CMake 4.4.5, JDK en `C:\Program Files\Java\jdk-21` y Rust con LLVM-MinGW.
 - La APK se firma con tu propia clave: créala una vez siguiendo [docs/FIRMA.md](FIRMA.md). Sin clave sale sin firmar y no se puede instalar; para probar, usa `.\gradlew.bat assembleDebug`.

@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
 import dev.jowy05.jscraft.R
+import dev.jowy05.jscraft.model.LagInfo
 import dev.jowy05.jscraft.ui.ServerDetailActivity
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -63,7 +64,36 @@ class AdminAlertNotifier(
         )
     }
 
+    /** La IP de casa ha cambiado y con ella la dirección directa: hay que dar la nueva a los amigos. */
+    fun notifyNewAddress(serverId: String, serverName: String, address: String) {
+        post(
+            notifId = NOTIF_BASE_START + (serverId.hashCode() and 0xFF),
+            serverId = serverId,
+            title = "«$serverName» tiene otra dirección",
+            body = "Tu operadora te ha cambiado la IP. La nueva es $address"
+        )
+    }
+
+    /** Ya no es de entrada directa, pero la regla sigue en el router. */
+    fun notifyStillOpen(serverId: String, serverName: String, port: Int) {
+        post(
+            notifId = NOTIF_BASE_START + (serverId.hashCode() and 0xFF),
+            serverId = serverId,
+            title = "En «$serverName» todavía se entra desde fuera",
+            body = "El puerto $port sigue abierto en tu router. Borra allí esa regla."
+        )
+    }
+
     /** Android 12+ no dejó arrancar el servidor con la app en segundo plano. */
+    fun notifyBackupFailed(serverId: String, serverName: String, why: String) {
+        post(
+            notifId = NOTIF_BASE_BACKUP + (serverId.hashCode() and 0xFF),
+            serverId = serverId,
+            title = "«$serverName» se ha quedado sin su copia",
+            body = why
+        )
+    }
+
     fun notifyStartBlocked(serverId: String, serverName: String) {
         post(
             notifId = NOTIF_BASE_START + (serverId.hashCode() and 0xFF),
@@ -128,6 +158,19 @@ class AdminAlertNotifier(
         }
     }
 
+    /** Un parón o varios seguidos: los TPS vuelven a 20 antes de que [checkTpsAndTemp] los vea bajos. */
+    fun notifyLag(serverId: String, serverName: String, lag: LagInfo) {
+        if (!prefs.alertOnLowTps) return
+        val terrain = lag.terrainMs >= LagTracker.MIN_TERRAIN_MS
+        post(
+            notifId = NOTIF_BASE_TPS + (serverId.hashCode() and 0xFF),
+            serverId = serverId,
+            title = "Tirones en $serverName",
+            body = "${LagTracker.title(lag)}. ${LagTracker.detail(lag)}." +
+                if (terrain) " Con «Pregenerar mundo» el terreno ya está hecho cuando llegan." else ""
+        )
+    }
+
     fun sendTestNotification(serverId: String?, serverName: String) {
         post(
             notifId = NOTIF_TEST,
@@ -187,6 +230,7 @@ class AdminAlertNotifier(
         private const val NOTIF_BASE_PLAYER = 2100
         private const val NOTIF_BASE_TPS = 2400
         private const val NOTIF_BASE_TEMP = 2700
+        private const val NOTIF_BASE_BACKUP = 3300
         private const val NOTIF_BASE_START = 3000
         private const val NOTIF_TEST = 3999
 

@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "jscraft_puente",
+  "version": "0.7.0",
+  "name": "Puente de JS-Craft",
+  "description": "Deja que la app JS-Craft maneje este servidor: estado, órdenes, guardado y copias.",
+  "contact": {
+    "sources": "https://github.com/Jowy05/JS-Craft"
+  },
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "environment": "server",
+  "entrypoints": {
+    "server": ["dev.jowy05.jscraft.bridge.Bridge"]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "java": ">=25"
+  }
+}

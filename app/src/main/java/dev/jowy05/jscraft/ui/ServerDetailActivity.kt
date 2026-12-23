@@ -33,10 +33,13 @@ import dev.jowy05.jscraft.R
 import dev.jowy05.jscraft.core.ExternalBackups
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.core.ServerRepository
+import dev.jowy05.jscraft.core.UserFile
 import dev.jowy05.jscraft.model.DeviceTelemetry
 import dev.jowy05.jscraft.model.IpBanRecord
 import dev.jowy05.jscraft.model.PlayerRecord
+import dev.jowy05.jscraft.model.PregenProgress
 import dev.jowy05.jscraft.model.ServerConfig
+import dev.jowy05.jscraft.model.ServerKind
 import dev.jowy05.jscraft.model.ServerRuntimeState
 import dev.jowy05.jscraft.model.ServerStatus
 import dev.jowy05.jscraft.ui.views.HoldToConfirmButton
@@ -73,6 +76,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
         RULES("Reglas"),
         BACKUPS("Copias y migración"),
         DATAPACKS("Datapacks"),
+        MODS("Mods"),
         KIOSK("Modo kiosco")
     }
 
@@ -85,6 +89,9 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
     private var currentTab = 0 // 0=Actividad, 1=Jugadores, 2=Ajustes
     private var showLiveConsole = false // false=Resumen timeline, true=En directo console
     private var currentSubPage = SubPage.NONE
+
+    /** En la página abierta hay algo cambiado y sin guardar. La ponen las que deciden quién puede entrar: creer que se ha cerrado y que no sea así es lo peor. */
+    var unsaved: () -> Boolean = { false }
     private var playerQuery = ""
     private var playerListTab = 1 // 0=Operadores, 1=Lista blanca, 2=Baneados
     private var playerDetailParent = SubPage.NONE
@@ -92,6 +99,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
     private var cachedPlayers: List<PlayerRecord> = emptyList()
     private var cachedIpBans: List<IpBanRecord> = emptyList()
     private var lastRenderedOnlinePlayers: List<String> = emptyList()
+    private var lastRenderedPregen: Pair<PregenProgress, Boolean>? = null
     private var lastTelemetry = DeviceTelemetry()
     private var kioskEngaged = false
     private var screenSaverOn = false
@@ -153,7 +161,11 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
 
         // Solo la primera vez: si Android recrea la pantalla horas después, el servidor pudo haberse
         // apagado a propósito.
-        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_AUTO_START, false)) startThisServer()
+        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_AUTO_START, false)) {
+            // En la lista ya se ha preguntado qué hacer si hay otro encendido.
+            if (!intent.getBooleanExtra(EXTRA_JUST_CREATED, false)) startThisServer()
+            else Ui.askToSwitch(this, config, onBoth = { startThisServer() }) { app.serverManager.switchToServer(serverId) { } }
+        }
         intent.removeExtra(EXTRA_AUTO_START)
 
         renderHeaderAndBars(app.serverManager.getState(serverId))
@@ -326,7 +338,8 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
             return
         }
         if (currentSubPage != SubPage.NONE) {
-            popSubPage()
+            if (!unsaved()) return popSubPage()
+            Ui.confirm(this, "Hay cambios sin guardar", "Si sales ahora, se queda como estaba. Para guardarlos, dale a «Guardar», abajo del todo.", "Salir sin guardar") { popSubPage() }
             return
         }
         // Con la pantalla fijada solo se sale apagando. Sin kiosco se vuelve a la lista y el servidor sigue encendido.
@@ -379,6 +392,9 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
             lastRenderedOnlinePlayers = state.onlinePlayers
             refreshPlayersList()
             queueRender()
+        } else if (currentSubPage == SubPage.PREGEN && pregenView(state) != lastRenderedPregen) {
+            lastRenderedPregen = pregenView(state)
+            queueRender()
         } else if (currentSubPage in LIVE_PAGES || (currentSubPage == SubPage.NONE && currentTab == 0)) {
             queueRender()
         } else if (state.status != lastRenderedStatus) {
@@ -394,6 +410,8 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
     }
 
     /** Agrupa los refrescos (llega uno por línea de log) y espera a que se levante el dedo. */
+    private fun pregenView(state: ServerRuntimeState) = state.pregen?.let { it to it.isPaused(System.currentTimeMillis()) }
+
     private fun queueRender() {
         if (renderQueued) return
         renderQueued = true
@@ -461,7 +479,9 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
         } else {
             "${state.serverRamMb} MB RAM"
         }
-        tvHeaderMetrics.text = if (state.status == ServerStatus.ONLINE) {
+        tvHeaderMetrics.text = if (state.status == ServerStatus.ONLINE && state.silentSinceMs > 0L) {
+            ServerManager.silentText(state.silentSinceMs)
+        } else if (state.status == ServerStatus.ONLINE) {
             String.format(Locale.US, "%.1f TPS · %.1f ms · %s", state.tps, state.msptMean, ramText)
         } else if (state.status == ServerStatus.STARTING) {
             state.startStep.ifEmpty { "Cargando mundo…" }
@@ -515,12 +535,16 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
     }
 
     fun openSubPage(page: SubPage) {
+        // Puede haber cambiado mientras: la dirección que da el servicio, por ejemplo, se guarda sola.
+        config = app.repository.loadServer(serverId) ?: config
+        unsaved = { false }
         currentSubPage = page
         renderHeaderAndBars(app.serverManager.getState(serverId))
         renderContent(animate = true)
     }
 
     fun popSubPage() {
+        unsaved = { false }
         currentSubPage = when (currentSubPage) {
             SubPage.MEMORY -> SubPage.RESOURCES
             SubPage.RESOURCES -> SubPage.PERFORMANCE
@@ -539,6 +563,10 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
 
     fun popToRootTab(tab: Int) {
         selectMainTab(tab)
+    }
+
+    fun refreshIfOn(page: SubPage) {
+        if (currentSubPage == page) renderContent(animate = false)
     }
 
     /** Para respuestas que llegan tarde: si mientras tanto se abrió un formulario, no se toca. */
@@ -601,6 +629,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
             SubPage.RULES -> panels.buildRules(config, state)
             SubPage.BACKUPS -> panels.buildBackups(config, state)
             SubPage.DATAPACKS -> panels.buildDatapacks(config, state)
+            SubPage.MODS -> panels.buildMods(config, state)
             SubPage.KIOSK -> panels.buildKiosk()
         }
         val page = listOf(serverId, currentSubPage, currentTab, showLiveConsole)
@@ -796,8 +825,11 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                 })
             }
 
-            // Thermal throttling alert pill when active
-            if (state.thermalThrottled) {
+            // Lo que tiene el móvil a medio gas: protección térmica y ahorro de energía
+            val slowdowns = ArrayList<Pair<Int, String>>()
+            if (state.thermalThrottled) slowdowns.add(R.drawable.ic_thermometer to String.format(Locale.US, "Protección térmica activa (%.1f °C) · visión a 4 chunks", lastTelemetry.batteryTempC))
+            if (lastTelemetry.powerSave && state.status == ServerStatus.ONLINE) slowdowns.add(R.drawable.ic_battery to "Ahorro de energía activado · el servidor va más lento")
+            for ((icon, label) in slowdowns) {
                 feed.addView(LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -807,13 +839,13 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                         bottomMargin = Ui.dp(this@ServerDetailActivity, 10)
                     }
                     addView(ImageView(this@ServerDetailActivity).apply {
-                        setImageResource(R.drawable.ic_thermometer)
+                        setImageResource(icon)
                         layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 18), Ui.dp(this@ServerDetailActivity, 18)).apply {
                             marginEnd = Ui.dp(this@ServerDetailActivity, 10)
                         }
                     })
                     addView(TextView(this@ServerDetailActivity).apply {
-                        text = String.format(Locale.US, "Protección térmica activa (%.1f °C) · visión a 4 chunks", lastTelemetry.batteryTempC)
+                        text = label
                         setTextColor(getColor(R.color.status_starting))
                         textSize = 12.5f
                     })
@@ -822,7 +854,15 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
 
             // Connection summary pill & quick admin actions when online
             if (state.status == ServerStatus.ONLINE) {
-                val addr = state.tunnelAddress.ifEmpty { "${lastTelemetry.localIp}:${config.javaPort}" }
+                val friend = app.repository.friendAddress(config, state, lastTelemetry)
+                val addr = friend.text.ifEmpty { "${lastTelemetry.localIp}:${config.javaPort}" }
+                // La dirección es la buena, pero con ella no entra nadie: falta abrir el puerto, no hay Wi-Fi, hay una VPN…
+                val why = when {
+                    state.direct?.reachable == false -> state.direct.note.substringBefore(". ")
+                    config.directEnabled && !app.serverManager.isDirectOpen(serverId) -> "Desde fuera todavía no se entra"
+                    else -> null
+                }
+                val closed = why != null
                 feed.addView(LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -838,17 +878,17 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                         }
                     })
                     addView(TextView(this@ServerDetailActivity).apply {
-                        text = addr
-                        setTextColor(getColor(R.color.text_primary))
+                        text = if (closed) "$why. Toca para ver qué hacer." else Ui.breakable(addr)
+                        setTextColor(getColor(if (closed) R.color.status_starting else R.color.text_primary))
                         textSize = 13f
-                        typeface = Typeface.MONOSPACE
+                        if (!closed) typeface = Typeface.MONOSPACE
                         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     })
                     addView(ImageView(this@ServerDetailActivity).apply {
-                        setImageResource(R.drawable.ic_copy)
+                        setImageResource(if (closed) R.drawable.ic_warning else R.drawable.ic_copy)
                         layoutParams = LinearLayout.LayoutParams(Ui.dp(this@ServerDetailActivity, 17), Ui.dp(this@ServerDetailActivity, 17))
                     })
-                    setOnClickListener { Ui.copyToClipboard(this@ServerDetailActivity, "Dirección", addr) }
+                    setOnClickListener { if (closed) openSubPage(SubPage.CONNECTION) else Ui.copyToClipboard(this@ServerDetailActivity, "Dirección", addr) }
                 })
 
                 // Quick admin bar
@@ -891,8 +931,10 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                 quickChip("Histórico") { openSubPage(SubPage.HISTORY) }
                 quickChip("Anuncio") { promptBroadcastTitle() }
                 quickChip("Salud") { openSubPage(SubPage.HEALTH_CHECK) }
-                quickChip("Lag") { openSubPage(SubPage.LAG_DETECTOR) }
-                quickChip("Pregen") { openSubPage(SubPage.PREGEN) }
+                if (config.kind != ServerKind.MODS) {
+                    quickChip("Lag") { openSubPage(SubPage.LAG_DETECTOR) }
+                    quickChip("Pregen") { openSubPage(SubPage.PREGEN) }
+                }
                 quickChip(if (app.webPanel.isRunning()) "Web ON" else "Panel Web") { openSubPage(SubPage.WEB_PANEL) }
                 if (app.repository.listServers().size > 1) {
                     quickChip("Rotar") { promptSwitchServer() }
@@ -902,13 +944,14 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
             }
 
             if (state.activityEvents.isEmpty()) {
-                feed.addView(emptyHint("Pulsa «Iniciar servidor» para arrancar Soulshale en este móvil."))
+                feed.addView(emptyHint(if (config.kind == ServerKind.MODS) "Pulsa «Iniciar servidor». La primera vez descarga Java y Minecraft: tarda unos minutos." else "Pulsa «Iniciar servidor» para arrancar Soulshale en este móvil."))
             } else {
                 for (ev in state.activityEvents.take(25)) {
                     val iconRes = when (ev.kind) {
                         "join", "leave" -> R.drawable.ic_users
                         "backup", "save" -> R.drawable.ic_database
                         "tunnel" -> R.drawable.ic_link
+                        "lag", "backup-failed" -> R.drawable.ic_warning
                         else -> R.drawable.ic_server_stack
                     }
                     feed.addView(LinearLayout(this).apply {
@@ -1134,15 +1177,15 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                                 return@setOnClickListener
                             }
                             val namesake = app.serverManager.getState(serverId).onlinePlayers.firstOrNull { it.equals(p.name, true) }
-                            if (!config.onlineMode && playerListTab == 0 && namesake != null && namesake != p.name) {
-                                // El motor resolvería el nombre al conectado y le quitaría el OP a él.
+                            if (!config.onlineMode && namesake != null && namesake != p.name) {
+                                // El servidor entendería que es el conectado, y se lo quitaría a él.
                                 Ui.toast(this@ServerDetailActivity, "«$namesake» está conectado y se escribe igual: espera a que salga para quitar a «${p.name}»", long = true)
                                 return@setOnClickListener
                             }
                             val cmd = when (playerListTab) {
-                                0 -> "deop ${p.name}"
-                                1 -> "whitelist remove ${p.name}"
-                                else -> "pardon ${p.name}"
+                                0 -> "deop ${ServerManager.profile(p.name)}"
+                                1 -> "whitelist remove ${ServerManager.profile(p.name)}"
+                                else -> "pardon ${ServerManager.profile(p.name)}"
                             }
                             app.serverManager.runCommand(serverId, cmd) { fb ->
                                 val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
@@ -1368,7 +1411,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
             if (enable && currentPlayer.opCaseMismatch && !mismatchOld.isNullOrEmpty() && mismatchOld != currentPlayer.name) {
                 app.serverManager.runCommand(serverId, "deop $mismatchOld") {}
             }
-            val cmd = if (enable) "op ${currentPlayer.name}" else "deop ${currentPlayer.name}"
+            val cmd = if (enable) "op ${ServerManager.profile(currentPlayer.name)}" else "deop ${ServerManager.profile(currentPlayer.name)}"
             app.serverManager.runCommand(serverId, cmd) { fb ->
                 val (ok, msg) = ServerManager.translateCommandFeedback(cmd, fb)
                 Toast.makeText(this@ServerDetailActivity, msg, Toast.LENGTH_SHORT).show()
@@ -1392,10 +1435,11 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                 onDone(false)
                 return
             }
-            val cmd = if (enable) "whitelist add ${currentPlayer.name}" else "whitelist remove ${currentPlayer.name}"
+            val cmd = if (enable) "whitelist add ${ServerManager.profile(currentPlayer.name)}" else "whitelist remove ${ServerManager.profile(currentPlayer.name)}"
             app.serverManager.runCommand(serverId, cmd) { fb ->
                 val (ok, msg) = ServerManager.translateCommandFeedback(cmd, fb)
-                Toast.makeText(this@ServerDetailActivity, msg, Toast.LENGTH_SHORT).show()
+                val stillIn = ok && !enable && currentPlayer.isOp
+                Ui.toast(this@ServerDetailActivity, if (stillIn) "$msg Pero es operador, y a esos la lista no los para: quítale también eso." else msg, long = stillIn)
                 if (ok) {
                     currentPlayer = currentPlayer.copy(isWhitelisted = enable)
                     selectedPlayer = currentPlayer
@@ -1485,7 +1529,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                             Toast.makeText(this@ServerDetailActivity, "Inicia el servidor primero", Toast.LENGTH_SHORT).show()
                             return@setOnClickListener
                         }
-                        val cmd = "gamemode ${m.second} ${currentPlayer.name}"
+                        val cmd = "gamemode ${m.second} ${ServerManager.target(currentPlayer.name)}"
                         app.serverManager.runCommand(serverId, cmd) { fb ->
                             val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
                             Toast.makeText(this@ServerDetailActivity, msg, Toast.LENGTH_SHORT).show()
@@ -1540,7 +1584,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                 }
                 setOnClickListener {
                     val reason = etReason.text.toString().trim()
-                    val cmd = if (reason.isEmpty()) "kick ${currentPlayer.name}" else "kick ${currentPlayer.name} $reason"
+                    val cmd = if (reason.isEmpty()) "kick ${ServerManager.target(currentPlayer.name)}" else "kick ${ServerManager.target(currentPlayer.name)} $reason"
                     app.serverManager.runCommand(serverId, cmd) { fb ->
                         val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
                         Toast.makeText(this@ServerDetailActivity, msg, Toast.LENGTH_SHORT).show()
@@ -1559,7 +1603,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                 }
                 setOnClickListener {
                     val reason = etReason.text.toString().trim()
-                    val cmd = if (reason.isEmpty()) "ban ${currentPlayer.name}" else "ban ${currentPlayer.name} $reason"
+                    val cmd = if (reason.isEmpty()) "ban ${ServerManager.profile(currentPlayer.name)}" else "ban ${ServerManager.profile(currentPlayer.name)} $reason"
                     Ui.confirm(this@ServerDetailActivity, "Banear a ${currentPlayer.name}", "No podrá volver a entrar hasta que lo quites de Baneados.", "Banear") {
                         app.serverManager.runCommand(serverId, cmd) { fb ->
                             val (ok, msg) = ServerManager.translateCommandFeedback(cmd, fb)
@@ -1667,10 +1711,11 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
             Triple(R.drawable.ic_sliders, "Reglas", SubPage.RULES),
             Triple(R.drawable.ic_database, "Copias y migración", SubPage.BACKUPS),
             Triple(R.drawable.ic_database, "Almacenamiento", SubPage.STORAGE),
+            Triple(R.drawable.ic_puzzle, "Mods", SubPage.MODS),
             Triple(R.drawable.ic_puzzle, "Datapacks", SubPage.DATAPACKS),
             Triple(R.drawable.ic_puzzle, "Pack de recursos", SubPage.RESOURCE_PACK),
             Triple(R.drawable.ic_monitor, "Modo kiosco", SubPage.KIOSK)
-        )
+        ).filter { (_, _, page) -> page !in if (config.kind == ServerKind.MODS) SOULSHALE_ONLY else MODS_ONLY }
         for ((icon, title, page) in rows) {
             val sub = when (page) {
                 SubPage.POWER_COST -> powerSub
@@ -1681,7 +1726,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                 SubPage.HISTORY -> "Gráficas de TPS, temp, RAM, batería y consumo"
                 SubPage.MAINTENANCE -> "Pánico, limpieza, WorldBorder y temporizador"
                 SubPage.HEALTH_CHECK -> "Semáforo de Wi-Fi, ping, túnel, RAM y batería"
-                SubPage.ALERTS -> "Notificaciones de jugadores, TPS bajos, calor y whitelist"
+                SubPage.ALERTS -> "Notificaciones de jugadores, TPS bajos y calor"
                 SubPage.RESOURCE_PACK -> if (config.resourcePackUrl.isNotBlank()) "Configurado · ${config.resourcePackLocalFile.ifBlank { "URL externa" }}" else "Texturas automáticas al entrar (URL o .zip local)"
                 else -> null
             }
@@ -1759,7 +1804,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
         sheetContainer.removeAllViews()
         sheetContainer.addView(sheetHandle())
         sheetContainer.addView(TextView(this).apply {
-            text = "Túnel sin modo online"
+            text = "Abierto sin Modo Online"
             setTextColor(getColor(R.color.text_primary))
             textSize = 18.5f
             gravity = Gravity.CENTER
@@ -1776,7 +1821,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                 }
             })
             addView(TextView(this@ServerDetailActivity).apply {
-                text = "Cualquiera podría entrar con el nombre de otro jugador."
+                text = "Cualquiera puede entrar con el nombre de otro, también de un operador. La lista blanca ayuda, pero no lo evita si se saben un nombre."
                 setTextColor(getColor(R.color.text_secondary))
                 textSize = 13.5f
             })
@@ -1786,7 +1831,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
         sheetContainer.addView(Ui.divider(this))
 
         val btnConfirm = TextView(this).apply {
-            text = "Confirmar y abrir túnel"
+            text = "Confirmar"
             setTextColor(getColor(R.color.text_tertiary))
             textSize = 14.5f
             gravity = Gravity.CENTER
@@ -1871,10 +1916,11 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
             "${lastTelemetry.batteryPct}% (${lastTelemetry.formatRemainingTime()})"
         }
         tvSaverMetrics.text = if (state.status == ServerStatus.ONLINE) {
+            val pace = if (state.silentSinceMs > 0L) ServerManager.silentText(state.silentSinceMs) else String.format(Locale.US, "%.1f TPS", state.tps)
             String.format(
                 Locale.US,
-                "%.1f TPS · %d/%d jugadores · %d MB\n%s · %.1f °C",
-                state.tps, state.onlineCount, state.maxPlayers, state.serverRamMb,
+                "%s · %d/%d jugadores · %d MB\n%s · %.1f °C",
+                pace, state.onlineCount, state.maxPlayers, state.serverRamMb,
                 battPart, lastTelemetry.batteryTempC
             )
         } else {
@@ -2103,7 +2149,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                 .setPositiveButton("TP") { _, _ ->
                     val dest = input.text.toString().trim()
                     if (dest.isNotEmpty()) {
-                        val cmd = "tp $playerName $dest"
+                        val cmd = "tp ${ServerManager.target(playerName)} $dest"
                         app.serverManager.runCommand(serverId, cmd) { fb ->
                             val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
                             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -2116,7 +2162,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("Teletransportar $playerName hacia…")
             .setItems(arr) { _, i ->
-                val cmd = "tp $playerName ${arr[i]}"
+                val cmd = "tp ${ServerManager.target(playerName)} ${ServerManager.target(arr[i])}"
                 app.serverManager.runCommand(serverId, cmd) { fb ->
                     val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -2149,7 +2195,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
             .setTitle("Dar objeto a $playerName")
             .setItems(presets) { _, i ->
                 if (cmds[i].isNotEmpty()) {
-                    val cmd = "give $playerName ${cmds[i]}"
+                    val cmd = "give ${ServerManager.target(playerName)} ${cmds[i]}"
                     app.serverManager.runCommand(serverId, cmd) { fb ->
                         val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -2172,7 +2218,7 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
                         .setPositiveButton("Dar") { _, _ ->
                             val item = input.text.toString().trim()
                             if (item.isNotEmpty()) {
-                                val cmd = "give $playerName $item"
+                                val cmd = "give ${ServerManager.target(playerName)} $item"
                                 app.serverManager.runCommand(serverId, cmd) { fb ->
                                     val (_, msg) = ServerManager.translateCommandFeedback(cmd, fb)
                                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -2184,11 +2230,19 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
     }
 
     fun shareServerInvite() {
-        val state = app.serverManager.getState(serverId)
-        val text = app.repository.buildServerInviteText(config, state, lastTelemetry)
+        val make = { app.repository.buildServerInviteText(config, app.serverManager.getState(serverId), lastTelemetry) }
+        // Lleva los nombres de los mods, y la primera vez hay que abrirlos.
+        if (config.kind != ServerKind.MODS || app.repository.modsSeen(app.repository.serverDir(serverId))) showInvite(make())
+        else Ui.work(this, "Preparando la invitación", make) { showInvite(it) }
+    }
+
+    private fun showInvite(text: String) {
+        // Lo de arriba es para quien la manda: no se copia ni se comparte.
+        val friend = app.repository.friendAddress(config, app.serverManager.getState(serverId), lastTelemetry)
+        val heads = listOfNotNull(friend.note.takeIf { it.isNotEmpty() }, "Lleva la IP de tu casa: mándala solo a tus amigos.".takeIf { config.directEnabled && friend.text.isNotEmpty() })
         AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle("Invitación de «${config.name}»")
-            .setMessage(text)
+            .setMessage(if (heads.isEmpty()) text else heads.joinToString("\n") + "\n\n———\n\n" + text)
             .setNegativeButton("Cerrar", null)
             .setNeutralButton("Copiar texto") { _, _ ->
                 Ui.copyToClipboard(this, "Invitación ${config.name}", text)
@@ -2242,13 +2296,8 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
             .show()
     }
 
-    fun launchDatapackPicker() {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
-        }
-        openExternal(i, REQ_PICK_DATAPACK)
+    fun launchUserFilesPicker(mods: Boolean) {
+        UserFilesUi.warnAboutMods(this, mods) { openExternal(UserFilesUi.pickIntent(), if (mods) REQ_PICK_MODS else REQ_PICK_DATAPACK) }
     }
 
     fun launchWorldZipImport() {
@@ -2285,24 +2334,9 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode != RESULT_OK) return
+        if (requestCode == REQ_PICK_DATAPACK || requestCode == REQ_PICK_MODS) return addUserFiles(UserFilesUi.picked(this, data), requestCode == REQ_PICK_MODS)
         val uri = data?.data ?: return
         when (requestCode) {
-            REQ_PICK_DATAPACK -> {
-                val id = serverId
-                Ui.work(this, "Importando datapack", { app.repository.importDatapack(id, uri, displayName(uri, "datapack.zip")) }) { f ->
-                    val live = app.serverManager.getState(id).status == ServerStatus.ONLINE
-                    Ui.toast(
-                        this,
-                        when {
-                            f == null -> "No es un datapack válido (falta pack.mcmeta) o no se pudo leer"
-                            live -> "Datapack importado: ${f.name} · pulsa «Recargar datapacks»"
-                            else -> "Datapack importado: ${f.name}"
-                        },
-                        long = true
-                    )
-                    renderContent(animate = false)
-                }
-            }
             REQ_IMPORT_WORLD_ZIP -> {
                 val id = serverId
                 Ui.work(this, "Importando mundo", { app.repository.importWorldZip(id, uri) }) { (_, msg) ->
@@ -2343,6 +2377,31 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
         }
     }
 
+    private fun addUserFiles(picked: List<Pair<android.net.Uri, String>>, mods: Boolean) {
+        if (picked.isEmpty()) return
+        val id = serverId
+        val wantMods = config.kind == ServerKind.MODS
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean()
+        Ui.workStep(this, if (mods) "Añadiendo mods" else "Añadiendo datapacks", { step ->
+            app.repository.addUserFiles(app.repository.serverDir(id), picked, wantMods, cancelled::get, step)
+        }, onCancel = { cancelled.set(true) }) { added ->
+            if (!cancelled.get()) UserFilesUi.report(this, added)
+            val live = app.serverManager.getState(id).status == ServerStatus.ONLINE
+            if (added.files.isNotEmpty()) {
+                val gotMods = added.files.any { it.kind != UserFile.Kind.DATAPACK }
+                Ui.toast(
+                    this,
+                    when {
+                        live && gotMods -> "Añadido. Reinicia el servidor para que se note."
+                        live -> "Añadido. Pulsa «Recargar datapacks»."
+                        else -> "Añadido."
+                    }
+                )
+            }
+            if (id == serverId) refreshCurrentView()
+        }
+    }
+
     private fun displayName(uri: android.net.Uri, fallback: String): String = try {
         contentResolver.query(uri, null, null, null, null)?.use { c ->
             val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -2361,16 +2420,21 @@ class ServerDetailActivity : BaseActivity(), ServerManager.Listener {
     companion object {
         const val EXTRA_SERVER_ID = "server_id"
         const val EXTRA_AUTO_START = "auto_start"
+        const val EXTRA_JUST_CREATED = "just_created"
         /** Con campos a medio rellenar: no se rehacen solas. */
         private val EDITABLE_PAGES = setOf(
             SubPage.WORLD, SubPage.ACCESS, SubPage.CONNECTION, SubPage.RESOURCES, SubPage.MEMORY,
             SubPage.RESOURCE_PACK, SubPage.BOSSBAR, SubPage.PLAYER_DETAIL, SubPage.PLAYER_LIST
         )
+        private val MODS_ONLY = setOf(SubPage.MODS)
+        /** Herramientas del motor Soulshale: el servidor original de Minecraft no las tiene. */
+        private val SOULSHALE_ONLY = setOf(SubPage.LAG_DETECTOR, SubPage.PREGEN, SubPage.SCHEDULES)
         private val LIVE_PAGES = setOf(SubPage.PERFORMANCE, SubPage.POWER_COST, SubPage.TUNNEL_QR)
         private const val REQ_PICK_DATAPACK = 401
         private const val REQ_IMPORT_WORLD_ZIP = 402
         private const val REQ_PICK_SERVER_ICON = 403
         private const val REQ_PICK_RESOURCE_PACK = 404
         private const val REQ_PICK_BACKUP_FOLDER = 405
+        private const val REQ_PICK_MODS = 406
     }
 }

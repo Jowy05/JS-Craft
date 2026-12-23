@@ -51,10 +51,6 @@ class AppPrefs(private val context: Context) {
             ed.apply()
         }
 
-    var migratedDefaultTunnelV030: Boolean
-        get() = sp.getBoolean("migrated_default_tunnel_v030", false)
-        set(value) = sp.edit().putBoolean("migrated_default_tunnel_v030", value).apply()
-
     var lastActiveServerId: String?
         get() = sp.getString("last_active_server_id", null)
         set(value) = sp.edit().putString("last_active_server_id", value).apply()
@@ -127,6 +123,11 @@ class AppPrefs(private val context: Context) {
         get() = sp.getBoolean("alert_high_temp", true)
         set(value) = sp.edit().putBoolean("alert_high_temp", value).apply()
 
+    /** Ya se ha dicho que un mod es un programa. */
+    var warnedAboutMods: Boolean
+        get() = sp.getBoolean("warned_about_mods", false)
+        set(value) = sp.edit().putBoolean("warned_about_mods", value).apply()
+
     /** Permiso de notificaciones (Android 13+) ya pedido una vez. */
     var askedNotifications: Boolean
         get() = sp.getBoolean("asked_notifications", false)
@@ -136,6 +137,26 @@ class AppPrefs(private val context: Context) {
     var suspendedPackages: Set<String>
         get() = sp.getStringSet("suspended_packages", emptySet())?.toSet() ?: emptySet()
         set(value) = sp.edit().putStringSet("suspended_packages", value).apply()
+
+    /**
+     * Puertos por los que se ha llegado desde fuera, o no se sabe. La regla la puso una persona en su router y solo ella la puede quitar: hasta que
+     * no se vea cerrado, se le recuerda.
+     */
+    fun mayBeOpen(port: Int): Boolean = port in openedPorts()
+
+    fun openedPorts(): Set<Int> = sp.getStringSet("opened_ports", emptySet()).orEmpty().mapNotNull { it.toIntOrNull() }.toSet()
+
+    @Synchronized
+    fun notePort(port: Int, open: Boolean) {
+        val before = openedPorts()
+        val after = if (open) before + port else before - port
+        if (after != before) sp.edit().putStringSet("opened_ports", after.map { it.toString() }.toSet()).apply()
+    }
+
+    /** Ya se ha apuntado de qué dirección es la clave de los servidores de antes de la 0.7.0. */
+    var tunnelNamesNoted: Boolean
+        get() = sp.getBoolean("tunnel_names_noted", false)
+        set(value) = sp.edit().putBoolean("tunnel_names_noted", value).apply()
 
     var webPanelEnabled: Boolean
         get() = sp.getBoolean("web_panel_enabled", false)

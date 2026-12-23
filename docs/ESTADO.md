@@ -1,10 +1,99 @@
-# Estado de JS-Craft (`v0.6.2`)
+# Estado de JS-Craft (`v0.7.0`, en pruebas)
 
-- **Última actualización**: 22-12-2026
+- **Última actualización**: 23-12-2026
 - **Repositorio**: https://github.com/Jowy05/JS-Craft (cómo compilarla: [COMPILAR.md](COMPILAR.md))
-- **APK Release**: [`JS-Craft-0.6.2.apk`](https://github.com/Jowy05/JS-Craft/releases/tag/v0.6.2) (`versionCode = 14`, `27,27 MB`, `classes.dex` único, `zipalign -P 16` OK, firma `ec5b568e…8320d6`, SHA-256 `90841a07f7a9d7e4de15ccf2bf374f278d0767eb2313d5d87b32a420376250eb`). Es la primera que se puede descargar.
-- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, Apache-2.0) con el parche de `native/` y nada más (SHA-256 `0a1254c22daf83f27732ba343b887d8439193477ec5859b52abf3f7f0c400c6f`).
+- **Candidata 0.7.0**: `JS-Craft-0.7.0.apk` (`versionCode = 16`, `28,03 MB`, `classes.dex` único, `zipalign -P 16` OK, firma `ec5b568e…8320d6`, SHA-256 `78aeedac49bc321cef4a4f16906de211b870bab833582c82267bcf757ffaf3a5`). Sin publicar hasta que se pruebe en un móvil.
+- **Para descargar**: [`JS-Craft-0.6.2.apk`](https://github.com/Jowy05/JS-Craft/releases/tag/v0.6.2) (`versionCode = 14`, `27,27 MB`, `classes.dex` único, `zipalign -P 16` OK, firma `ec5b568e…8320d6`, SHA-256 `90841a07f7a9d7e4de15ccf2bf374f278d0767eb2313d5d87b32a420376250eb`).
+- **Motor embebido**: Soulshale `v0.1.0-beta.35+mc26.4.1` (commit `aacfa73`, Apache-2.0) con el parche de `native/` y nada más (SHA-256 `9a1fb197dceb5fbacd98d34833ab6d67c8a1409b8ff1cd3f9e704a47e5bba216`).
 - **Pruebas en vivo**: ver `tools/pruebas-en-vivo/LEEME.md`. **Mods**: ver `docs/SOPORTE-MODS.md` y, sobre todo, `docs/TRADUCTOR-MODS.md` (Fabric sin Java aparte y con la mitad de RAM; prototipo en `native/experimentos/traductor`).
+
+## Novedades de `v0.7.0` (tres tipos de servidor y tu propia dirección; sin publicar)
+Trae también todo lo de la 0.6.3, que se queda sin publicar.
+
+- **Los servidores empiezan vacíos.** Al crear uno se elige **Vanilla**, **Datapacks** o **Mods**, y cada cual trae sus archivos. Fuera el catálogo de diez datapacks.
+  - Se eligen varios a la vez. La app mira cada archivo por dentro, no por su nombre, y dice en español por qué uno no vale: es de Forge, es para otra versión, es un pack de texturas,
+    está a medio descargar…
+  - Un datapack con todo metido en una carpeta (como los ZIP de GitHub) entraba, pero el motor no lo veía. Ahora se arregla solo al añadirlo; los que ya estaban puestos se marcan.
+  - Los datapacks siguen puestos al importar otro mundo o al clonar sin mundo. Antes se perdían sin avisar, porque viven dentro de la carpeta del mundo.
+- **Servidores con mods de Fabric**, para Minecraft 26.4.1. Valen `.jar`, un `.zip` con varios y paquetes `.mrpack` de Modrinth.
+  - Es el servidor original de Minecraft con Fabric y Java 25. La app los descarga de sus sitios oficiales la primera vez, comprueba sus huellas y los comparte entre servidores.
+  - Avisa antes de arrancar si falta un mod que otro necesita, y si uno falla dice cuál. Se apagan sin borrarlos.
+  - Con mods, «En línea» sale cuando el servidor contesta de verdad a quien llama: Minecraft dice que ha terminado unos segundos antes, y mientras tanto echa a quien entra.
+  - Dentro va un mod nuestro muy pequeño, el puente ([`native/puente`](../native/puente)), que habla con la app igual que Soulshale. Por eso funcionan igual la consola, los jugadores, el radar,
+    las copias, el pánico, el calor y el modo noche. No tienen detector de lag, pregeneración ni tareas programadas, que son de Soulshale.
+  - En un móvil de 4 GB salen con visión 6 y simulación 4, que es con lo que se ha medido.
+- **Se elige cómo entran los amigos**, al crear el servidor y en Conexión:
+  - **Directa**, la que viene puesta: `lobo-azul.88-12-34-56.sslip.io`. Sin pasar por nadie: se abre a mano en el router un solo puerto, hacia el móvil. La app dice qué poner, comprueba si se
+    llega desde fuera y avisa si cambia la IP de casa. No usa UPnP a propósito: con él encendido, cualquier aparato de la casa puede abrir puertos. No sirve con datos móviles ni si la operadora
+    comparte la IP entre varios clientes.
+  - **Solo en casa**.
+  - **Por el túnel de Soulshale**, la última y solo en los servidores Vanilla: es una máquina gratuita que paga otra persona. Los servidores de antes de la 0.7.0 cuentan como Vanilla y siguen
+    con su dirección.
+- **Lista blanca puesta** al abrir un servidor a internet, con un hueco para apuntar los nombres al crearlo. Hay programas que recorren internet buscando servidores de Minecraft abiertos.
+- **Por el puerto abierto solo se puede jugar.** Se ha revisado qué podría hacer alguien de fuera, y esto es lo que ha cambiado:
+  - **El servidor arranca cerrado a los de fuera** y solo lo abre la entrada directa, cuando ya está en línea, con la lista blanca puesta y las cuentas comprobadas (o el riesgo aceptado).
+    «Solo en casa» lo cumple el propio servidor, aunque el router siga teniendo el puerto abierto: cuelga a quien no llame desde una red privada, y se echa a los de fuera
+    que ya estuvieran dentro. La app recuerda además que hay que quitar esa regla, y mira desde fuera si todavía se entra: hay routers que ponen su propia dirección a lo que reenvían, y con
+    esos el servidor no puede saber quién es de fuera.
+  - **El servidor de otra persona** se importa sin sus operadores, listas, tareas ni ajustes del servidor escritos a mano: en un ZIP se podía esconder uno que se saltaba la comprobación de las
+    cuentas. Sus mods sí entran, con los ajustes de cada uno; la app avisa de que un mod es un programa.
+  - **Con mods**, un tope de conexiones, de datos y de tiempo para quien todavía no ha entrado: Minecraft no lo pone, y cualquiera podía dejarlo sin memoria sin tener cuenta. El registro tiene
+    también un tope, y ya no apunta cada intento de entrar.
+  - **Un operador** ya no puede cambiar los ajustes del motor desde el chat, ni nadie llamarse «@a» para que una orden les caiga a todos.
+  - **El panel web** solo contesta a la red de casa y por la IP del móvil, y el tope de intentos del PIN es para todos a la vez.
+  - **La regla del router se recuerda** hasta que uno diga que ya la ha borrado. Que desde fuera no se entre no quiere decir que no esté: puede ser el servidor quien cuelga.
+  - Queda para cuando se suba de versión: en Soulshale beta.35, un jugador **ya admitido** puede dejar el servidor sin contestar con un objeto preparado.
+- **El nombre del túnel ya no hay que probarlo a ciegas**: la app mira si está libre antes de crear el servidor. Lo pregunta al servidor de nombres del túnel, porque el servicio solo deja estrenar
+  unos pocos al día desde cada red. Si hoy no quedan, sale con la dirección que da el servicio y lo dice. La de un servidor borrado se puede volver a usar.
+- **Mundos anteriores**: se puede volver a uno (Almacenamiento), y queda guardado el que había. Hasta ahora solo se podían borrar. Ahí va también el de antes de restaurar una copia de un servidor con mods.
+- **Archivos raros o malintencionados**: un ZIP hecho en Windows con una ñ ya no da error en Android 10 a 14; uno preparado para llenar el móvil o para cerrar la app se rechaza.
+- **Quien acaba de entrar**: el motor lo anuncia antes de que esté en el mundo (en un móvil lento, varios segundos antes), y lo que se le mandaba hasta entonces se perdía: el saludo, el
+  modo pánico y la vuelta a su modo de juego. Ahora se espera a que esté.
+- **Bedrock**: no podían entrar los de nombre largo o con acentos, porque el motor los rechazaba por el nombre que él mismo les pone. Arreglado en nuestro parche. El prefijo lleva «.», «+» o «-»:
+  con otros símbolos no se podía echar, vetar ni congelar a esa persona desde la app.
+- **Modo Online**: al encenderlo o apagarlo, cada jugador pasa a ser otra persona para el servidor y pierde lo que llevaba, su sitio y si era operador. Es así en Minecraft, pero ahora se avisa antes. Y la
+  lista blanca y los vetos se pasan solos, por nombre: antes se quedaban apuntando a quien ya no iba a entrar, y no se podía volver a apuntar a nadie. Al encenderlo, a quien nunca ha entrado con su
+  cuenta la busca el servidor al arrancar; hasta que la encuentra sigue esperando, y no se pierde. Al volver a apagarlo, cada uno recupera su nombre tal como estaba: sin cuentas, «luna» y «Luna» son
+  dos personas.
+- **Entrada y salida**: al crear un servidor con otro encendido se pregunta si apagar el primero, porque se reparten la memoria. Y al salir de Conexión o de Acceso sin guardar, se avisa.
+- **Copias**: si falla una automática se avisa, en Actividad y con una notificación; hasta ahora solo quedaba escrito en la consola. Con mods, la copia lleva también sus bases de datos, enteras si pesan menos de 128 MB; una mayor puede cambiar mientras se lee, y se apunta en la consola.
+- **Memoria en pausa**: si alguien preguntaba al servidor vacío (lo hacen esos programas que recorren internet), el motor ya no soltaba memoria hasta que entrara y saliera un jugador. Arreglo de
+  Soulshale beta.36, metido en nuestro parche.
+- **Pruebas**: 140 JUnit, 0 errores de Lint y la batería en vivo entera en Android 10 y 16 virtuales (34 escenarios; 438 comprobaciones en el primero, que incluye actualizar desde la 0.6.3, y 409 en el
+  segundo). En un Redmi Note 8T, los nueve escenarios de lo nuevo, 182 comprobaciones. Falta probar la entrada directa desde fuera de una casa de verdad: en el emulador se simula con una IP de internet.
+
+## Novedades de `v0.6.3` (parones, calor y memoria; sin publicar)
+Sale de la [incidencia 10](https://github.com/Jowy05/JS-Craft/issues/10): hasta 166 jugadores falsos en un Galaxy S25+, con parones de 8 s que la app no enseñaba.
+
+- **Parones**
+  - **La causa**: cuando el juego necesitaba un trozo de mundo que no estaba hecho, se ponía a la cola detrás de lo que miraba cada jugador. Ahora va el primero.
+    Con 20 jugadores a velocidad de élitros y los diez datapacks (Android virtual), pasa de 18 s parado a 2 s y de 30 a 15 ms por ciclo.
+  - **Quién lo provocaba**: From The Fog, que obliga al servidor a esperar terreno. Sin él no hay ni una espera. La app lo avisa al añadirlo.
+  - **La app los enseña**: «Sin respuesta desde hace 6 s» mientras duran (antes se quedaban puestos los 20 TPS), una línea en Actividad, el último en Rendimiento, los
+    de la semana en Histórico y un aviso si se repiten con gente dentro. Los cuenta aunque el motor se los calle: solo apunta uno cada 15 s.
+- **La RAM ya no crece sin parar al explorar.** Con datapacks de edificios subía hasta que Android cerraba la app. En un Redmi Note 11 Pro 5G, con nueve datapacks y 10 jugadores
+  volando a velocidad de élitros más de 2 minutos, pasa de 2.140 a 779 MB, igual de fluido. Eran dos cosas del motor:
+  - Lo que estaba por guardar esperaba a que no hubiera terreno que generar. Con gente explorando siempre lo hay, y se quedaba entero en la memoria.
+  - Cada edificio generado se quedaba en la memoria para siempre. Ahora se va con su terreno y, si vuelve a hacer falta, se rehace igual.
+- **Calor y modo noche no bajaban la visión.** El motor contestaba «aplicado» y no cambiaba nada hasta reiniciar. Ahora descarga mundo al momento (de 413 a 169 trozos con un
+  jugador) y lo recupera después.
+- **Memoria según el móvil**: a los de 6 GB o más les daba muy poca y el motor recortaba visión con 2 GB libres. Ahora son hasta 900 MB en uno de 4 GB, 1,6 GB en uno de 6, 2,4 en
+  uno de 8 y 3 en uno de 12. Es un tope, no lo que gasta. Con el servidor encendido baja solo si al móvil le queda poca.
+- **Los hilos que generan terreno ceden el paso al juego.** En Android esa parte del motor no se compilaba.
+- **Pregeneración**: avance y tiempo restante en español, comprueba que cabe antes de empezar y una pausa pedida se respeta, también tras reiniciar. El espacio que pide está
+  medido en un móvil: un radio de 1.000 bloques son 133 MB (el motor dice 61) y se hace en 76 segundos.
+- **El terreno se carga en círculo** (`full-ring-shape = "circle"`), sin las esquinas que nadie ve. Lo que se mueve (animales, cultivos, redstone) es lo mismo. En el Note 11 Pro 5G, con
+  30 jugadores corriendo y visión 12, tres vueltas de cada: un 6 % menos de tiempo y un 8 % menos de RAM. Volando con élitros tarda un 4 % más. No se toca en el perfil Vanilla ni si
+  ya se había cambiado a mano. Idea de Elgeryy1.
+- **Ahorro de energía**: si está puesto, sale un aviso en la pantalla del servidor y en el Test de salud, porque el procesador va más lento. Idea de Elgeryy1.
+- **Seguridad**: quien hubiera pasado por modo creativo podía colar en el registro, con el nombre de un arma, un aviso falso o una dirección de túnel falsa.
+- **Modo pánico**: al acabar la copia repasa que todos han quedado en Aventura. Con el servidor muy cargado se podía escapar quien estaba entrando.
+- Un mismo tope de 100 jugadores en todas las pantallas.
+- **Medido en móviles reales**: gráfica con el Note 8T, el Note 11 Pro 5G y el Galaxy S25+ en `tools/grafica`.
+- **Pruebas**: 98 JUnit, 0 errores de Lint y la batería en vivo entera en Android 10 y 16 virtuales (28 escenarios, 271 comprobaciones en cada uno). El guardado del mundo, aparte:
+  unas 9.800 partidas al azar contra un modelo y 310 apagados, sin perder nada.
+- **Apuntado para cuando se suba a Soulshale beta.36** (salió el 22-12): ya trae parte del arreglo de la RAM. Quedan dos fallos raros del motor original, que solo saltan si no se puede
+  comprimir un trozo: puede volver una versión vieja, y se pierden camas y puestos de aldeano.
 
 ## Novedades de `v0.6.2` (primera versión para descargar)
 - **Un servidor nuevo con los datapacks marcados de fábrica no arrancaba.** La última versión de Towns and Towers trae una errata (`Snowy` en vez de `snowy`) y el motor se cerraba. Ahora ignora la propiedad desconocida, como hace Minecraft. Si otro datapack impide generar el mundo, la app dice cuál es. Arreglo de Elgeryy1 (PR #9).
@@ -200,7 +289,7 @@ Se ha usado en un Redmi Note 8T tocando la pantalla, con un Minecraft de PC cone
 ## Arquitectura y decisiones clave
 
 - **UI ultraligera 100 % nativa Android Framework + Kotlin + XML Views** (cero Jetpack Compose, cero Material3, cero AndroidX pesados) para dejar toda la RAM posible al servidor.
-- **Port limpio de Soulshale a Android ARM64** (`native/android-port.patch`, 9 archivos, +70/-15 líneas; script reproducible `native/build-soulshale-android.ps1`):
+- **Port limpio de Soulshale a Android ARM64** (`native/android-port.patch`, 44 archivos, +902/-108 líneas; script reproducible `native/build-soulshale-android.ps1`). Además de los arreglos de cada versión:
   - Registro del target `aarch64-linux-android` en `soulshale-abi`.
   - Habilitación de lectura de CPU/RAM (`/proc/meminfo`, afinidad) y defaults de `mimalloc` para `target_os = "android"`.
   - Sustitución de `fs::hard_link` (bloqueado por SELinux `neverallow` en Android 10+) por `rename`/copia segura en `soulshale-storage` (`vwr.rs`, `format/journal.rs`, `files.rs`).
@@ -225,17 +314,9 @@ Se ha usado en un Redmi Note 8T tocando la pantalla, con un Minecraft de PC cone
 - **Correcciones aplicadas tras Pasada 1**: espaciado derecho antes de switches/etiquetas, tipografía sans-serif para subtítulos descriptivos y monospace solo para valores técnicos, icono `ic_link` en la fila del túnel, color rojo suave en «Eliminar servidor», aviso claro si el móvil está sin Wi-Fi en el primer arranque y curvas `ease-in-out` en animaciones de ventana.
 - **Pasada 2**: re-verificadas todas las correcciones en Android 10 sin fallos ni recortes (`Dalvik Heap` inicial `0,9 MB`).
 
-## Pendiente en el móvil (requiere acción manual por bloqueo de MIUI 12)
-
-MIUI 12 tiene desactivados por defecto *Instalar vía USB* y *Depuración USB (Ajustes de seguridad)*, por lo que `adb install` devolvió `INSTALL_FAILED_USER_RESTRICTED` y `dpm set-device-owner` devolvió `SecurityException`.
-
-1. Instalar manualmente `/sdcard/Download/JS-Craft-0.1.0.apk` desde **Gestor de archivos → Descargas** en el Redmi Note 8T (o activar *Instalar vía USB* en Opciones de desarrollador).
-2. Conectar el 8T al Wi-Fi antes de arrancar el primer servidor para que Soulshale descargue los datos Vanilla `26.4.1` una sola vez.
-3. Opcional para modo kiosco total sin diálogo del sistema: activar *Depuración USB (Ajustes de seguridad)* en el 8T y ejecutar `adb -s <serie> shell dpm set-device-owner dev.jowy05.jscraft/.kiosk.JsCraftDeviceAdminReceiver` (sin él, la app funciona igualmente con fijación de pantalla estándar).
-
 ## Cómo recompilar
 
-1. Motor nativo (solo si se actualiza Soulshale):
-   `powershell -NoProfile -ExecutionPolicy Bypass -File native/build-soulshale-android.ps1`
-2. APK Release ARM64, firmada con la clave de `keystore.properties` (ver [FIRMA.md](FIRMA.md)):
-   `.\gradlew.bat assembleRelease --no-daemon`
+Paso a paso, en [COMPILAR.md](COMPILAR.md): el motor, el lanzador de Java de los servidores con mods y la APK, firmada con la clave de `keystore.properties` ([FIRMA.md](FIRMA.md)).
+
+Para el modo kiosco sin el aviso de Android hace falta que la app mande en el móvil: en uno vacío y dedicado al servidor,
+`adb -s <serie> shell dpm set-device-owner dev.jowy05.jscraft/.kiosk.JsCraftDeviceAdminReceiver`. En MIUI hay que activar antes *Depuración USB (Ajustes de seguridad)*.

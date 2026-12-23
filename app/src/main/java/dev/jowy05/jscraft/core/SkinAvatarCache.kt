@@ -28,6 +28,7 @@ object SkinAvatarCache {
     private val mainHandler = Handler(Looper.getMainLooper())
     private const val DISK_TTL_MS = 12L * 60L * 60L * 1000L
     private const val FAIL_RETRY_MS = 5L * 60L * 1000L
+    private const val MAX_IMAGE_BYTES = 512 * 1024
 
     fun getCached(name: String): Bitmap? {
         val key = cleanKey(name) ?: return null
@@ -114,9 +115,9 @@ object SkinAvatarCache {
                 setRequestProperty("User-Agent", "JS-Craft/0.1")
             }
             if (conn.responseCode != 200) return null
-            conn.inputStream.use { input ->
-                BitmapFactory.decodeStream(input)
-            }
+            val bytes = conn.inputStream.use { it.readUpTo(MAX_IMAGE_BYTES) }
+            val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }.also { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, it) }
+            if (size.outWidth in 1..1024 && size.outHeight in 1..1024) BitmapFactory.decodeByteArray(bytes, 0, bytes.size) else null
         } catch (_: Exception) {
             null
         } finally {
@@ -173,7 +174,7 @@ object SkinAvatarCache {
                 setRequestProperty("User-Agent", "JS-Craft/0.1")
             }
             if (conn.responseCode != 200) return null
-            conn.inputStream.bufferedReader().use { it.readText() }
+            conn.inputStream.use { it.readUpTo(MAX_IMAGE_BYTES) }.toString(Charsets.UTF_8)
         } catch (_: Exception) {
             null
         } finally {

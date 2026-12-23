@@ -1,6 +1,7 @@
 # Un «Wine» para los mods: qué es posible
 
-*22-12-2026. Minecraft 26.4.1. «Probado» = ejecutado en Android virtual (x86) con jugadores-bot; **nada en un móvil real**.*
+*22-12-2026. Minecraft 26.4.1. «Probado» = ejecutado en Android virtual (x86) con jugadores-bot. Después se probó en dos móviles, un Redmi Note 8T y un Redmi Note 11 Pro 5G: lo que salió está en la
+[PR 8](https://github.com/Jowy05/JS-Craft/pull/8), y un resumen en el [README](../README.md).*
 
 ## En corto
 **Sí se puede, pero no imitando Minecraft, sino traduciéndolo.** He convertido el servidor oficial de Mojang, con Fabric y
@@ -75,7 +76,7 @@ varios se podrían arreglar uno a uno.
 ## Propuesta
 1. **Prueba en el móvil** (corta): pasar el prototipo por `adb` a un móvil con 4 GB y a otro más potente y medir RAM, ms por ciclo y temperatura con
    1 y 3 jugadores. Decide si merece la pena en cada uno.
-2. **0.7.0 «Servidor con mods» (Fabric)**: crear servidor → tipo Fabric, buscar mods en Modrinth, traducir y lanzar.
+2. **Meterlo en la app**: los servidores con mods de la 0.7.0 usan Java aparte; este sería otra forma de encender esos mismos servidores.
 3. Después, ampliar mods compatibles y mirar NeoForge.
 
 Los plugins de Soulshale de `SOPORTE-MODS.md` siguen siendo lo más barato y encajan antes o a la vez.

@@ -10,6 +10,82 @@ index 6844f47..b226e85 100644
          "riscv64gc-unknown-linux-gnu": "riscv64", "linux", "gnu";
          "x86_64-apple-darwin": "x86_64", "macos", "";
          "aarch64-apple-darwin": "aarch64", "macos", "";
+diff --git a/crates/soulshale-bedrock/src/lib.rs b/crates/soulshale-bedrock/src/lib.rs
+index f5c1eb0..bb2f9c2 100644
+--- a/crates/soulshale-bedrock/src/lib.rs
++++ b/crates/soulshale-bedrock/src/lib.rs
+@@ -589,6 +589,9 @@ async fn listen(
+                 continue;
+             }
+         };
++        if soulshale_platform::net::home_only::refuses(from.ip()) {
++            continue;
++        }
+         let data = buf.get(..n).unwrap_or_default();
+         let Some(&kind) = data.first() else {
+             continue;
+diff --git a/crates/soulshale-bedrock/src/nethernet.rs b/crates/soulshale-bedrock/src/nethernet.rs
+index d2676b9..f919987 100644
+--- a/crates/soulshale-bedrock/src/nethernet.rs
++++ b/crates/soulshale-bedrock/src/nethernet.rs
+@@ -289,7 +289,9 @@ pub(crate) async fn serve(
+             }
+         };
+         retry.succeeded();
+-        if !rate.allow(from.ip(), soulshale_platform::time::now()) {
++        if soulshale_platform::net::home_only::refuses(from.ip())
++            || !rate.allow(from.ip(), soulshale_platform::time::now())
++        {
+             continue;
+         }
+         let Some(permit) = limiter.admit(from.ip()) else {
+diff --git a/crates/soulshale-chunk/src/slots.rs b/crates/soulshale-chunk/src/slots.rs
+index 6be815b..6c33482 100644
+--- a/crates/soulshale-chunk/src/slots.rs
++++ b/crates/soulshale-chunk/src/slots.rs
+@@ -643,6 +643,10 @@ pub trait ChunkGenerator: Send + Sync {
+     /// when the server has been empty for a while; what `generate` produces must not change.
+     fn release_memory(&self) {}
+ 
++    /// These chunks left memory: what the generator keeps for them and can make again from their
++    /// records may go; must not change what `generate` produces.
++    fn unloaded(&self, _chunks: &[ChunkPos]) {}
++
+     /// Frees the buffers the generator reuses from job to job. Called when no generation step
+     /// has run for a while (30 s) while players are online; must not change what `generate`
+     /// produces.
+diff --git a/crates/soulshale-net/src/conn.rs b/crates/soulshale-net/src/conn.rs
+index 9ba8f00..fe61296 100644
+--- a/crates/soulshale-net/src/conn.rs
++++ b/crates/soulshale-net/src/conn.rs
+@@ -959,8 +959,12 @@ impl Conn {
+             n.bytes()
+                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+         };
++        // A vouched-for name is built by the server itself: a Bedrock player's may carry a prefix
++        // like `*` or a suffix like `-ab12`.
+         if !is_valid_player_name(&hello.name)
+-            || (self.shared.config.reasonable_player_names && !reasonable(&hello.name))
++            || (self.vouched.is_none()
++                && self.shared.config.reasonable_player_names
++                && !reasonable(&hello.name))
+         {
+             return Err(kick(Component::translatable(
+                 "multiplayer.disconnect.invalid_player_data",
+diff --git a/crates/soulshale-net/src/lib.rs b/crates/soulshale-net/src/lib.rs
+index 3201f84..cbd1c57 100644
+--- a/crates/soulshale-net/src/lib.rs
++++ b/crates/soulshale-net/src/lib.rs
+@@ -823,6 +823,9 @@ async fn accept_loop(listener: soulshale_platform::net::TcpListener, shared: Arc
+             }
+         };
+         retry.succeeded();
++        if soulshale_platform::net::home_only::refuses(addr.ip()) {
++            continue;
++        }
+         serve(socket, addr, &shared, 0);
+     }
+ }
 diff --git a/crates/soulshale-platform/src/native/limits.rs b/crates/soulshale-platform/src/native/limits.rs
 index 3850a4c..bb18212 100644
 --- a/crates/soulshale-platform/src/native/limits.rs
@@ -123,6 +199,687 @@ index a5519db..449574f 100644
  fn program_mappings() -> Vec<(usize, usize, bool)> {
      let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else {
          return Vec::new();
+diff --git a/crates/soulshale-platform/src/native/thread.rs b/crates/soulshale-platform/src/native/thread.rs
+index 73dd54b..6a73b38 100644
+--- a/crates/soulshale-platform/src/native/thread.rs
++++ b/crates/soulshale-platform/src/native/thread.rs
+@@ -6,7 +6,7 @@ use super::Native;
+ use crate::thread::{STACK, ThreadClass, Threads};
+ 
+ impl Threads for Native {
+-    const CLASSES: bool = cfg!(target_os = "linux");
++    const CLASSES: bool = cfg!(any(target_os = "linux", target_os = "android"));
+ 
+     #[expect(
+         clippy::disallowed_methods,
+@@ -27,8 +27,12 @@ impl Threads for Native {
+ 
+     #[inline]
+     fn nice() -> i32 {
+-        #[cfg(target_os = "linux")]
++        #[cfg(any(target_os = "linux", target_os = "android"))]
+         {
++            #[cfg(target_os = "android")]
++            use libc::__errno as errno;
++            #[cfg(target_os = "linux")]
++            use libc::__errno_location as errno;
+             // SAFETY: plain syscalls on the calling thread; `errno` is cleared first because -1
+             // is also a valid result.
+             unsafe {
+@@ -36,9 +40,9 @@ impl Threads for Native {
+                 let Ok(tid) = libc::id_t::try_from(tid) else {
+                     return 0;
+                 };
+-                *libc::__errno_location() = 0;
++                *errno() = 0;
+                 let nice = libc::getpriority(libc::PRIO_PROCESS, tid);
+-                if *libc::__errno_location() == 0 {
++                if *errno() == 0 {
+                     return nice;
+                 }
+             }
+@@ -71,9 +75,9 @@ impl Threads for Native {
+     }
+ }
+ 
+-/// Sets the calling thread's nice value (Linux; elsewhere nothing happens).
++/// Sets the calling thread's nice value (Linux and Android; elsewhere nothing happens).
+ fn set_nice(nice: i32) -> io::Result<()> {
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "android"))]
+     {
+         // SAFETY: plain syscalls on the calling thread.
+         unsafe {
+@@ -84,7 +88,7 @@ fn set_nice(nice: i32) -> io::Result<()> {
+             }
+         }
+     }
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+     let _ = nice;
+     Ok(())
+ }
+@@ -110,7 +114,7 @@ fn set_idle() -> io::Result<()> {
+ 
+ /// Sleeps while `word` holds `expected`, at most `timeout`; may return early (Linux futex,
+ /// private to the process). For [`crate::thread::Event`].
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "android"))]
+ pub(crate) fn futex_wait(
+     word: &std::sync::atomic::AtomicU32,
+     expected: u32,
+@@ -143,7 +147,7 @@ pub(crate) fn futex_wait(
+ }
+ 
+ /// Wakes one or all threads sleeping in [`futex_wait`] on `word`.
+-#[cfg(target_os = "linux")]
++#[cfg(any(target_os = "linux", target_os = "android"))]
+ pub(crate) fn futex_wake(word: &std::sync::atomic::AtomicU32, all: bool) {
+     let count: libc::c_int = if all { libc::c_int::MAX } else { 1 };
+     // SAFETY: `word` is a live, aligned 32-bit atomic; waking touches no memory.
+diff --git a/crates/soulshale-platform/src/net.rs b/crates/soulshale-platform/src/net.rs
+index 4cacb34..7cfda36 100644
+--- a/crates/soulshale-platform/src/net.rs
++++ b/crates/soulshale-platform/src/net.rs
+@@ -12,6 +12,8 @@ use std::future::Future;
+ use std::io;
+ use std::net::SocketAddr;
+ 
++pub mod home_only;
++
+ pub use crate::backend::net::{TcpListener, TcpStream, UdpSocket, tcp};
+ 
+ use crate::Current;
+diff --git a/crates/soulshale-platform/src/net/home_only.rs b/crates/soulshale-platform/src/net/home_only.rs
+new file mode 100644
+index 0000000..2e94bf9
+--- /dev/null
++++ b/crates/soulshale-platform/src/net/home_only.rs
+@@ -0,0 +1,54 @@
++//! A server meant for the home network only. A forwarding rule left in the router from another
++//! day still leads here, so what comes from outside is dropped unread.
++
++use std::net::{IpAddr, Ipv4Addr};
++use std::path::PathBuf;
++use std::sync::OnceLock;
++
++/// Names the file that keeps outsiders out while it exists: whoever runs the server creates and
++/// deletes it, also while the server is up. Unset, everybody may connect.
++const MARKER: &str = "JSCRAFT_HOME_ONLY";
++
++/// Whether a direct connection (not the tunnel's) from `ip` must be dropped.
++pub fn refuses(ip: IpAddr) -> bool {
++    static FILE: OnceLock<Option<PathBuf>> = OnceLock::new();
++    !at_home(ip)
++        && FILE
++            .get_or_init(|| std::env::var_os(MARKER).map(PathBuf::from))
++            .as_ref()
++            .is_some_and(|file| file.exists())
++}
++
++/// Private networks and those of the usual VPN apps (100.64.0.0/10).
++fn at_home(ip: IpAddr) -> bool {
++    match ip.to_canonical() {
++        IpAddr::V4(ip) => {
++            ip.is_loopback()
++                || ip.is_private()
++                || ip.is_link_local()
++                || (Ipv4Addr::new(100, 64, 0, 0)..=Ipv4Addr::new(100, 127, 255, 255)).contains(&ip)
++        }
++        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::at_home;
++
++    #[test]
++    fn only_private_networks_are_home() {
++        for home in [
++            "127.0.0.1", "192.168.1.37", "10.0.0.8", "172.31.255.1", "169.254.1.1", "100.100.1.2",
++            "::1", "fd12::1", "fe80::1", "::ffff:192.168.1.37",
++        ] {
++            assert!(at_home(home.parse().expect("address")), "{home}");
++        }
++        for outside in [
++            "88.12.34.56", "172.32.0.1", "100.128.0.1", "100.63.255.255", "2001:db8::1",
++            "::ffff:88.12.34.56",
++        ] {
++            assert!(!at_home(outside.parse().expect("address")), "{outside}");
++        }
++    }
++}
+diff --git a/crates/soulshale-platform/src/thread/event.rs b/crates/soulshale-platform/src/thread/event.rs
+index 0452f94..2bb01b7 100644
+--- a/crates/soulshale-platform/src/thread/event.rs
++++ b/crates/soulshale-platform/src/thread/event.rs
+@@ -31,7 +31,7 @@ pub struct Event {
+     epoch: AtomicU32,
+     /// Registered listeners: a notification without any makes no system call.
+     listeners: AtomicU32,
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+     fallback: Fallback,
+ }
+ 
+@@ -74,22 +74,22 @@ impl Event {
+         }
+     }
+ 
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "android"))]
+     fn wake(&self, all: bool) {
+         crate::native::thread::futex_wake(&self.epoch, all);
+     }
+ 
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "android"))]
+     fn sleep(&self, epoch: u32, timeout: Option<Duration>) {
+         crate::native::thread::futex_wait(&self.epoch, epoch, timeout);
+     }
+ 
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+     fn wake(&self, all: bool) {
+         self.fallback.wake(all);
+     }
+ 
+-    #[cfg(not(target_os = "linux"))]
++    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+     fn sleep(&self, epoch: u32, timeout: Option<Duration>) {
+         self.fallback.sleep(&self.epoch, epoch, timeout);
+     }
+@@ -115,14 +115,14 @@ impl Drop for Listener<'_> {
+ 
+ /// Where the system has no futex: a mutex and a condition variable. Those systems have no
+ /// scheduling classes ([`super::CLASSES`]), so the lock costs no priority inversion there.
+-#[cfg(not(target_os = "linux"))]
++#[cfg(not(any(target_os = "linux", target_os = "android")))]
+ #[derive(Debug, Default)]
+ struct Fallback {
+     lock: std::sync::Mutex<()>,
+     woken: std::sync::Condvar,
+ }
+ 
+-#[cfg(not(target_os = "linux"))]
++#[cfg(not(any(target_os = "linux", target_os = "android")))]
+ impl Fallback {
+     fn wake(&self, all: bool) {
+         // Taken once after the epoch moved: a waiter that read the old epoch under the lock
+diff --git a/crates/soulshale-plugin-bridge/src/chunk_generator.rs b/crates/soulshale-plugin-bridge/src/chunk_generator.rs
+index 202eab8..1aaa6d7 100644
+--- a/crates/soulshale-plugin-bridge/src/chunk_generator.rs
++++ b/crates/soulshale-plugin-bridge/src/chunk_generator.rs
+@@ -758,6 +758,12 @@ impl ChunkGenerator for PluginGenerator {
+         }
+     }
+ 
++    fn unloaded(&self, chunks: &[ChunkPos]) {
++        if let Some(built_in) = &self.built_in {
++            built_in.unloaded(chunks);
++        }
++    }
++
+     fn trim_idle(&self) {
+         if let Some(built_in) = &self.built_in {
+             built_in.trim_idle();
+diff --git a/crates/soulshale-plugin-bridge/src/populators.rs b/crates/soulshale-plugin-bridge/src/populators.rs
+index 5e94173..c2d18a1 100644
+--- a/crates/soulshale-plugin-bridge/src/populators.rs
++++ b/crates/soulshale-plugin-bridge/src/populators.rs
+@@ -93,6 +93,10 @@ impl ChunkGenerator for Populating {
+         self.inner.release_memory();
+     }
+ 
++    fn unloaded(&self, chunks: &[ChunkPos]) {
++        self.inner.unloaded(chunks);
++    }
++
+     fn trim_idle(&self) {
+         self.inner.trim_idle();
+     }
+diff --git a/crates/soulshale-server/examples/chunk_bench.rs b/crates/soulshale-server/examples/chunk_bench.rs
+index 618d209..9b78c13 100644
+--- a/crates/soulshale-server/examples/chunk_bench.rs
++++ b/crates/soulshale-server/examples/chunk_bench.rs
+@@ -105,6 +105,10 @@ impl ChunkGenerator for TimedGenerator {
+         self.0.release_memory();
+     }
+ 
++    fn unloaded(&self, chunks: &[ChunkPos]) {
++        self.0.unloaded(chunks);
++    }
++
+     fn trim_idle(&self) {
+         self.0.trim_idle();
+     }
+diff --git a/crates/soulshale-server/src/budget.rs b/crates/soulshale-server/src/budget.rs
+index 3fea01f..0482bb8 100644
+--- a/crates/soulshale-server/src/budget.rs
++++ b/crates/soulshale-server/src/budget.rs
+@@ -684,6 +684,34 @@ pub(crate) fn held_memory() -> Option<HeldMemory> {
+     })
+ }
+ 
++/// The memory limit that holds now, for a server that holds `own` bytes. A phone shares its
++/// memory with its other apps and ends one of them when it runs out, so there the limit goes
++/// down with what the phone has left, and up again. Elsewhere it is `limit`.
++pub(crate) fn live_limit(limit: u64, own: u64) -> u64 {
++    if !cfg!(target_os = "android") {
++        return limit;
++    }
++    let (Some(free), Some(total)) = (
++        platform::limits::available_memory(),
++        platform::limits::total_memory(),
++    ) else {
++        return limit;
++    };
++    shared_limit(limit, own, free, total)
++}
++
++/// [`live_limit`] of a phone with `total` bytes, `free` of them available: what the server
++/// holds and could still take while [`PHONE_RESERVE`] stays free.
++fn shared_limit(limit: u64, own: u64, free: u64, total: u64) -> u64 {
++    let (small, large) = PHONE_RESERVE;
++    let reserve = if total < 4800 << 20 { small } else { large };
++    own.saturating_add(free).saturating_sub(reserve).min(limit)
++}
++
++/// What a phone keeps free for its system and its other apps, with less than 4800 MiB and with
++/// more: Android starts to end apps at a few hundred MiB.
++const PHONE_RESERVE: (u64, u64) = (650 << 20, 800 << 20);
++
+ /// Lowers the calling thread's scheduling priority (raising the nice value needs no rights).
+ fn lower_thread_priority(nice: i32) {
+     if let Err(e) = platform::thread::set_class(ThreadClass::Nice(nice)) {
+@@ -748,6 +776,19 @@ mod tests {
+         }
+     }
+ 
++    /// The limit of a phone follows what it has left and never exceeds the configured one.
++    #[test]
++    fn phone_limit_follows_the_free_memory() {
++        let mib = |n: u64| n << 20;
++        // 4 GB: 900 at most; with 500 MiB free it holds 650 back.
++        assert_eq!(shared_limit(mib(900), mib(100), mib(1700), mib(3700)), mib(900));
++        assert_eq!(shared_limit(mib(900), mib(700), mib(500), mib(3700)), mib(550));
++        // 8 GB: a game that takes the memory lowers it, closing the game gives it back.
++        assert_eq!(shared_limit(mib(2460), mib(600), mib(4000), mib(7500)), mib(2460));
++        assert_eq!(shared_limit(mib(2460), mib(600), mib(1000), mib(7500)), mib(800));
++        assert_eq!(shared_limit(mib(2460), mib(100), mib(300), mib(7500)), 0);
++    }
++
+     #[test]
+     fn memory_tiers() {
+         // Without a limit and from the largest tier up every value stays as it was.
+diff --git a/crates/soulshale-server/src/commands/pregen_cmd.rs b/crates/soulshale-server/src/commands/pregen_cmd.rs
+index 53c03d2..be223fa 100644
+--- a/crates/soulshale-server/src/commands/pregen_cmd.rs
++++ b/crates/soulshale-server/src/commands/pregen_cmd.rs
+@@ -43,6 +43,13 @@ pub(super) fn run(
+             let pause = op == SoulshaleOp::PregenPause;
+             let n = jobs.set_paused(world, pause);
+             jobs.save(frame.operator.dir());
++            if !pause && n > 0 {
++                // Wakes a server that paused because nobody is online.
++                global
++                    .plugin
++                    .plugin_chunk_work
++                    .store(true, std::sync::atomic::Ordering::Relaxed);
++            }
+             let line = if n == 0 {
+                 none()
+             } else if pause {
+diff --git a/crates/soulshale-server/src/operator/pregen.rs b/crates/soulshale-server/src/operator/pregen.rs
+index 5f77a31..dfdbd10 100644
+--- a/crates/soulshale-server/src/operator/pregen.rs
++++ b/crates/soulshale-server/src/operator/pregen.rs
+@@ -373,6 +373,8 @@ pub(crate) struct Job {
+     /// Every chunk of the order before this position is done.
+     resume_at: AtomicU64,
+     pub(crate) paused: AtomicBool,
++    /// Paused by the command: [`idle`] does not continue it while nobody is online.
++    held: AtomicBool,
+     cancelled: AtomicBool,
+     /// When it started (or resumed after a restart), and the chunks done then.
+     pub(crate) started: (Instant, u64),
+@@ -541,7 +543,10 @@ impl Jobs {
+         let list = lock(&self.list);
+         let mut changed = 0;
+         for job in list.iter().filter(|j| world.is_none_or(|w| w == j.world)) {
+-            if job.paused.swap(paused, Ordering::Relaxed) != paused {
++            // The one of `pregen.idle` waits already while someone is online: holding it (and
++            // letting it go) is a change of its own.
++            let held = job.held.swap(paused, Ordering::Relaxed) != paused;
++            if job.paused.swap(paused, Ordering::Relaxed) != paused || held {
+                 changed += 1;
+             }
+         }
+@@ -587,6 +592,7 @@ impl Jobs {
+                 }
+                 entry["done"] = j.done.load(Ordering::Relaxed).into();
+                 entry["paused"] = j.paused.load(Ordering::Relaxed).into();
++                entry["held"] = j.held.load(Ordering::Relaxed).into();
+                 entry["idle"] = j.idle.into();
+                 entry["disk_used"] = j.disk_used().into();
+                 entry
+@@ -655,6 +661,8 @@ pub(crate) struct Spec {
+     /// The position of the order a resumed one goes on at.
+     pub(crate) resume_at: u64,
+     pub(crate) paused: bool,
++    /// Paused by the command ([`Job::held`]).
++    pub(crate) held: bool,
+     /// Started by `pregen.idle`.
+     pub(crate) idle: bool,
+     /// Bytes it added before a restart.
+@@ -670,6 +678,7 @@ impl Spec {
+             spiral: None,
+             resume_at: 0,
+             paused: false,
++            held: false,
+             idle: false,
+             disk_before: 0,
+         }
+@@ -726,6 +735,7 @@ pub(crate) fn start(
+         failed: AtomicU64::new(0),
+         resume_at: AtomicU64::new(spec.resume_at),
+         paused: AtomicBool::new(spec.paused),
++        held: AtomicBool::new(spec.held),
+         cancelled: AtomicBool::new(false),
+         started: (soulshale_platform::time::now(), done),
+         max_in_flight: max_in_flight(server.config().server.pregen.max_chunks_in_flight),
+@@ -825,6 +835,7 @@ pub(crate) fn resume(server: &mut Server) {
+             spiral,
+             resume_at: count("resume_at"),
+             paused: flag("paused"),
++            held: flag("held"),
+             idle: flag("idle"),
+             disk_before: count("disk_used"),
+         };
+@@ -849,7 +860,14 @@ pub(crate) fn idle(server: &mut Server) {
+     }
+     let empty = global.roster.players.count() == 0;
+     for job in jobs.list().iter().filter(|j| j.idle) {
+-        job.paused.store(!empty, Ordering::Relaxed);
++        let paused = !empty || job.held.load(Ordering::Relaxed);
++        if job.paused.swap(paused, Ordering::Relaxed) && !paused {
++            // It goes on, also on a server that paused meanwhile.
++            global
++                .plugin
++                .plugin_chunk_work
++                .store(true, Ordering::Relaxed);
++        }
+     }
+     let rules = &server.config().server.pregen;
+     if !rules.idle {
+diff --git a/crates/soulshale-server/src/operator/pregen/run.rs b/crates/soulshale-server/src/operator/pregen/run.rs
+index 2f93471..b7142c1 100644
+--- a/crates/soulshale-server/src/operator/pregen/run.rs
++++ b/crates/soulshale-server/src/operator/pregen/run.rs
+@@ -421,11 +421,14 @@ pub(crate) fn admit(world: &mut ServerWorld, global: &Global) {
+         return;
+     };
+     let job = Arc::clone(&run.job);
+-    // A pregeneration keeps an empty server from pausing.
+-    global
+-        .plugin
+-        .plugin_chunk_work
+-        .store(true, Ordering::Relaxed);
++    // A pregeneration keeps an empty server from pausing; a paused one only until the chunks it
++    // started are done.
++    if !job.paused.load(Ordering::Relaxed) || !run.admitted.is_empty() {
++        global
++            .plugin
++            .plugin_chunk_work
++            .store(true, Ordering::Relaxed);
++    }
+     if job.cancelled.load(Ordering::Relaxed) {
+         for (_, (_, ticket)) in run.admitted.drain() {
+             world.chunks_mut().remove_ticket(ticket);
+diff --git a/crates/soulshale-server/src/server.rs b/crates/soulshale-server/src/server.rs
+index b65e8b1..5a5368a 100644
+--- a/crates/soulshale-server/src/server.rs
++++ b/crates/soulshale-server/src/server.rs
+@@ -240,7 +240,8 @@ pub struct Server {
+     generators_released: bool,
+     /// `performance.sleep`.
+     sleep: idle::Sleep,
+-    /// The tick of the last server-list ping that built ahead what a join needs.
++    /// How long the server had been empty at the last server-list ping that built ahead what a
++    /// join needs (the tick count stands still while it is paused).
+     last_join_hint: Option<u64>,
+     /// [`Server::warm_up`] ran after the start.
+     warmed_up: bool,
+@@ -757,7 +758,7 @@ impl Server {
+             .as_ref()
+             .is_some_and(|net| net.network.take_join_hint())
+         {
+-            self.last_join_hint = Some(self.tick_count);
++            self.last_join_hint = Some(self.empty_ticks);
+             self.warm_up();
+         }
+         self.take_logins();
+@@ -1292,7 +1293,23 @@ impl Server {
+         for (world, dimension, _) in dimensions.iter() {
+             let rules = Arc::new(new.world_rules(dimension));
+             let max_chained = new.properties.max_chained_neighbor_updates;
+-            self.run_in_world(world, Box::new(move |w| w.set_rules(rules, max_chained)));
++            // Only a changed setting: a distance a plugin set stays otherwise.
++            let distances = configured_distances(&new, &rules);
++            let old = configured_distances(&self.config, &self.config.world_rules(dimension));
++            self.run_in_world(
++                world,
++                Box::new(move |w| {
++                    w.set_rules(rules, max_chained);
++                    if distances != old {
++                        w.set_rule_view_distance(distances.0);
++                        w.set_rule_simulation_distance(distances.1);
++                    }
++                }),
++            );
++            if distances != old {
++                dimensions.set_view_distance(world, distances.0);
++                dimensions.set_simulation_distance(world, distances.1);
++            }
+         }
+         self.config = new;
+         self.apply_tunnel();
+@@ -1446,7 +1463,7 @@ mod lent;
+ #[path = "server/settings.rs"]
+ mod settings;
+ pub(crate) use settings::structure_searches;
+-use settings::{changed_rules, chat_settings, command_limits};
++use settings::{changed_rules, chat_settings, command_limits, configured_distances};
+ 
+ #[path = "server/startup.rs"]
+ mod startup;
+diff --git a/crates/soulshale-server/src/server/extra_worlds_tests.rs b/crates/soulshale-server/src/server/extra_worlds_tests.rs
+index 0a5d66d..86b9384 100644
+--- a/crates/soulshale-server/src/server/extra_worlds_tests.rs
++++ b/crates/soulshale-server/src/server/extra_worlds_tests.rs
+@@ -1480,3 +1480,36 @@ fn idle_remote_menu_allows_saved_return_after_joint_save() {
+     server.shutdown();
+     let _ = fs::remove_dir_all(&dir);
+ }
++
++/// A reload changes the distances of the loaded worlds, as its report says; another change
++/// leaves a distance a plugin set alone.
++#[test]
++fn a_reload_changes_the_distances() {
++    fn world(server: &mut Server) -> &mut ServerWorld {
++        let Worlds::Sequential(worlds) = &mut server.worlds else {
++            unreachable!("sequential test server")
++        };
++        worlds[0].as_mut().unwrap()
++    }
++    let (dir, mut server) = start("reload-distances", "");
++    let reload = |server: &mut Server, toml: &str| {
++        let text = format!("profile = \"vanilla\"\n{toml}");
++        fs::write(dir.join(SOULSHALE_FILE), text).unwrap();
++        server.reload_config_report().unwrap().applied
++    };
++    assert_eq!(world(&mut server).rule_distances(), (2, 2));
++    let lower = "[performance.distances]\nview-distance = 4\nsimulation-distance = 3\n";
++    let applied = reload(&mut server, lower);
++    assert!(applied.iter().any(|key| key.ends_with("view-distance")));
++    assert_eq!(world(&mut server).rule_distances(), (4, 3));
++    let view = world(&mut server).level_mut().chunks.settings().view_distance;
++    assert_eq!(view, 4);
++    world(&mut server).set_rule_view_distance(6);
++    let other = format!("{lower}[performance.overload]\nmin-view-distance = 5\n");
++    reload(&mut server, &other);
++    assert_eq!(world(&mut server).rule_distances(), (6, 3));
++    reload(&mut server, "");
++    assert_eq!(world(&mut server).rule_distances(), (2, 2));
++    server.shutdown();
++    let _ = fs::remove_dir_all(&dir);
++}
+diff --git a/crates/soulshale-server/src/server/idle.rs b/crates/soulshale-server/src/server/idle.rs
+index 319df29..a1f533a 100644
+--- a/crates/soulshale-server/src/server/idle.rs
++++ b/crates/soulshale-server/src/server/idle.rs
+@@ -103,6 +103,7 @@ impl Server {
+     /// allocator hands the freed memory back to the system.
+     pub(super) fn release_memory_when_empty(&mut self) {
+         if self.empty_ticks == 0 {
++            self.last_join_hint = None;
+             self.memory_settle_ticks = 0;
+             self.budget.huge_pages().set_idle(false);
+             return;
+@@ -125,7 +126,7 @@ impl Server {
+         }
+         if self
+             .last_join_hint
+-            .is_some_and(|hint| self.tick_count.saturating_sub(hint) < HINT_HOLD_TICKS)
++            .is_some_and(|hint| self.empty_ticks.saturating_sub(hint) < HINT_HOLD_TICKS)
+         {
+             // Someone is watching the server list: keep what a join needs instead of building
+             // it again after every ping.
+diff --git a/crates/soulshale-server/src/server/settings.rs b/crates/soulshale-server/src/server/settings.rs
+index 526e68e..5af6bb2 100644
+--- a/crates/soulshale-server/src/server/settings.rs
++++ b/crates/soulshale-server/src/server/settings.rs
+@@ -3,7 +3,7 @@
+ use std::sync::Arc;
+ use std::thread::JoinHandle;
+ 
+-use soulshale_config::{Config, RuleSet};
++use soulshale_config::{Config, RuleSet, WorldRules};
+ 
+ /// The switches of `performance.structure-searches` of a world.
+ pub(crate) fn structure_searches(
+@@ -94,6 +94,16 @@ impl super::Server {
+     }
+ }
+ 
++/// The view and simulation distance `rules` ask for, as a world gets them when it is created.
++pub(super) fn configured_distances(config: &Config, rules: &WorldRules) -> (u8, u8) {
++    let property = |distance: i32| u8::try_from(distance.clamp(2, 32)).unwrap_or(10);
++    let properties = &config.properties;
++    (
++        (rules.distances.view_distance).or(property(properties.view_distance)),
++        (rules.distances.simulation_distance).or(property(properties.simulation_distance)),
++    )
++}
++
+ /// Adds the rules that differ between `old` and `new` to `report`.
+ pub(super) fn changed_rules<R: RuleSet>(
+     old: &R,
+diff --git a/crates/soulshale-server/src/world/overload.rs b/crates/soulshale-server/src/world/overload.rs
+index 92ab234..e4de75b 100644
+--- a/crates/soulshale-server/src/world/overload.rs
++++ b/crates/soulshale-server/src/world/overload.rs
+@@ -261,6 +261,9 @@ impl Regulator {
+ pub(crate) struct MemoryRelief {
+     /// Chunks the view distance is lowered by.
+     lowered: u8,
++    /// The view distance memory allowed when a setting went to it or below: what a higher
++    /// setting starts from again.
++    allowed: Option<u8>,
+     /// Ticks since the last change.
+     since_change: u32,
+     /// Starts lowered and holds while the world is empty.
+@@ -324,6 +327,7 @@ impl MemoryRelief {
+         self.since_change = self.since_change.saturating_add(1);
+         let (Some(percent), Some(limit)) = (rules.memory_percent.get(), limit) else {
+             // Switched off: the whole view distance at once.
++            self.allowed = None;
+             return (std::mem::take(&mut self.lowered) > 0).then_some(view_distance);
+         };
+         let most = view_distance.saturating_sub(rules.min_view_distance);
+@@ -335,6 +339,7 @@ impl MemoryRelief {
+             return None;
+         }
+         let held = held()?;
++        let limit = crate::budget::live_limit(limit, held.own);
+         let high = limit / 100 * u64::from(percent);
+         // The code in use has to stay in memory next to the server's own, but the room above
+         // the share is there for it: it counts only beyond half that room (like the server's
+@@ -376,6 +381,20 @@ impl MemoryRelief {
+         None
+     }
+ 
++    /// The world's own view distance goes from `old` to `new`: the distance to use. Memory
++    /// pressure holds it at what it allowed, also when a lower setting hid that meanwhile.
++    fn rebase(&mut self, old: u8, new: u8) -> u8 {
++        let allowed = if self.lowered > 0 {
++            Some(old.saturating_sub(self.lowered))
++        } else {
++            self.allowed
++        };
++        let held = allowed.map_or(new, |distance| distance.min(new));
++        self.lowered = new - held;
++        self.allowed = allowed.filter(|distance| *distance >= new);
++        held
++    }
++
+     /// Sets the chunks the view distance is lowered by and starts the waits anew.
+     fn change(&mut self, view_distance: u8, most: u8, lowered: u8) -> u8 {
+         self.lowered = lowered.min(most);
+@@ -435,14 +454,9 @@ impl super::ServerWorld {
+     /// Sets the world's own view distance (`World.setViewDistance`). While memory pressure
+     /// keeps it lower, it stays at most at that lower distance until the relief steps.
+     pub(crate) fn set_rule_view_distance(&mut self, distance: u8) {
+-        let now = u8::try_from(self.level.chunks.settings().view_distance).unwrap_or(distance);
+-        let relieved = now < self.rule_view_distance;
++        let held = self.memory_relief.rebase(self.rule_view_distance, distance);
+         self.rule_view_distance = distance;
+-        self.set_view_distance(if relieved {
+-            distance.min(now)
+-        } else {
+-            distance
+-        });
++        self.set_view_distance(held);
+     }
+ 
+     /// Sets the world's own simulation distance (`World.setSimulationDistance`). While the
+@@ -466,6 +480,25 @@ mod tests {
+ 
+     use super::*;
+ 
++    /// A lower setting (a hot phone) hides what memory pressure took; the setting back up, the
++    /// view goes to what memory allowed, not to the whole distance.
++    #[test]
++    fn memory_relief_outlasts_a_lower_setting() {
++        let mut relief = MemoryRelief {
++            lowered: 5,
++            ..MemoryRelief::default()
++        };
++        assert_eq!(relief.rebase(12, 4), 4);
++        assert_eq!((relief.lowered, relief.allowed), (0, Some(7)));
++        assert_eq!(relief.rebase(4, 12), 7);
++        assert_eq!((relief.lowered, relief.allowed), (5, None));
++        // Without pressure every setting applies as it is.
++        let mut calm = MemoryRelief::default();
++        assert_eq!(calm.rebase(8, 4), 4);
++        assert_eq!(calm.rebase(4, 8), 8);
++        assert_eq!((calm.lowered, calm.allowed), (0, None));
++    }
++
+     /// The tiny memory tier starts at `min-view-distance` and gives chunks back only while
+     /// players are in the world; otherwise the relief starts at the whole view distance.
+     #[test]
 diff --git a/crates/soulshale-storage/src/files.rs b/crates/soulshale-storage/src/files.rs
 index 9183016..b486905 100644
 --- a/crates/soulshale-storage/src/files.rs
@@ -191,6 +948,683 @@ index 87bc829..10c021e 100644
      drop(file);
      let _ = fs::remove_file(tmp);
      result?;
+diff --git a/crates/soulshale-world/src/chunks/checkpoint.rs b/crates/soulshale-world/src/chunks/checkpoint.rs
+index 370d585..9cf9152 100644
+--- a/crates/soulshale-world/src/chunks/checkpoint.rs
++++ b/crates/soulshale-world/src/chunks/checkpoint.rs
+@@ -276,14 +276,26 @@ impl Chunks {
+         // Relights applied while waiting changed chunks too.
+         self.start_save_round(None);
+         let pending = self.save.take_round();
+-        let mut captured = Vec::with_capacity(pending.len());
+-        self.with_system(|system, world| {
+-            for pos in pending {
+-                captured.extend(world.capture(pos, system));
+-            }
+-        });
+-        self.save.submit(&captured, true);
+-        // Every encode job submits its records first, so the commit covers them.
++        // Nothing changes a chunk while the owner is in here and no job is left that could, so
++        // the parts are captured as one. After a long flight the records of all chunks at once
++        // would wait in memory for a disk slower than the encoders.
++        for part in pending.chunks(FLUSH_PART) {
++            let mut captured = Vec::with_capacity(part.len());
++            self.with_system(|system, world| {
++                for &pos in part {
++                    captured.extend(world.capture(pos, system));
++                }
++            });
++            self.save.submit(&captured, true);
++            drop(captured);
++            // Every encode job submits its records first, so the commit covers them. Records the
++            // disk refuses leave the backlog too: a full disk does not hold this up.
++            self.wait_until(|chunks, _| {
++                chunks.save.is_idle()
++                    && chunks.slots.store.backlog() <= chunks.settings.save.max_backlog
++            });
++        }
++        // Without a changed chunk: the saves that were under way.
+         self.wait_until(|chunks, _| chunks.save.is_idle());
+         let round = self.save.finish_round(self.tick);
+         self.wait_until(|chunks, _| chunks.save.finished >= round);
+@@ -330,6 +342,9 @@ impl Chunks {
+     // --- Chunk and block access ----------------------------------------------------------
+ }
+ 
++/// Chunks captured at once by a flush ([`Chunks::save_all`]): a fraction of a second of encoding.
++pub(super) const FLUSH_PART: usize = 1024;
++
+ /// Runs `job(0)`, …, `job(n - 1)`, possibly on several threads, and returns when all are done.
+ pub type Fork<'a> = dyn Fn(usize, &(dyn Fn(usize) + Sync)) + Sync + 'a;
+ 
+diff --git a/crates/soulshale-world/src/chunks/reads.rs b/crates/soulshale-world/src/chunks/reads.rs
+index 852f361..a3438e1 100644
+--- a/crates/soulshale-world/src/chunks/reads.rs
++++ b/crates/soulshale-world/src/chunks/reads.rs
+@@ -203,7 +203,13 @@ impl Chunks {
+             let id = self.insert_ticket(pos, FULL_LEVEL, TicketShape::Square);
+             self.unknown.insert(pos, (id, AtomicBool::new(true)));
+         }
+-        if !self.run_blocking(true, |c, _| c.is_full_at(pos)) {
++        // The tick waits for this chunk: its work goes before the views of the players.
++        let urgent = self.system.as_mut().map(|system| system.urge(pos));
++        let loaded = self.run_blocking(true, |c, _| c.is_full_at(pos));
++        if let (Some(system), Some(before)) = (self.system.as_mut(), urgent) {
++            system.end_urge(before);
++        }
++        if !loaded {
+             log::error!(
+                 "Couldn't load chunk {}, {} in {} synchronously",
+                 pos.x,
+diff --git a/crates/soulshale-world/src/chunks/save_pipeline.rs b/crates/soulshale-world/src/chunks/save_pipeline.rs
+index eb1acd7..dacfb4d 100644
+--- a/crates/soulshale-world/src/chunks/save_pipeline.rs
++++ b/crates/soulshale-world/src/chunks/save_pipeline.rs
+@@ -8,7 +8,7 @@
+ use std::collections::VecDeque;
+ use std::io;
+ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+-use std::sync::{Arc, Mutex, PoisonError};
++use std::sync::{Arc, Mutex, PoisonError, Weak};
+ 
+ use soulshale_base::ChunkPos;
+ use soulshale_base::hash::FxHashMap;
+@@ -22,6 +22,9 @@ use super::{
+     Snapshot, job_priority,
+ };
+ 
++/// The priority of encode jobs that run before generation.
++const FIRST: u32 = 0;
++
+ /// The newest encode job (its token) whose record of each kind a chunk's pending snapshots
+ /// submitted: a job that runs after a newer one skips the records that one already wrote.
+ #[derive(Default)]
+@@ -85,6 +88,21 @@ impl Drop for InFlight {
+     }
+ }
+ 
++/// A started encode job until a worker takes it. The pool may hold it twice, at its own
++/// priority and at a save point's ([`SavePipeline::submit_group`]): it runs once.
++type Waiting = Mutex<Option<(EncodeJob, InFlight)>>;
++
++fn run_waiting(waiting: &Waiting) {
++    let job = waiting
++        .lock()
++        .unwrap_or_else(PoisonError::into_inner)
++        .take();
++    if let Some((job, counted)) = job {
++        job.run();
++        drop(counted);
++    }
++}
++
+ /// A save round: chunks changed before it started, captured from the ticks' remaining time.
+ #[derive(Default)]
+ struct SaveRound {
+@@ -113,6 +131,10 @@ pub(super) struct SavePipeline {
+     submit_order: Arc<Mutex<()>>,
+     /// Encode jobs whose records are not submitted yet.
+     encode_jobs: usize,
++    /// Those started behind all generation, for the next save point to bring forward.
++    behind: Vec<Weak<Waiting>>,
++    /// Heap bytes of the snapshots started behind generation since the last save point.
++    behind_bytes: usize,
+     /// Heap bytes of the unloaded chunks in `encoding` (their only copy).
+     unloaded_bytes: usize,
+     /// Unloaded chunks whose records could not be encoded: saved again with the next round.
+@@ -162,6 +184,8 @@ impl SavePipeline {
+             encoding: FxHashMap::default(),
+             submit_order: Arc::default(),
+             encode_jobs: 0,
++            behind: Vec::new(),
++            behind_bytes: 0,
+             unloaded_bytes: 0,
+             unsaved_unloaded: Vec::new(),
+             round_jobs: 0,
+@@ -202,15 +226,38 @@ impl SavePipeline {
+         }
+     }
+ 
+-    fn start(&self, priority: u32, job: EncodeJob) {
+-        let counted = InFlight::new(&self.fence);
+-        self.slots.executor.spawn(
+-            priority,
+-            Box::new(move || {
+-                job.run();
+-                drop(counted);
+-            }),
+-        );
++    fn start(&mut self, priority: u32, job: EncodeJob) {
++        let bytes = job.bytes;
++        // The snapshots of save rounds take memory as well: they keep the versions of chunks that
++        // generation has replaced since. Once those behind it reach the limit, the rest goes first.
++        let priority = if self.behind_bytes > self.settings.max_unsaved_unloaded {
++            FIRST
++        } else {
++            priority
++        };
++        let waiting = Arc::new(Mutex::new(Some((job, InFlight::new(&self.fence)))));
++        if priority != FIRST {
++            self.behind_bytes += bytes;
++            if self.behind.len() > 2 * self.encode_jobs + 64 {
++                self.behind.retain(|job| job.strong_count() > 0);
++            }
++            self.behind.push(Arc::downgrade(&waiting));
++        }
++        self.slots
++            .executor
++            .spawn(priority, Box::new(move || run_waiting(&waiting)));
++    }
++
++    /// Puts the started encode jobs no worker took yet ahead of generation.
++    fn bring_forward(&mut self) {
++        self.behind_bytes = 0;
++        for waiting in std::mem::take(&mut self.behind) {
++            if let Some(waiting) = waiting.upgrade() {
++                self.slots
++                    .executor
++                    .spawn(FIRST, Box::new(move || run_waiting(&waiting)));
++            }
++        }
+     }
+ 
+     /// The version of a chunk being saved, which a load must take.
+@@ -436,7 +483,11 @@ impl SavePipeline {
+ 
+     /// [`SavePipeline::submit`] of a joint save point's last changes: before generation, in
+     /// jobs of a fixed number of chunks (sizing them would read every chunk on the tick).
++    /// The point is published only once every earlier encode job submitted its records too
++    /// ([`SaveFence::drained`]), so they come forward with it: behind generation they waited
++    /// as long as players kept exploring, and no point was published meanwhile.
+     pub(super) fn submit_group(&mut self, chunks: &[Snapshot]) {
++        self.bring_forward();
+         self.encode(chunks, true, true, false);
+     }
+ 
+@@ -465,7 +516,7 @@ impl SavePipeline {
+         let urgent = first || (!round && self.unloaded_bytes > self.settings.max_unsaved_unloaded);
+         let per_job = self.slots.codec.chunks_per_job().max(1);
+         let priority = if urgent {
+-            job_priority(0, 0, 0)
++            FIRST
+         } else {
+             job_priority(MAX_LEVEL + 1 + NOT_URGENT, MAX_LEVEL + 1, 0)
+         };
+@@ -481,6 +532,7 @@ impl SavePipeline {
+                 }
+                 let chunk = &chunks[end].chunk;
+                 let size = chunk.chunk.heap_bytes()
++                    + chunk.generation_heap_bytes()
+                     + chunk.extra.as_ref().map_or(0, |b| b.len())
+                     + chunk.entities.iter().map(|b| b.len()).sum::<usize>()
+                     + chunk
+@@ -500,6 +552,7 @@ impl SavePipeline {
+             start = end;
+             let job = EncodeJob {
+                 batch: batch.to_vec(),
++                bytes,
+                 submitted: submitted.to_vec(),
+                 round,
+                 order: Arc::clone(&self.submit_order),
+@@ -525,6 +578,8 @@ impl SavePipeline {
+ /// One encode job: a batch of snapshots turned into records and submitted.
+ struct EncodeJob {
+     batch: Vec<Snapshot>,
++    /// Heap bytes of the batch (0 for a joint save point's, which never wait).
++    bytes: usize,
+     submitted: Vec<Arc<Submitted>>,
+     round: bool,
+     order: Arc<Mutex<()>>,
+@@ -541,6 +596,7 @@ impl EncodeJob {
+     fn run(self) {
+         let EncodeJob {
+             batch,
++            bytes: _,
+             submitted,
+             round,
+             order,
+diff --git a/crates/soulshale-world/src/chunks/settings.rs b/crates/soulshale-world/src/chunks/settings.rs
+index d73a6cd..368f1ec 100644
+--- a/crates/soulshale-world/src/chunks/settings.rs
++++ b/crates/soulshale-world/src/chunks/settings.rs
+@@ -93,9 +93,9 @@ pub struct SaveSettings {
+     /// Bytes of saves waiting for IO above which no more saves are queued: chunks stay loaded
+     /// and rounds pause (`storage.max-pending-writes`).
+     pub max_backlog: usize,
+-    /// Bytes of unloaded chunks waiting to be encoded above which their encode jobs run before
+-    /// generation: otherwise generation that never catches up (explorers on one core) starves
+-    /// them, and every unloaded chunk stays in memory whole (#324).
++    /// Bytes of unloaded chunks and of save rounds' snapshots waiting to be encoded above which
++    /// their encode jobs run before generation: otherwise generation that never catches up
++    /// (explorers on few cores) starves them, and every one of them stays in memory whole (#324).
+     pub max_unsaved_unloaded: usize,
+ }
+ 
+diff --git a/crates/soulshale-world/src/chunks/step_tests.rs b/crates/soulshale-world/src/chunks/step_tests.rs
+index ccf76c9..49548cf 100644
+--- a/crates/soulshale-world/src/chunks/step_tests.rs
++++ b/crates/soulshale-world/src/chunks/step_tests.rs
+@@ -2,16 +2,18 @@
+ //! that may have become ready to be sent.
+ 
+ use std::collections::VecDeque;
++use std::sync::atomic::{AtomicUsize, Ordering};
+ use std::sync::{Arc, Mutex};
+ 
+ use soulshale_base::{BlockPos, ChunkPos};
+ use soulshale_chunk::light::ChunkLight;
+ use soulshale_chunk::slots::{
+-    ChunkGenerator, ChunkStatus, LightEngine, Neighbours, NullCodec, NullStore, ProtoChunk,
+-    WorldInfo,
++    ChunkGenerator, ChunkStatus, LightEngine, MemoryStore, Neighbours, NullCodec, NullStore,
++    ProtoChunk, WorldInfo,
+ };
++use soulshale_chunk::store::{ChunkStore, CompletionTarget, Priority, StoreOp, Token};
+ 
+-use crate::chunks::{ChunkSettings, ChunkSlots, Chunks, Executor};
++use crate::chunks::{ChunkSettings, ChunkSlots, Chunks, Executor, InlineExecutor, SaveSettings};
+ 
+ /// Empty chunks, every step a no-op.
+ pub(super) struct Blank(pub(super) WorldInfo);
+@@ -677,13 +679,19 @@ impl Ranked {
+     }
+ }
+ 
+-/// A save round's snapshot of a new chunk (its blocks) waits behind the urgent unload
+-/// snapshot that writes only its entities (a pregeneration without players). Until the
+-/// round's job submitted the blocks, the store holds entities without terrain: a load must
+-/// still take the chunk from the save pipeline, else it is refused as torn and the
+-/// pregeneration waits for it forever (#1763).
+-#[test]
+-fn a_reload_between_two_saves_of_a_chunk_takes_the_newest_snapshot() {
++/// An empty world (view distance 6) on a [`Ranked`] pool, with its store.
++fn ranked_world() -> (Chunks, Arc<Ranked>, Arc<MemoryStore>) {
++    let (pool, store) = (Arc::default(), Arc::default());
++    let chunks = world_on(
++        Arc::clone(&pool) as _,
++        Arc::clone(&store) as _,
++        SaveSettings::default(),
++    );
++    (chunks, pool, store)
++}
++
++/// An empty world (view distance 6) on `executor` that saves into `store`.
++fn world_on(executor: Arc<dyn Executor>, store: Arc<dyn ChunkStore>, save: SaveSettings) -> Chunks {
+     soulshale_chunk::facts::install_vanilla(&[], &[], 1);
+     let info = WorldInfo {
+         dimension: "minecraft:overworld".to_owned(),
+@@ -696,21 +704,31 @@ fn a_reload_between_two_saves_of_a_chunk_takes_the_newest_snapshot() {
+         default_biome: 0,
+         air: 0,
+     };
+-    let pool = Arc::new(Ranked::default());
+     let slots = ChunkSlots {
+-        store: Arc::new(soulshale_chunk::slots::MemoryStore::default()),
++        store,
+         codec: Arc::new(NullCodec),
+         generator: Arc::new(Blank(info.clone())),
+         light: Arc::new(NoLight),
+-        executor: pool.clone(),
++        executor,
+     };
+     let settings = ChunkSettings {
+         view_distance: 6,
+         simulation_distance: 6,
+         max_jobs: 4,
++        save,
+         ..ChunkSettings::default()
+     };
+-    let mut chunks = Chunks::new(info, settings, slots);
++    Chunks::new(info, settings, slots)
++}
++
++/// A save round's snapshot of a new chunk (its blocks) waits behind the urgent unload
++/// snapshot that writes only its entities (a pregeneration without players). Until the
++/// round's job submitted the blocks, the store holds entities without terrain: a load must
++/// still take the chunk from the save pipeline, else it is refused as torn and the
++/// pregeneration waits for it forever (#1763).
++#[test]
++fn a_reload_between_two_saves_of_a_chunk_takes_the_newest_snapshot() {
++    let (mut chunks, pool, _) = ranked_world();
+     let pos = ChunkPos::new(0, 0);
+     let ticket = chunks.add_ticket(pos, super::FULL_LEVEL);
+     for _ in 0..20_000 {
+@@ -741,11 +759,7 @@ fn a_reload_between_two_saves_of_a_chunk_takes_the_newest_snapshot() {
+     );
+     // Loaded again before the round's job ran (it has the lowest priority, every other job
+     // runs): the newest snapshot, not torn records.
+-    let round = super::job_priority(
+-        super::MAX_LEVEL + 1 + super::NOT_URGENT,
+-        super::MAX_LEVEL + 1,
+-        0,
+-    );
++    let round = behind_generation();
+     let ticket = chunks.add_ticket(pos, super::FULL_LEVEL);
+     for _ in 0..20 {
+         pool.run_below(round);
+@@ -758,3 +772,237 @@ fn a_reload_between_two_saves_of_a_chunk_takes_the_newest_snapshot() {
+     assert!(chunks.is_loaded_full(pos), "loaded from the save pipeline");
+     chunks.remove_ticket(ticket);
+ }
++
++/// Jobs run only when the waiting thread helps out, most urgent first.
++#[derive(Default)]
++struct Helping(Ranked);
++
++impl Executor for Helping {
++    fn spawn(&self, priority: u32, job: Box<dyn FnOnce() + Send>) {
++        self.0.spawn(priority, job);
++    }
++
++    fn help(&self) -> bool {
++        let job = {
++            let mut queue = self.0.0.lock().unwrap();
++            let next = (0..queue.len()).min_by_key(|&i| queue[i].0);
++            next.map(|i| queue.remove(i).1)
++        };
++        let Some(job) = job else {
++            return false;
++        };
++        job();
++        true
++    }
++}
++
++/// The tick stands still while it waits for a chunk: that chunk goes before the view of a
++/// player, whose chunks were queued first.
++#[test]
++fn a_chunk_the_tick_waits_for_goes_before_the_views() {
++    soulshale_chunk::facts::install_vanilla(&[], &[], 1);
++    let info = WorldInfo {
++        dimension: "minecraft:overworld".to_owned(),
++        dir: std::env::temp_dir(),
++        min_y: 0,
++        height: 16,
++        seed: 0,
++        has_sky_light: true,
++        biomes: Arc::from(["minecraft:plains".to_owned()]),
++        default_biome: 0,
++        air: 0,
++    };
++    let slots = ChunkSlots {
++        store: Arc::new(soulshale_chunk::slots::MemoryStore::default()),
++        codec: Arc::new(NullCodec),
++        generator: Arc::new(Blank(info.clone())),
++        light: Arc::new(NoLight),
++        executor: Arc::new(Helping::default()),
++    };
++    let settings = ChunkSettings {
++        view_distance: 8,
++        simulation_distance: 6,
++        max_jobs: 4,
++        ..ChunkSettings::default()
++    };
++    let mut chunks = Chunks::new(info, settings, slots);
++    let _view = chunks.add_ticket(ChunkPos::new(0, 0), super::FULL_LEVEL - 8);
++    for _ in 0..3 {
++        chunks.tick();
++    }
++    let awaited = ChunkPos::new(60, 0);
++    assert!(chunks.load_now(awaited));
++    assert!(chunks.is_full(awaited));
++    let in_view = (-8..=8).flat_map(|x| (-8..=8).map(move |z| ChunkPos::new(x, z)));
++    let ready = in_view.filter(|pos| chunks.is_full(*pos)).count();
++    assert!(ready < 17 * 17 / 2, "{ready} chunks of the view went first");
++}
++
++/// The priority of a save round's encode jobs: behind all generation.
++fn behind_generation() -> u32 {
++    super::job_priority(
++        super::MAX_LEVEL + 1 + super::NOT_URGENT,
++        super::MAX_LEVEL + 1,
++        0,
++    )
++}
++
++/// A joint save point is published once every encode job started before it submitted its
++/// records. While players explored, generation kept the save rounds' jobs waiting, so no
++/// point was published for over a minute and `save-all flush` had to write every new chunk.
++#[test]
++fn a_joint_save_point_does_not_wait_behind_generation() {
++    use soulshale_chunk::store::{Completion, DimensionId, RecordKey, StoreResult};
++    let (mut chunks, pool, store) = ranked_world();
++    let fence = Arc::new(crate::chunks::SaveFence::default());
++    chunks.share_save_fence(Arc::clone(&fence));
++    let _ticket = chunks.add_ticket(ChunkPos::new(0, 0), 30);
++    let area = || (-3..=3).flat_map(|x| (-3..=3).map(move |z| ChunkPos::new(x, z)));
++    for _ in 0..20_000 {
++        pool.run_below(u32::MAX);
++        chunks.tick();
++        if area().all(|pos| chunks.is_loaded_full(pos)) && pool.0.lock().unwrap().is_empty() {
++            break;
++        }
++    }
++    assert!(area().all(|pos| chunks.is_loaded_full(pos)));
++    let written = || {
++        let (to, inbox) = CompletionTarget::channel();
++        let ops: Vec<_> = area()
++            .map(|pos| StoreOp::Meta(RecordKey::chunk(DimensionId(0), pos)))
++            .collect();
++        let asked = ops.len();
++        store.submit(Token(0), ops, Priority::Background, to);
++        (0..asked)
++            .filter(|_| {
++                matches!(
++                    inbox.recv(),
++                    Ok(Completion::Op {
++                        result: StoreResult::Meta(_),
++                        ..
++                    })
++                )
++            })
++            .count()
++    };
++    chunks.save_all(false);
++    chunks.autosave_step(std::time::Duration::from_secs(1));
++    // Generation keeps the workers busy: they take none of the round's jobs.
++    pool.run_below(behind_generation());
++    assert_eq!((written(), fence.drained()), (0, false));
++
++    assert!(chunks.begin_group(&|n, job| (0..n).for_each(job)));
++    fence.hold();
++    pool.run_below(behind_generation());
++    assert!(fence.drained(), "the point still waits for a round's job");
++    assert_eq!(written(), area().count());
++    fence.release();
++    chunks.finish_group();
++    // The jobs' own places in the pool are empty now.
++    pool.run_below(u32::MAX);
++    chunks.tick();
++    assert_eq!(written(), area().count());
++}
++
++/// The snapshots of save rounds keep chunk versions that generation has replaced since. Once
++/// those behind generation take more than the memory limit, the next ones are encoded before it.
++#[test]
++fn save_rounds_above_the_memory_limit_go_before_generation() {
++    let left_behind = |max_unsaved_unloaded| {
++        let pool = Arc::new(Ranked::default());
++        let save = SaveSettings {
++            max_unsaved_unloaded,
++            ..SaveSettings::default()
++        };
++        let mut chunks = world_on(Arc::clone(&pool) as _, Arc::new(NullStore), save);
++        let pos = ChunkPos::new(0, 0);
++        let _ticket = chunks.add_ticket(pos, 30);
++        for _ in 0..20_000 {
++            pool.run_below(u32::MAX);
++            chunks.tick();
++            if chunks.is_loaded_full(pos) && pool.0.lock().unwrap().is_empty() {
++                break;
++            }
++        }
++        assert!(chunks.is_loaded_full(pos));
++        chunks.save_all(false);
++        chunks.autosave_step(std::time::Duration::from_secs(1));
++        // Generation keeps the workers busy: they take no job behind it.
++        pool.run_below(behind_generation());
++        pool.0.lock().unwrap().len()
++    };
++    assert!(left_behind(usize::MAX) > 1, "one job tells nothing");
++    assert_eq!(left_behind(0), 1, "jobs behind generation");
++}
++
++/// A store whose disk takes one record each time its backlog is asked for.
++#[derive(Default)]
++struct SlowDisk {
++    taken: MemoryStore,
++    waiting: Mutex<VecDeque<(Token, StoreOp, CompletionTarget)>>,
++    /// The most records that waited at once.
++    most: AtomicUsize,
++}
++
++impl SlowDisk {
++    fn take(&self, records: usize) -> usize {
++        let mut waiting = self.waiting.lock().unwrap();
++        for _ in 0..records.min(waiting.len()) {
++            if let Some((token, op, to)) = waiting.pop_front() {
++                self.taken.submit(token, vec![op], Priority::Background, to);
++            }
++        }
++        waiting.len()
++    }
++}
++
++impl ChunkStore for SlowDisk {
++    fn submit(&self, token: Token, ops: Vec<StoreOp>, priority: Priority, to: CompletionTarget) {
++        if matches!(ops[..], [StoreOp::Get(_) | StoreOp::Meta(_), ..]) {
++            return self.taken.submit(token, ops, priority, to);
++        }
++        let mut waiting = self.waiting.lock().unwrap();
++        waiting.extend(ops.into_iter().map(|op| (token, op, to.clone())));
++        self.most.fetch_max(waiting.len(), Ordering::Relaxed);
++    }
++
++    fn cancel(&self, _: Token) {}
++
++    fn commit(&self, round: u64, to: CompletionTarget) {
++        self.take(usize::MAX);
++        to.post_commit(round, Ok(()));
++    }
++
++    fn backlog(&self) -> usize {
++        self.take(1)
++    }
++}
++
++/// A stopping world hands a slow disk its chunks in parts: their records do not all wait in
++/// memory at once, and every one is written when the save returns.
++#[test]
++fn a_flush_waits_for_a_slow_disk_between_its_parts() {
++    let store = Arc::new(SlowDisk::default());
++    let save = SaveSettings {
++        max_backlog: 100,
++        ..SaveSettings::default()
++    };
++    let mut chunks = world_on(Arc::new(InlineExecutor), Arc::clone(&store) as _, save);
++    for x in [0, 40] {
++        chunks.add_ticket(ChunkPos::new(x, 0), super::FULL_LEVEL - 6);
++    }
++    for _ in 0..1000 {
++        chunks.tick();
++        if chunks.pending_full() == 0 {
++            break;
++        }
++    }
++    let (changed, ..) = chunks.save_state();
++    let part = super::checkpoint::FLUSH_PART;
++    assert!(changed > 2 * part, "{changed} chunks are too few");
++    chunks.save_all(true);
++    assert_eq!(store.waiting.lock().unwrap().len(), 0, "records left");
++    let most = store.most.load(Ordering::Relaxed);
++    assert!(most <= part + 100, "{most} records waited at once");
++    assert_eq!(chunks.save_state(), (0, None, 0));
++}
+diff --git a/crates/soulshale-world/src/chunks/stored.rs b/crates/soulshale-world/src/chunks/stored.rs
+index 01ecc0e..aef10c2 100644
+--- a/crates/soulshale-world/src/chunks/stored.rs
++++ b/crates/soulshale-world/src/chunks/stored.rs
+@@ -215,6 +215,7 @@ impl Chunks {
+     ) {
+         let now = self.tick;
+         let mut save = Vec::new();
++        let mut gone = ready.clone();
+         for pos in ready {
+             self.unload_candidates.remove(&pos);
+             let Some(mut holder) = self.holders.remove(pos) else {
+@@ -264,7 +265,16 @@ impl Chunks {
+                 self.dead.chunk(chunk);
+             }
+         }
+-        self.idle.unloaded += system.unload(save_allowed, &mut save, self);
++        self.idle.unloaded += system.unload(save_allowed, &mut save, &mut gone, self);
++        if !gone.is_empty() {
++            // On the pool: a tick must not wait for a lock of the generator, which a worker of
++            // lower priority may hold.
++            let generator = Arc::clone(&self.slots.generator);
++            self.slots.executor.spawn(
++                job_priority(0, 0, 0),
++                Box::new(move || generator.unloaded(&gone)),
++            );
++        }
+         // A pregeneration (or plugins' chunk requests) without players unloads chunks as fast
+         // as it generates them and no generation step is awaited: encoded first, they never
+         // pile up in memory behind it.
+diff --git a/crates/soulshale-world/src/chunks/system/mod.rs b/crates/soulshale-world/src/chunks/system/mod.rs
+index 3f4fe75..29c60ec 100644
+--- a/crates/soulshale-world/src/chunks/system/mod.rs
++++ b/crates/soulshale-world/src/chunks/system/mod.rs
+@@ -658,11 +658,13 @@ impl ChunkSystem {
+     }
+ 
+     /// Unloads the unneeded chunks below full whose time came; their unsaved records go into
+-    /// `save`, the waiters parked on them check again. Returns how many unloaded.
++    /// `save`, their positions into `gone`, the waiters parked on them check again. Returns how
++    /// many unloaded.
+     pub(super) fn unload(
+         &mut self,
+         save_allowed: bool,
+         save: &mut Vec<Snapshot>,
++        gone: &mut Vec<ChunkPos>,
+         port: &mut impl LivePort,
+     ) -> usize {
+         let now = port.tick();
+@@ -688,6 +690,7 @@ impl ChunkSystem {
+                 continue;
+             };
+             unloaded += 1;
++            gone.push(pos);
+             self.recent_unloads.unloaded(now, pos);
+             if let Some(chunk) = holder.chunk.as_ref() {
+                 self.waste.unloaded_unfinished += 1;
+diff --git a/crates/soulshale-world/src/chunks/system/order.rs b/crates/soulshale-world/src/chunks/system/order.rs
+index 778307d..575e3ab 100644
+--- a/crates/soulshale-world/src/chunks/system/order.rs
++++ b/crates/soulshale-world/src/chunks/system/order.rs
+@@ -57,6 +57,23 @@ impl ChunkSystem {
+         }
+     }
+ 
++    /// Adds the chunk a tick waits for, with what its generation needs, to the urgent areas;
++    /// returns the areas before, for [`Self::end_urge`].
++    pub(in crate::chunks) fn urge(&mut self, pos: ChunkPos) -> Vec<(ChunkPos, u8)> {
++        let before = self.urgent.clone();
++        let area = (pos, u8::try_from(RADIUS_AROUND_FULL).unwrap_or(u8::MAX));
++        if !before.contains(&area) {
++            self.urgent.push(area);
++            self.promote_queued(area);
++        }
++        before
++    }
++
++    /// The tick no longer waits: the urgent areas are those from before [`Self::urge`].
++    pub(in crate::chunks) fn end_urge(&mut self, before: Vec<(ChunkPos, u8)>) {
++        self.urgent = before;
++    }
++
+     /// Gives the chunks queued without urgency in `area` (centre, reach) their urgent place
+     /// in the queue ([`ChunkSystem::set_urgent`]).
+     fn promote_queued(&mut self, (center, reach): (ChunkPos, u8)) {
 diff --git a/crates/soulshale-worldgen/src/blocks.rs b/crates/soulshale-worldgen/src/blocks.rs
 index 3c4ce77..2e5e81b 100644
 --- a/crates/soulshale-worldgen/src/blocks.rs
@@ -213,6 +1647,231 @@ index 3c4ce77..2e5e81b 100644
          }
      }
      Ok(state)
+diff --git a/crates/soulshale-worldgen/src/slot.rs b/crates/soulshale-worldgen/src/slot.rs
+index 38c2166..d3cee03 100644
+--- a/crates/soulshale-worldgen/src/slot.rs
++++ b/crates/soulshale-worldgen/src/slot.rs
+@@ -12,9 +12,11 @@
+ //! saves it: `structures` (`starts` with their pieces, `References`) and the `entities` that
+ //! generation added. Starts are shared between the chunks they reach, and pieces remember what
+ //! they did while they were placed, so the generator keeps every start it made (or regenerated
+-//! for a chunk from storage; starts are a function of the seed) by chunk.
++//! for a chunk from storage; starts are a function of the seed) by chunk. Starts whose pieces
++//! remember nothing go with their chunk.
+ 
+ use soulshale_base::jcast;
++use std::collections::hash_map::Entry;
+ use std::sync::{Arc, Mutex, PoisonError};
+ 
+ use rustc_hash::FxHashMap;
+@@ -859,6 +861,17 @@ impl ChunkGenerator for VanillaChunkGenerator {
+         *self.kept_starts() = FxHashMap::default();
+     }
+ 
++    fn unloaded(&self, chunks: &[ChunkPos]) {
++        let mut kept = self.kept_starts();
++        for pos in chunks {
++            if let Entry::Occupied(starts) = kept.entry(*pos)
++                && starts.get().iter().all(|(_, start)| start.is_repeatable())
++            {
++                starts.remove();
++            }
++        }
++    }
++
+     fn tables_in_memory(&self) -> bool {
+         self.terrain.is_built()
+     }
+@@ -1272,3 +1285,69 @@ impl VanillaChunkGenerator {
+         into_finished
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use serde_json::json;
++
++    use super::*;
++    use crate::DimensionSpec;
++    use crate::test_support::packs;
++
++    /// The starts of an unloaded chunk go and come back the same from its record, but those with
++    /// a piece that remembers how it was placed stay.
++    #[test]
++    fn starts_go_with_their_chunk_unless_a_piece_remembers() {
++        let source = json!({"type": "minecraft:multi_noise", "preset": "minecraft:overworld"});
++        let spec = DimensionSpec {
++            noise_settings: "minecraft:overworld",
++            biome_source: &source,
++            min_y: -64,
++            height: 384,
++            has_sky_light: true,
++        };
++        let terrain = TerrainGenerator::new(packs(), spec, 372).expect("generator");
++        let world = WorldInfo {
++            dimension: "minecraft:overworld".to_owned(),
++            dir: std::path::PathBuf::new(),
++            min_y: -64,
++            height: 384,
++            seed: 372,
++            has_sky_light: true,
++            biomes: Arc::from([]),
++            default_biome: 0,
++            air: 0,
++        };
++        let generator = VanillaChunkGenerator::new(terrain, world);
++        let tags = |starts: &ChunkStarts| {
++            starts
++                .iter()
++                .map(|(structure, start)| (*structure, start.create_tag()))
++                .collect::<Vec<_>>()
++        };
++        let (mut gone, mut stayed) = (0, 0);
++        for pos in (0..64).flat_map(|x| (0..64).map(move |z| ChunkPos::new(x, z))) {
++            let mut chunk = generator.new_chunk(pos);
++            generator.generate(
++                ChunkStatus::StructureStarts,
++                std::slice::from_mut(&mut chunk),
++                &mut Neighbours::new(&mut []),
++            );
++            let Some(starts) = generator.kept_starts().get(&pos).cloned() else {
++                continue;
++            };
++            generator.unloaded(&[pos]);
++            if generator.kept_starts().contains_key(&pos) {
++                assert!(!starts.iter().all(|(_, start)| start.is_repeatable()));
++                stayed += 1;
++                continue;
++            }
++            gone += 1;
++            // As the chunk comes from storage: its tags without the generation state.
++            chunk.status = ChunkStatus::StructureStarts;
++            chunk.generation = None;
++            assert_eq!(tags(&generator.starts_of(&chunk)), tags(&starts), "{pos:?}");
++        }
++        assert!(gone > 0 && stayed > 0, "{gone} gone, {stayed} stayed");
++    }
++}
+diff --git a/crates/soulshale-worldgen/src/structure/start.rs b/crates/soulshale-worldgen/src/structure/start.rs
+index 06a3fe7..ec91dd2 100644
+--- a/crates/soulshale-worldgen/src/structure/start.rs
++++ b/crates/soulshale-worldgen/src/structure/start.rs
+@@ -29,6 +29,8 @@ pub struct StructureStart {
+     /// `getBoundingBox()`: computed once from the pieces as generated (Vanilla caches it on
+     /// first use, which is the `structure_references` stage, before any piece is placed).
+     bounding_box: BoundingBox,
++    /// See [`Self::is_repeatable`].
++    repeatable: bool,
+     pieces: Mutex<Vec<Box<dyn StructurePiece>>>,
+ }
+ 
+@@ -44,11 +46,13 @@ impl StructureStart {
+         adjust: impl FnOnce(BoundingBox) -> BoundingBox,
+     ) -> Option<Self> {
+         let bounding_box = adjust(create_bounding_box(&pieces)?);
++        let repeatable = pieces.iter().all(|piece| piece.pool_element().is_some());
+         Some(Self {
+             structure,
+             chunk_pos,
+             references: AtomicI32::new(references),
+             bounding_box,
++            repeatable,
+             pieces: Mutex::new(pieces),
+         })
+     }
+@@ -68,6 +72,13 @@ impl StructureStart {
+         self.bounding_box
+     }
+ 
++    /// Whether the start made again from the seed is this one whatever was placed of it: placing
++    /// pool elements changes nothing in them, other pieces may settle their height or remember
++    /// their chests.
++    pub fn is_repeatable(&self) -> bool {
++        self.repeatable
++    }
++
+     /// `getReferences()`.
+     pub fn references(&self) -> i32 {
+         self.references.load(Ordering::Relaxed)
+diff --git a/crates/soulshale-worldgen/src/template/mod.rs b/crates/soulshale-worldgen/src/template/mod.rs
+index 55a661e..c4dbb55 100644
+--- a/crates/soulshale-worldgen/src/template/mod.rs
++++ b/crates/soulshale-worldgen/src/template/mod.rs
+@@ -170,4 +170,28 @@ mod tests {
+                 .unwrap_or_else(|e| panic!("{}: {e}", entry.id));
+         }
+     }
++
++    /// An outline answers what the pools read of a template like the whole one, and keeps
++    /// nothing of its blocks.
++    #[test]
++    fn outlines_keep_the_size_and_the_jigsaw_blocks() {
++        let (whole, outlines) = (
++            StructureTemplateManager::new(packs()),
++            StructureTemplateManager::new(packs()),
++        );
++        let mut jigsaws = 0;
++        for id in whole.list_templates().expect("list templates") {
++            let template = whole.get_or_create(&id).expect("template");
++            let outline = outlines.outline(&id).expect("outline");
++            assert_eq!(outline.size(), template.size(), "{id}");
++            assert_eq!(outline.palettes().len(), template.palettes().len(), "{id}");
++            for (palette, full) in outline.palettes().iter().zip(template.palettes()) {
++                assert!(palette.is_empty(), "{id}: an outline keeps blocks");
++                let (own, full) = (palette.jigsaws(), full.jigsaws());
++                assert_eq!(format!("{own:?}"), format!("{full:?}"), "{id}");
++                jigsaws += own.len();
++            }
++        }
++        assert!(jigsaws > 1000, "only {jigsaws} jigsaw blocks");
++    }
+ }
+diff --git a/crates/soulshale-worldgen/src/template/structure.rs b/crates/soulshale-worldgen/src/template/structure.rs
+index 48143c9..071c3b8 100644
+--- a/crates/soulshale-worldgen/src/template/structure.rs
++++ b/crates/soulshale-worldgen/src/template/structure.rs
+@@ -208,6 +208,16 @@ impl Palette {
+         }
+     }
+ 
++    /// The palette of an outline: its jigsaw blocks as [`Self::jigsaws`] gives them. Their block
++    /// entity data is not needed again and takes most of the memory of the outlines, which stay.
++    fn into_outline(self) -> Self {
++        self.jigsaws();
++        Palette {
++            blocks: Blocks::Wide(Vec::new()),
++            jigsaws: self.jigsaws,
++        }
++    }
++
+     /// `blocks()`.
+     pub fn blocks(&self) -> impl ExactSizeIterator<Item = BlockRef<'_>> + Clone + '_ {
+         let (packed, nbts, wide): (&[PackedBlock], &[Compound], &[StructureBlockInfo]) =
+@@ -489,8 +499,8 @@ impl StructureTemplate {
+         Self::load_filtered(tag, false)
+     }
+ 
+-    /// [`Self::load`]; `outline` keeps only the size and the jigsaw blocks of each palette (in
+-    /// the same order as the full template, so [`Palette::jigsaws`] is the same), no entities.
++    /// [`Self::load`]; `outline` keeps only the size and [`Palette::jigsaws`] of each palette (in
++    /// the same order as the full template), no blocks and no entities.
+     fn load_filtered(tag: &Compound, outline: bool) -> Self {
+         let [sx, sy, sz] = int_list(tag, "size");
+         let blocks: Vec<&Compound> = compounds(tag.get("blocks")).collect();
+@@ -686,7 +696,12 @@ impl StructureTemplate {
+                 })
+             })
+             .collect();
+-        Palette::new(build_info_list(infos))
++        let palette = Palette::new(build_info_list(infos));
++        if outline {
++            palette.into_outline()
++        } else {
++            palette
++        }
+     }
+ 
+     /// Reads a gzip compressed template file (`NbtIo.readCompressed` + [`Self::load`]).
 diff --git a/crates/soulshale/src/alloc.rs b/crates/soulshale/src/alloc.rs
 index fe58850..95609ce 100644
 --- a/crates/soulshale/src/alloc.rs
@@ -278,3 +1937,19 @@ index 3958e93..f09d649 100644
  }
  
  /// Ctrl-C and SIGTERM, installed before the server starts.
+diff --git a/docs/architecture/server-and-config.md b/docs/architecture/server-and-config.md
+index dc0f663..eca762c 100644
+--- a/docs/architecture/server-and-config.md
++++ b/docs/architecture/server-and-config.md
+@@ -140,7 +140,10 @@ the embedder's defaults through `Config::adapt_default`, values it fixes by assi
+   pool, and the writer's marker (`FileWriter::publish_when`) takes the records of every
+   encode job started before the cut ahead of later jobs. Until then the shared
+   `SaveFence` keeps the worlds' new encode jobs back, so no later record joins the group;
+-  synchronous saves wait for it. The cut serializes the block entities and entities whose
++  synchronous saves wait for it. Save rounds encode behind chunk generation, up to 1/32 of the
++  memory limit of snapshots (at most 64 MiB); the cut brings their jobs still waiting in the
++  pool forward to its own priority, so exploring players never hold up its publication.
++  The cut serializes the block entities and entities whose
+   items, chunk membership or riding changed on the compute pool and writes them back in order;
+   record rounds before it write the rest ([journal cut](journal-cut.md)). Chunks still being
+   generated hold nothing

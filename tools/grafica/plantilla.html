@@ -16,7 +16,7 @@ h1{font-size:76px;line-height:.95;margin:0 0 14px;text-wrap:balance}
 h2{font-size:38px;line-height:1;margin:0}.ap header p{margin:0;color:var(--tinta2);font-size:15px}
 .rej{display:grid;grid-template-columns:minmax(186px,1.15fr) repeat(4,minmax(150px,1fr));gap:8px}
 .pj{display:flex;flex-direction:column;justify-content:flex-end;gap:7px;padding:0 12px 4px}
-.pj b{font-size:27px;line-height:1}.pj .cab{display:flex;flex-wrap:wrap;gap:3px;width:92px}
+.pj b{font-size:27px;line-height:1}.pj .cab{display:flex;flex-wrap:wrap;gap:3px;width:92px}.pj .gentio{gap:2px;width:150px}
 .fila svg{flex:none}.fila{display:flex;gap:13px;align-items:center;padding:10px 6px 10px 0}
 .fila strong{display:block;font-size:17px;line-height:1.2}.fila small{display:block;color:var(--tinta2);font-size:13.5px;line-height:1.35;margin-top:3px}
 .c{background:var(--panel2);border-radius:9px;padding:12px 12px 12px;display:flex;flex-direction:column;gap:9px;outline:0;cursor:default;text-align:left;border:0;color:inherit;font:inherit}
@@ -47,6 +47,7 @@ html.chat{--fondo:transparent;--panel:var(--card,#161d2e);--panel2:var(--muted,#
 .chat .pend{padding:12px 16px}.chat .sello{font-size:19px}.chat .duelo{gap:16px}.chat .duelo h3{font-size:13px}.chat .b{grid-template-columns:58px 1fr;font-size:13px;gap:7px}.chat .b u{height:16px}.chat .pie,.chat details{font-size:12.5px}
 @media (max-width:560px){.chat .rej{grid-template-columns:1fr 1fr}.chat .pj{display:none}.chat .fila{grid-column:1/-1}.chat .duelo{grid-template-columns:1fr}.chat .c .j{display:block}}
 .imagen details{display:none}.imagen .hoja{min-height:100vh}
+.chat .pj .gentio{width:100%;gap:1px}.chat .gentio svg{width:7px;height:7px}
 @media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 </style></head><body><main class="hoja" id="h"></main><div id="nota" role="status"></div>
 <script>
@@ -54,27 +55,27 @@ const D=@@DATOS@@;
 if(location.hash==='#imagen')document.documentElement.classList.add('imagen');   // en la imagen no se puede abrir la tabla
 const N='http://www.w3.org/2000/svg',el=(t,a={},...h)=>{const e=document.createElement(t);for(const k in a)k==='class'?e.className=a[k]:e.setAttribute(k,a[k]);h.flat().forEach(x=>x!=null&&e.append(x));return e};
 // dibujos de pixeles hechos a mano: cada letra es un color
-const pix=(filas,col,t)=>{const w=filas[0].length,h=filas.length,s=document.createElementNS(N,'svg');s.setAttribute('viewBox',`0 0 ${w} ${h}`);s.setAttribute('width',w*t);s.setAttribute('height',h*t);s.setAttribute('shape-rendering','crispEdges');s.setAttribute('aria-hidden','true');filas.forEach((f,y)=>[...f].forEach((c,x)=>{if(col[c]){const r=document.createElementNS(N,'rect');r.setAttribute('x',x);r.setAttribute('y',y);r.setAttribute('width',1.02);r.setAttribute('height',1.02);r.setAttribute('fill',col[c]);s.append(r)}}));return s};
+const pix=(filas,col,t)=>{const w=filas[0].length,h=filas.length,s=document.createElementNS(N,'svg');s.setAttribute('viewBox',`0 0 ${w} ${h}`);s.setAttribute('width',w*t);s.setAttribute('height',h*t);s.setAttribute('shape-rendering','crispEdges');s.setAttribute('aria-hidden','true');filas.forEach((f,y)=>{for(let x=0,n;x<w;x+=n){const c=f[x];n=1;while(f[x+n]===c)n++;if(!col[c])continue;const r=document.createElementNS(N,'rect');r.setAttribute('x',x);r.setAttribute('y',y);r.setAttribute('width',n+.02);r.setAttribute('height',1.02);r.setAttribute('fill',col[c]);s.append(r)}});return s};
 const F=['.XX.XX.','XLXXXXX','XXXXXXX','.XXXXO.','..XXO..','...O...'],V={X:'var(--cora)',L:'var(--coraL)',O:'var(--coraO)'},Z={X:'var(--vacio)',L:'var(--vacio)',O:'var(--vacio)'};
 const cora=(q,t)=>q>=1?pix(F,V,t):q<=0?pix(F,Z,t):pix(F.map(f=>[...f].map((c,x)=>c==='.'?'.':x<4?c:c.toLowerCase()).join('')),{...V,x:'var(--vacio)',l:'var(--vacio)',o:'var(--vacio)'},t);
 const corazones=(tps,t=2.15)=>{const m=Math.round(tps),d=el('div',{class:'co',role:'img','aria-label':`${m} de 20 TPS`});for(let i=0;i<10;i++)d.append(cora((m-2*i)/2,t));return d};
-const cab=()=>pix(['HHHHHHHH','HHHHHHHH','HSSSSSSH','SSSSSSSS','SWASSAWS','SSSNNSSS','SSBBBBSS','SSSBBSSS'],{H:'#5b3d28',S:'#d9a07c',W:'#ffffff',A:'#3a5bd0',N:'#b87a5a',B:'#8b5340'},2);
+const cab=t=>pix(['HHHHHHHH','HHHHHHHH','HSSSSSSH','SSSSSSSS','SWASSAWS','SSSNNSSS','SSBBBBSS','SSSBBSSS'],{H:'#5b3d28',S:'#d9a07c',W:'#ffffff',A:'#3a5bd0',N:'#b87a5a',B:'#8b5340'},t);
 const DIB={hierba:[['GGGGGGGG','gGGgGGGg','TgTTgTgT','TTtTTTTT','TTTTtTTT','tTTTTTtT','TTTtTTTT','TTTTTTtT'],{G:'#79c24c',g:'#5a9a36',T:'#8a5f3d',t:'#6e4a2e'}],
  llave:[['.SS..SS.','.S....S.','.SS..SS.','..SSSS..','...SS...','...SS...','..SssS..','...SS...'],{S:'#c9d2e3',s:'#8390ab'}],
  sol:[['..OOOO..','.OYYYYO.','OYYWWYYO','OYWWWWYO','OYWWWWYO','OYYWWYYO','.OYYYYO.','..OOOO..'],{O:'#e8671c',Y:'#ffb52e',W:'#fff0b8'}]};
-const num=(x,d=0)=>x.toLocaleString('es-ES',{maximumFractionDigits:d,useGrouping:true}),mb=x=>x>=1000?num(x/1000,1)+' GB':num(x)+' MB',estado=t=>t>=19.5?'fluido':t>=15?'se juega':t>=10?'lento':'muy lento';
+const num=(x,d=0)=>x.toLocaleString('es-ES',{maximumFractionDigits:d,useGrouping:true}),mb=x=>x>=1000?num(x/1000,1)+' GB':num(x)+' MB',estado=(t,ms)=>t>=19.5?(ms>40?'al límite':'fluido'):t>=15?'se juega':t>=10?'lento':'muy lento';
 const nota=document.getElementById('nota'),h=document.getElementById('h');
 const ver=(e,c)=>{nota.replaceChildren(el('b',{},`${num(c.tps,1)} TPS`),el('div',{},`${c.j} jugadores`),el('div',{},`${num(c.ms,1)} ms por ciclo (límite: 50)`),el('div',{},`${mb(c.ram)} de RAM`),c.cpu?el('div',{},`${num(c.cpu/100,1)} núcleos ocupados`):null);nota.classList.add('si');const r=e.currentTarget.getBoundingClientRect(),n=nota.getBoundingClientRect();nota.style.left=Math.max(8,Math.min(innerWidth-n.width-8,r.left+r.width/2-n.width/2))+'px';nota.style.top=(r.top-n.height-8>4?r.top-n.height-8:r.bottom+8)+'px'},fuera=()=>nota.classList.remove('si');
 h.append(el('h1',{},D.titulo),el('p',{class:'bajo'},D.bajada),el('div',{class:'clave'},el('span',{},cora(1,2.15),'2 TPS. Los 10 corazones son 20: el juego va fluido'),el('span',{},(()=>{const x=el('div',{class:'xp',style:'width:96px'});for(let i=0;i<16;i++)x.append(el('i',i<9?{class:'on'}:{}));return x})(),'RAM que gasta, de la que el aparato tiene libre')));
 for(const a of D.aparatos){
   if(a.pendiente){h.append(el('section',{class:'ap pend'},el('header',{},el('h2',{},a.nombre),el('p',{},a.detalle),el('span',{class:'sello'},a.pendiente))));continue}
-  const js=D.jugadores,r=el('div',{class:'rej'}); r.append(el('div')); for(const j of js){const c=el('div',{class:'cab'});for(let i=0;i<j;i++)c.append(cab());r.append(el('div',{class:'pj'},c,el('b',{},`${j} jugadores`)))}
+  const js=a.jugadores||D.jugadores,muchos=Math.max(...js)>10,r=el('div',{class:'rej'}); r.append(el('div')); for(const j of js){const c=el('div',{class:muchos?'cab gentio':'cab'});for(let i=0;i<j;i++)c.append(cab(muchos?1:2));r.append(el('div',{class:'pj'},c,el('b',{},`${j} jugadores`)))}
   for(const f of a.filas){const [q,w]=DIB[f.dibujo];r.append(el('div',{class:'fila'},pix(q,w,5),el('div',{},el('strong',{},f.mods),el('small',{},f.servidor))));
     for(const j of js){const c=(f.v||[]).find(x=>x.j===j);if(!c){r.append(el('div',{class:'c'},el('span',{class:'m'},'sin medir')));continue}
       const x=el('div',{class:'xp',role:'img','aria-label':`${mb(c.ram)} de ${mb(a.libre)} libres`});const k=Math.max(1,Math.round(c.ram/a.libre*16));for(let i=0;i<16;i++)x.append(el('i',i<k?{class:'on'}:{}));
-      const b=el('div',{class:'c',tabindex:0},el('span',{class:'j'},`${j} jugadores`),el('div',{class:'t'},el('span',{class:'n'},num(Math.round(c.tps))),el('i',{},'TPS'),el('em',{},estado(c.tps))),corazones(c.tps),x,(()=>{const m=el('div',{class:'m'});m.append(el('b',{},mb(c.ram)),' de RAM');return m})());
+      const b=el('div',{class:'c',tabindex:0},el('span',{class:'j'},`${j} jugadores`),el('div',{class:'t'},el('span',{class:'n'},num(Math.round(c.tps))),el('i',{},'TPS'),el('em',{},estado(c.tps,c.ms))),corazones(c.tps),x,(()=>{const m=el('div',{class:'m'});m.append(el('b',{},mb(c.ram)),' de RAM');return m})());
       b.addEventListener('pointerenter',e=>ver(e,c));b.addEventListener('focus',e=>ver(e,c));b.addEventListener('pointerleave',fuera);b.addEventListener('blur',fuera);r.append(b)}}
-  h.append(el('section',{class:'ap'},el('header',{},el('h2',{},a.nombre),el('p',{},a.detalle)),r));
+  h.append(el('section',{class:'ap'},el('header',{},el('h2',{},a.nombre),el('p',{},a.detalle)),r,a.nota?el('p',{class:'pie',style:'margin:14px 0 0'},a.nota):null));
 }
 if(D.duelo){const s=el('div',{class:'duelo'});for(const m of D.duelo.medidas){const mx=Math.max(m.normal,m.nuestro),v=x=>`${num(x,1)} ${m.unidad}`;s.append(el('div',{},el('h3',{},m.nombre),...[['Oficial',m.normal,''],['JS-Craft',m.nuestro,' nos']].map(([n,x,k])=>{const u=el('u');u.style.width=`calc((100% - 74px)*${x/mx})`;return el('div',{class:'b'+k},el('span',{},n),el('div',{},u,el('b',{},v(x))))})))}h.append(el('section',{class:'ap'},el('header',{},el('h2',{},D.duelo.titulo),el('p',{},D.duelo.detalle)),s,D.duelo.nota?el('p',{class:'pie',style:'margin:14px 0 0'},D.duelo.nota):null))}
 const t=el('table',{},el('tr',{},...['Aparato','Mods','Jugadores','TPS','ms por ciclo','RAM','Núcleos'].map(x=>el('th',{},x))));for(const a of D.aparatos)for(const f of a.filas||[])for(const c of f.v||[])t.append(el('tr',{},...[a.nombre,f.mods,c.j,num(c.tps,1),num(c.ms,1),mb(c.ram),c.cpu?num(c.cpu/100,1):'–'].map(x=>el('td',{},String(x)))));

@@ -16,13 +16,17 @@ import dev.jowy05.jscraft.model.ActivityEvent
 import dev.jowy05.jscraft.model.BossBarState
 import dev.jowy05.jscraft.model.ConsoleLine
 import dev.jowy05.jscraft.model.DeviceTelemetry
+import dev.jowy05.jscraft.model.DirectState
 import dev.jowy05.jscraft.model.HealthCheckItem
 import dev.jowy05.jscraft.model.HealthStatus
 import dev.jowy05.jscraft.model.IpBanRecord
+import dev.jowy05.jscraft.model.LagInfo
+import dev.jowy05.jscraft.model.OutsideAccess
 import dev.jowy05.jscraft.model.PlayerPosition
 import dev.jowy05.jscraft.model.PlayerRecord
 import dev.jowy05.jscraft.model.PowerCostEstimate
 import dev.jowy05.jscraft.model.ServerConfig
+import dev.jowy05.jscraft.model.ServerKind
 import dev.jowy05.jscraft.model.ServerRuntimeState
 import dev.jowy05.jscraft.model.ServerStatus
 import dev.jowy05.jscraft.model.SuggestionResult
@@ -49,6 +53,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 class ServerManager(
     private val context: Context,
@@ -67,6 +73,8 @@ class ServerManager(
         val process: Process,
         val stdin: BufferedWriter,
         val startedAtMs: Long,
+        /** Por dónde se habla con él: `@nombre` en Soulshale y un archivo en los servidores con mods. */
+        val socket: String,
         var pid: Int = -1,
         /** Sondeo y consultas rápidas. */
         @Volatile var controlClient: ControlSocketClient? = null,
@@ -74,8 +82,35 @@ class ServerManager(
         @Volatile var commandClient: ControlSocketClient? = null,
         /** Guardar, copiar y exportar: pueden tardar minutos. */
         @Volatile var bulkClient: ControlSocketClient? = null,
+        @Volatile var direct: DirectAccess? = null,
+        /** Mira si se sigue llegando por un puerto que ya no debería estar abierto. */
+        @Volatile var guard: DirectAccess? = null,
+        /** Uno a uno: abrir y cerrar a los de fuera. */
+        val outsideLock: Any = Any(),
+        /** Los que están dentro y han entrado desde fuera de casa. */
+        val outsiders: MutableSet<String> = ConcurrentHashMap.newKeySet(),
+        /** La última dirección que se le ha pedido al servicio del túnel. */
+        @Volatile var askedName: String = TunnelNames.forEngine(config.tunnelName),
+        /** La dirección del túnel que hoy no le han querido dar. */
+        @Volatile var refusedName: String? = null,
+        /** El túnel puede estar abierto, o intentándolo. El motor lo abre al arrancar, menos sin comprobar las cuentas y sin haberlo aceptado. */
+        @Volatile var tunnelAsked: Boolean = config.tunnelEnabled && (config.onlineMode || config.tunnelConfirmOffline),
+        /** Minecraft dice que ha terminado de arrancar un poco antes de dejar entrar a nadie. */
+        @Volatile var doorOpen: Boolean = false,
+        val knocking: AtomicBoolean = AtomicBoolean(false),
+        /** Jugadores que se han anunciado y aún no están en el mundo. */
+        val arriving: AtomicInteger = AtomicInteger(0),
+        /** Se está parando para volver a encenderlo. */
+        @Volatile var restarting: Boolean = false,
+        /** Minecraft ha dicho que no puede arrancar, pero su proceso no se ha cerrado. */
+        @Volatile var startFailed: Boolean = false,
         @Volatile var reachedOnline: Boolean = false,
         @Volatile var pregenPausedByHeat: Boolean = false,
+        val lag: LagTracker = LagTracker(),
+        /** Memoria que se le dio al arrancar: el tope del móvil es para todos los servidores juntos. */
+        val budgetMb: Int = 0,
+        /** La primera muestra del histórico se guarda con los TPS medidos, no con unos supuestos. */
+        @Volatile var firstSampleDue: Boolean = true,
         @Volatile var panicWorking: Boolean = false,
         /** Nombres que solo ha visto el sondeo: el motor los lista antes de que estén en el mundo. */
         @Volatile var seenOnlyByPoll: Set<String> = emptySet(),
@@ -84,7 +119,7 @@ class ServerManager(
         @Volatile var manualStop: Boolean = false,
         @Volatile var emergencyStopping: Boolean = false,
         /** Sondeos seguidos sin respuesta; con el proceso vivo significa que el motor se ha colgado. */
-        var silentPolls: Int = 0,
+        @Volatile var silentPolls: Int = 0,
         @Volatile var killedAsHung: Boolean = false,
         @Volatile var thermalThrottled: Boolean = false,
         @Volatile var nightModeActive: Boolean = false,
@@ -94,7 +129,9 @@ class ServerManager(
         @Volatile var warned15m: Boolean = false,
         @Volatile var warned5m: Boolean = false,
         @Volatile var warned1m: Boolean = false
-    )
+    ) {
+        val hasMods: Boolean get() = config.kind == ServerKind.MODS
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     // Un error en una tarea auxiliar no puede cerrar la app: se llevaría por delante el servidor.
@@ -111,8 +148,14 @@ class ServerManager(
     private val running = ConcurrentHashMap<String, RunningInstance>()
     /** Servidores reservados entre pulsar «Iniciar» y tener el proceso: evita dos motores a la vez. */
     private val starting = ConcurrentHashMap.newKeySet<String>()
+    /** Se pulsó «Detener» mientras se descargaba lo que hace falta para los mods. */
+    private val cancelledStarts = ConcurrentHashMap.newKeySet<String>()
+    /** Los que ya se han encendido desde que se abrió la app. */
+    private val startedHere = ConcurrentHashMap.newKeySet<String>()
     private val pendingRestarts = ConcurrentHashMap<String, ScheduledFuture<*>>()
     private val stateLock = Any()
+    /** Servidores cuyo último cambio está de camino a la pantalla. */
+    private val telling = ConcurrentHashMap.newKeySet<String>()
     private val crashHistory = ConcurrentHashMap<String, ArrayDeque<Long>>()
     private val dischargeSamplesMa = ArrayDeque<Int>()
     private var dischargeTrackStartMs = 0L
@@ -133,10 +176,10 @@ class ServerManager(
 
     private val timeFmt = ThreadLocal.withInitial { SimpleDateFormat("HH:mm", Locale.getDefault()) }
     // Un jugador Bedrock puede llamarse «.Nombre-ab12»: vale cualquier ASCII visible salvo separadores.
+    private val playerNameRegex = Regex(PLAYER_NAME)
     private val joinedRegex = Regex("""^(?:($PLAYER_NAME)\[[^\]]+\]\s+logged in|($PLAYER_NAME)\s+joined the game$)""")
     private val leftRegex = Regex("""^(?:($PLAYER_NAME)\s+lost connection:|($PLAYER_NAME)\s+left the game$)""")
     private val listUuidPairRegex = Regex("""($PLAYER_NAME)\s*\([0-9a-fA-F-]{32,36}\)""")
-    private val logPrefixRegex = Regex("""^\[\d{2}:\d{2}:\d{2}\]\s*\[[^\]]+\]:\s*""")
 
     init {
         // También durante «reiniciando en 5 s»: nadie debe reservar sus ficheros justo entonces.
@@ -159,24 +202,58 @@ class ServerManager(
         )
     }
 
+    /** Lo que hay que dejar listo en la carpeta de un servidor antes de encenderlo. */
+    @Volatile
+    var beforeStart: (ServerConfig) -> Unit = {}
+
+    /** Su dirección del túnel va con otra clave, y el motor solo la lee al arrancar. */
+    @Volatile
+    var needsOtherKey: (ServerConfig) -> Boolean = { false }
+
     fun hasRunningServers(): Boolean = running.isNotEmpty() || starting.isNotEmpty() || pendingRestarts.isNotEmpty()
 
-    fun activeServerIds(): List<String> = running.keys().toList()
+    /** Encendidos o a punto: con mods, la primera descarga dura minutos. */
+    fun activeServerIds(): List<String> = (running.keys + starting + pendingRestarts.keys).distinct()
+
+    /** Todos los parones desde que arrancó el servidor en marcha. */
+    fun lagTotals(serverId: String): LagInfo = running[serverId]?.lag?.total ?: LagInfo()
 
     /** Configuración con la que arrancó el servidor en marcha (los cambios esperan al reinicio). */
     fun runningConfig(serverId: String): ServerConfig? = running[serverId]?.config
 
     fun binaryFile(): File = File(context.applicationInfo.nativeLibraryDir, "libsoulshale.so")
 
+    /** Java, Minecraft y Fabric para los servidores con mods. */
+    val modsRuntime: ModsRuntime by lazy { ModsRuntime(context.filesDir, File(context.applicationInfo.nativeLibraryDir)) }
+
+    /** Un archivo de la APK que Java tiene que poder leer. Con cada arranque se pone el de esta versión. */
+    @Synchronized
+    private fun fromApk(name: String): File {
+        val file = File(context.filesDir, "puente/$name")
+        file.parentFile!!.mkdirs()
+        val tmp = File(file.parentFile, "nuevo.tmp")
+        context.assets.open(name).use { i -> tmp.outputStream().use { i.copyTo(it) } }
+        SafeFiles.moveReplacing(tmp, file)
+        return file
+    }
+
+    /** Memoria de Java para un servidor con mods; lo que ocupa el proceso es algo más. */
+    fun modsHeapMb(config: ServerConfig): Int {
+        if (!config.autoMemory) return config.manualMemoryMb
+        val tel = readDeviceTelemetry()
+        val given = running.filterKeys { it != config.id }.values.sumOf { it.budgetMb }
+        return ModsRuntime.recommendedHeapMb(tel.totalRamMb, tel.availRamMb, repository.countMods(repository.serverDir(config.id)), given)
+    }
+
     fun computeAutoMemoryBudgetMb(): Int {
         val tel = readDeviceTelemetry()
-        val reserve = if (tel.totalRamMb >= 5500) 1200 else 650
-        val usable = (tel.availRamMb - reserve).coerceAtLeast(256)
-        val count = (running.size + 1).coerceAtLeast(1)
-        return ((usable * 0.65) / count).toInt().coerceIn(256, 3072)
+        return DeviceTuning.memoryBudgetMb(tel.totalRamMb, tel.availRamMb, givenMb = running.values.sumOf { it.budgetMb })
     }
 
     fun startServer(serverId: String, safeMode: Boolean = false) {
+        // Si Android cerró la app con el servidor encendido, una lista blanca puesta desde el juego no llegó a guardarse aquí.
+        // En un reinicio sí se guardó, y lo que diga ahora la configuración se ha podido cambiar después.
+        if (!running.containsKey(serverId) && startedHere.add(serverId) && prefs.wasServerRunningServerId == serverId) repository.keepWhitelistOn(serverId)
         val config = repository.loadServer(serverId) ?: run {
             pendingRestarts.remove(serverId)?.cancel(false)
             stopServiceIfIdle()
@@ -184,6 +261,7 @@ class ServerManager(
         }
         val blocked = synchronized(repository.lifecycleLock) {
             if (running.containsKey(serverId) || !starting.add(serverId)) return
+            cancelledStarts.remove(serverId)
             pendingRestarts.remove(serverId)?.cancel(false)
             repository.busyReason(serverId).also { if (it != null) starting.remove(serverId) }
         }
@@ -200,27 +278,35 @@ class ServerManager(
             return
         }
         val dir = repository.serverDir(serverId)
-        val socketSpec = "@jscraft-$serverId"
+        val mods = config.kind == ServerKind.MODS
         val panic = repository.loadPanic(serverId).active
 
-        val budgetMb = if (config.autoMemory) computeAutoMemoryBudgetMb() else config.manualMemoryMb
+        val heapMb = if (mods) modsHeapMb(config) else 0
+        val budgetMb = when {
+            mods -> heapMb + ModsRuntime.overheadMb(repository.countMods(dir))
+            config.autoMemory -> computeAutoMemoryBudgetMb()
+            else -> config.manualMemoryMb
+        }
         val nowStr = nowTime()
+        val engineName = if (mods) "Minecraft con Fabric" else "Soulshale (${config.profile.key})"
         updateState(serverId) {
             ServerRuntimeState(
                 serverId = serverId,
                 status = ServerStatus.STARTING,
                 startPercent = 5,
-                startStep = "Iniciando Soulshale…",
+                startStep = if (mods) "Preparando el servidor…" else "Iniciando Soulshale…",
                 maxPlayers = config.maxPlayers,
                 panicModeActive = panic,
-                activityEvents = listOf(ActivityEvent(nowStr, "Iniciando servidor", "RAM máx. $budgetMb MiB", "start")),
-                consoleLines = listOf(ConsoleLine(nowStr, "Lanzando Soulshale (${config.profile.key}, $budgetMb MiB)…"))
+                activityEvents = listOf(ActivityEvent(nowStr, "Iniciando servidor", if (mods) "$heapMb MB para Java" else "RAM máx. $budgetMb MiB", "start")),
+                consoleLines = listOf(ConsoleLine(nowStr, "Lanzando $engineName con $budgetMb MiB…"))
             )
         }
 
         try {
-            repository.saveServer(config)
+            repository.ensureSharedCacheLink(dir)
             repository.writeEngineFiles(config)
+            // Arranca cerrado a los de fuera, y solo lo abre la entrada directa cuando ya está en línea.
+            repository.setHomeOnly(serverId, true)
             // Ensure foreground service is running
             context.startForegroundService(Intent(context, ServerService::class.java).apply {
                 action = ServerService.ACTION_START
@@ -246,27 +332,17 @@ class ServerManager(
 
         ioExec.execute {
             try {
-                val args = mutableListOf(bin.absolutePath, "run", "--dir", dir.absolutePath)
-                if (safeMode) args.add("--safeMode")
-
-                val pb = ProcessBuilder(args)
+                beforeStart(config)
+                repository.trimLogs(serverId)
+                val socketSpec = if (mods) File(dir, BRIDGE_SOCKET).absolutePath else "@jscraft-$serverId"
+                val pb = if (mods) modsProcess(serverId, config, dir, heapMb, socketSpec) else soulshaleProcess(config, bin, dir, budgetMb, socketSpec, safeMode)
                 pb.directory(dir)
                 pb.redirectErrorStream(true)
-                val env = pb.environment()
-                env["SOULSHALE_EULA"] = "true"
-                env["SOULSHALE_COLOR"] = "never"
-                env["SOULSHALE_ADMIN__CONTROL_SOCKET"] = socketSpec
-                env["SOULSHALE_PERFORMANCE__BUDGET__MEMORY"] = budgetMb.toString()
-                env["SOULSHALE_PERFORMANCE__BUDGET__CPU"] = "${config.computeThreads}.0"
-                env["SOULSHALE_UPDATES__CHECK"] = "false"
-                env["SOULSHALE_UPDATES__AUTO_UPDATE"] = "false"
-                env["HOME"] = dir.absolutePath
-                env["TMPDIR"] = context.cacheDir.absolutePath
 
                 val proc = pb.start()
                 val pid = extractPid(proc)
                 val stdin = BufferedWriter(OutputStreamWriter(proc.outputStream, Charsets.UTF_8))
-                val inst = RunningInstance(config, proc, stdin, System.currentTimeMillis(), pid)
+                val inst = RunningInstance(config, proc, stdin, System.currentTimeMillis(), socketSpec, pid, budgetMb = budgetMb)
                 running[serverId] = inst
                 starting.remove(serverId)
 
@@ -277,6 +353,8 @@ class ServerManager(
                     isDaemon = true
                     start()
                 }
+                // «Detener» ha llegado mientras se lanzaba el proceso.
+                if (cancelledStarts.remove(serverId)) stopServer(serverId)
 
                 // Schedule periodic state/control-socket polling
                 inst.pollTask = scheduler.scheduleWithFixedDelay(
@@ -293,10 +371,82 @@ class ServerManager(
                 )
             } catch (e: Exception) {
                 starting.remove(serverId)
-                failStart(serverId, "Error al iniciar: ${e.message}")
+                if (cancelledStarts.remove(serverId)) {
+                    failStart(serverId, "Inicio cancelado", ServerStatus.STOPPED)
+                    updateState(serverId) { it.copy(lastError = null) }
+                } else {
+                    failStart(serverId, if (e is java.io.IOException && mods) e.message ?: "Error al iniciar" else "Error al iniciar: ${e.message}")
+                }
                 stopServiceIfIdle()
             }
         }
+    }
+
+    private fun soulshaleProcess(config: ServerConfig, bin: File, dir: File, budgetMb: Int, socketSpec: String, safeMode: Boolean): ProcessBuilder {
+        val args = mutableListOf(bin.absolutePath, "run", "--dir", dir.absolutePath)
+        if (safeMode) args.add("--safeMode")
+        return ProcessBuilder(args).apply {
+            val env = environment()
+            env["SOULSHALE_EULA"] = "true"
+            env["SOULSHALE_COLOR"] = "never"
+            env["SOULSHALE_ADMIN__CONTROL_SOCKET"] = socketSpec
+            env["SOULSHALE_PERFORMANCE__BUDGET__MEMORY"] = budgetMb.toString()
+            env["SOULSHALE_PERFORMANCE__BUDGET__CPU"] = "${config.computeThreads}.0"
+            env["SOULSHALE_UPDATES__CHECK"] = "false"
+            env["SOULSHALE_UPDATES__AUTO_UPDATE"] = "false"
+            // Un plugin es un programa, y la app no los usa. Manda más que lo que diga el fichero.
+            env["SOULSHALE_PLUGINS__ENABLED"] = "false"
+            env["JSCRAFT_HOME_ONLY"] = repository.homeOnlyFile(config.id).absolutePath
+            env["HOME"] = dir.absolutePath
+            env["TMPDIR"] = context.cacheDir.absolutePath
+        }
+    }
+
+    /** La primera vez descarga Java y Minecraft, que son para todos los servidores con mods. Puede tardar minutos. */
+    private fun modsProcess(serverId: String, config: ServerConfig, dir: File, heapMb: Int, socketSpec: String): ProcessBuilder {
+        // Minecraft lo mira al final, después de minutos cargando mods.
+        if (portTaken(config.javaPort)) throw java.io.IOException("El puerto ${config.javaPort} ya lo usa otra app o servidor. Cámbialo en Conexión.")
+        val cancelled = { serverId in cancelledStarts }
+        if (!modsRuntime.isReady()) {
+            var last = 0L
+            modsRuntime.install(cancelled) { p ->
+                val now = System.currentTimeMillis()
+                if (now - last < 400 && p.done != p.total) return@install
+                last = now
+                val pct = if (p.total > 0) (p.done * 100 / p.total).toInt().coerceIn(0, 100) else -1
+                val text = if (pct >= 0) "${p.step} · $pct %" else p.step
+                updateState(serverId) { it.copy(startPercent = if (pct >= 0) 5 + pct / 2 else it.startPercent, startStep = text) }
+                ServerService.updateNotification(context, config.name, text)
+            }
+        }
+        if (cancelled()) throw java.io.IOException("Inicio cancelado")
+        File(socketSpec).delete()
+        // El mod de la app que contesta desde dentro del servidor.
+        val command = modsRuntime.command(dir, heapMb, fromApk("puente.jar")).toMutableList()
+        // Después del programa y de la carpeta de Java van las opciones.
+        command.addAll(
+            2, listOf(
+                "-Djsc.socket=$socketSpec",
+                "-Djsc.home=${repository.homeOnlyFile(serverId).absolutePath}",
+                "-Djsc.backup.minutes=${config.backupIntervalMin}",
+                "-Djsc.backup.keep=${config.backupKeep}",
+                // El Java que hay para Android es de agosto. Con esto, quien se meta en medio no puede hacerse pasar por Mojang: la lista de
+                // autoridades de hoy, y sin la versión de TLS que tiene el fallo (CVE-2026-114940).
+                "-Djavax.net.ssl.trustStore=${fromApk("java-cacerts").absolutePath}",
+                "-Djdk.tls.client.protocols=TLSv1.3"
+            )
+        )
+        return ProcessBuilder(command).apply { environment().putAll(modsRuntime.environment(dir, context.cacheDir)) }
+    }
+
+    private fun portTaken(port: Int): Boolean = try {
+        java.net.ServerSocket().use {
+            it.reuseAddress = true // las conexiones que se acaban de cerrar no cuentan
+            it.bind(InetSocketAddress(port))
+        }
+        false
+    } catch (_: java.io.IOException) {
+        true
     }
 
     private fun failStart(serverId: String, message: String, status: ServerStatus = ServerStatus.ERROR) {
@@ -311,22 +461,22 @@ class ServerManager(
     }
 
     /** Conexión propia para cada uso: el motor atiende en serie lo que llega por una misma conexión. */
-    private fun commandClient(serverId: String, inst: RunningInstance): ControlSocketClient? = synchronized(inst) {
+    private fun commandClient(inst: RunningInstance): ControlSocketClient? = synchronized(inst) {
         inst.commandClient?.takeIf { it.isConnected() }
-            ?: newClient(serverId)?.also { inst.commandClient = it }
+            ?: newClient(inst)?.also { inst.commandClient = it }
     }
 
-    private fun bulkClient(serverId: String, inst: RunningInstance): ControlSocketClient? = synchronized(inst) {
+    private fun bulkClient(inst: RunningInstance): ControlSocketClient? = synchronized(inst) {
         inst.bulkClient?.takeIf { it.isConnected() }
-            ?: newClient(serverId)?.also { inst.bulkClient = it }
+            ?: newClient(inst)?.also { inst.bulkClient = it }
     }
 
-    private fun newClient(serverId: String): ControlSocketClient? =
-        ControlSocketClient("@jscraft-$serverId", onEvent = {}, onDisconnect = {}).takeIf { it.connect() }
+    private fun newClient(inst: RunningInstance): ControlSocketClient? =
+        ControlSocketClient(inst.socket, onEvent = {}, onDisconnect = {}).takeIf { it.connect() }
 
     /** Ejecuta una orden sin mostrarla en la consola. Devuelve sus mensajes, o `null` si no contestó. */
     private fun quietCommand(inst: RunningInstance, line: String, timeoutMs: Long = 8000): List<String>? {
-        val resp = commandClient(inst.config.id, inst)
+        val resp = commandClient(inst)
             ?.request("run", mapOf("line" to line, "source" to "admin"), timeoutMs) ?: return null
         if (!resp.optBoolean("ok", false)) return listOf("Error: ${resp.optString("error")}")
         val arr = resp.optJSONArray("feedback") ?: return emptyList()
@@ -344,12 +494,13 @@ class ServerManager(
             val reader = BufferedReader(InputStreamReader(inst.process.inputStream, Charsets.UTF_8))
             while (true) {
                 val raw = reader.readLine() ?: break
-                handleLogLine(serverId, raw)
+                handleLogLine(serverId, raw.take(MAX_LOG_LINE))
             }
         } catch (_: Exception) {
         } finally {
             val code = try {
-                inst.process.waitFor()
+                // Con mods, a uno colgado se le deja guardar antes: si lo consigue sale con un 0, y no es una parada querida.
+                inst.process.waitFor().let { if (it == 0 && inst.killedAsHung) KILLED_EXIT_CODE else it }
             } catch (_: Exception) {
                 -1
             }
@@ -357,18 +508,27 @@ class ServerManager(
             inst.controlClient?.close()
             inst.commandClient?.close()
             inst.bulkClient?.close()
-            running.remove(serverId, inst)
+            // Antes de darlo por parado: si alguien lo enciende en ese momento, tiene que leer ya lo que cambió el motor.
             repository.syncWhitelistFromEngine(serverId, inst.config.whitelist)
+            running.remove(serverId, inst)
+            synchronized(inst) {
+                inst.direct?.stop()
+                inst.guard?.stop()
+            }
+            recordLastLags(serverId, inst)
             // El motor avisa «stopping» también cuando se cae: solo cuenta como parada la que se pidió.
             val wasStopping = inst.manualStop || inst.emergencyStopping
             val nowMs = System.currentTimeMillis()
-            val isScheduledRestart = code == SOULSHALE_RESTART_EXIT_CODE && !inst.manualStop && !inst.emergencyStopping
-            // `/stop` desde la consola o el juego también es una parada querida.
-            if (code == 0 && !inst.emergencyStopping && prefs.wasServerRunningServerId == serverId) {
+            val isScheduledRestart = inst.restarting || code == SOULSHALE_RESTART_EXIT_CODE && !inst.manualStop && !inst.emergencyStopping
+            // (De 128 en adelante lo mató una señal, casi siempre Android por falta de memoria: eso sí se reintenta.)
+            // Si un mod revienta al arrancar, Minecraft termina con un 0, como si se hubiera apagado bien.
+            val failedStart = !inst.reachedOnline && !wasStopping && !isScheduledRestart && (inst.startFailed || code in 1..127 || code == 0 && inst.hasMods)
+            // `/stop` desde la consola o el juego también es una parada querida. Y si con esos mods no arranca, no se va a volver a
+            // intentar cada vez que haya Wi-Fi: son minutos de procesador para acabar igual.
+            if ((code == 0 || failedStart && inst.hasMods) && !isScheduledRestart && !inst.emergencyStopping && prefs.wasServerRunningServerId == serverId) {
                 prefs.wasServerRunningServerId = null
             }
-            // (De 128 en adelante lo mató una señal, casi siempre Android por falta de memoria: eso sí se reintenta.)
-            val failedStart = !inst.reachedOnline && !wasStopping && code in 1..127 && !isScheduledRestart
+            val cleanStop = wasStopping || code == 0 && !failedStart
             val recentCrashes = recordAndCountCrashes(serverId, nowMs, !wasStopping && code != 0 && !isScheduledRestart)
             // Si nunca llegó a estar en línea es un ajuste o un puerto: reintentar no lo arregla.
             val willWatchdogRestart = !isScheduledRestart && !failedStart && shouldWatchdogRestart(
@@ -379,18 +539,22 @@ class ServerManager(
                 recentCrashCount = recentCrashes
             )
             val t = nowTime()
+            // Si lo ha matado Android, lo que diga el registro no es la causa.
+            val modsFailure = if (inst.hasMods && !cleanStop && !inst.killedAsHung && (code < 128 || inst.startFailed)) modsFailure(serverId) else null
             updateState(serverId) { st ->
                 val msg = when {
+                    inst.restarting -> "Reiniciando…"
                     isScheduledRestart -> "Reinicio de Soulshale en curso…"
                     inst.emergencyStopping -> "Apagado de emergencia por batería crítica"
-                    wasStopping || code == 0 -> "Servidor detenido"
+                    cleanStop -> "Servidor detenido"
+                    failedStart && inst.hasMods -> "No ha podido arrancar: ${modsFailure ?: startFailureReason(st.consoleLines, code)}"
                     failedStart -> "El motor no pudo arrancar: ${startFailureReason(st.consoleLines, code)}"
-                    willWatchdogRestart -> "${exitReason(code, inst.killedAsHung)} · reiniciando en 5 s ($recentCrashes/$WATCHDOG_MAX_RESTARTS)"
-                    else -> exitReason(code, inst.killedAsHung)
+                    willWatchdogRestart -> "${modsFailure ?: exitReason(code, inst.killedAsHung)} · reiniciando en 5 s ($recentCrashes/$WATCHDOG_MAX_RESTARTS)"
+                    else -> modsFailure ?: exitReason(code, inst.killedAsHung)
                 }
                 val newStatus = when {
                     isScheduledRestart || willWatchdogRestart -> ServerStatus.STARTING
-                    wasStopping || code == 0 -> ServerStatus.STOPPED
+                    cleanStop -> ServerStatus.STOPPED
                     else -> ServerStatus.ERROR
                 }
                 st.copy(
@@ -401,13 +565,17 @@ class ServerManager(
                     tunnelAddress = "",
                     tunnelRelayMs = -1,
                     tunnelCaptchaUrl = null,
+                    direct = null,
+                    leftOpen = false,
                     thermalThrottled = false,
                     nightModeActive = false,
                     shutdownAtMs = 0L,
                     idleShutdownMinutes = 0,
                     activeBossBar = BossBarState(),
+                    silentSinceMs = 0L,
+                    pregen = null,
                     crashRestartCount = if (willWatchdogRestart) recentCrashes else st.crashRestartCount,
-                    lastError = if (wasStopping || code == 0 || isScheduledRestart) null else msg,
+                    lastError = if (cleanStop || isScheduledRestart) null else msg,
                     activityEvents = (listOf(ActivityEvent(t, msg, kind = "stop")) + st.activityEvents).take(60),
                     consoleLines = (st.consoleLines + ConsoleLine(t, msg)).takeLast(250)
                 )
@@ -425,6 +593,20 @@ class ServerManager(
         }
     }
 
+    /** Un mod que falla deja cientos de líneas detrás de la que importa: se busca en el registro entero, no en la consola. */
+    private fun modsFailure(serverId: String): String? {
+        val log = File(repository.serverDir(serverId), "logs/latest.log")
+        val lines = try {
+            log.useLines { it.take(20_000).toList() }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val titles = repository.listMods(repository.serverDir(serverId)).filter { !it.file.name.endsWith(ServerRepository.MOD_OFF) }.associate { it.id to it.title }
+        // Lo que escriben los jugadores no puede explicar una caída.
+        val own = (lines + getState(serverId).consoleLines.map { it.text }).filterNot { isPlayerChatLogLine(it.replace(EngineLog.PREFIX, "")) }
+        return ModsLog.failure(own, titles)
+    }
+
     private fun recordAndCountCrashes(serverId: String, nowMs: Long, isCrash: Boolean): Int {
         val q = crashHistory.getOrPut(serverId) { ArrayDeque() }
         synchronized(q) {
@@ -437,22 +619,67 @@ class ServerManager(
     }
 
     private fun handleLogLine(serverId: String, raw: String) {
-        val clean = raw.replace(logPrefixRegex, "").trim()
+        val clean = raw.replace(EngineLog.PREFIX, "").trim()
         if (clean.isEmpty()) return
         val t = nowTime()
+        if (!EngineLog.isOwn(raw)) {
+            updateState(serverId) { it.copy(consoleLines = (it.consoleLines + ConsoleLine(t, clean)).takeLast(250)) }
+            return
+        }
         val isChat = isPlayerChatLogLine(clean)
 
-        val captcha = EngineLog.captchaUrl(clean)
-        val tunnelMatch = EngineLog.tunnelAddress(clean)
-        val tunnelEnded = EngineLog.tunnelEnded(clean)
+        // Del túnel solo se hace caso a lo que se ha pedido: con mods, un jugador puede colar en el registro una línea que lo parezca.
+        val tunnel = running[serverId]?.tunnelAsked == true
+        val captcha = if (tunnel) EngineLog.captchaUrl(clean) else null
+        val tunnelMatch = if (tunnel) EngineLog.tunnelAddress(clean) else null
+        val tunnelEnded = tunnel && EngineLog.tunnelEnded(clean)
         val joinedMatch = if (!isChat) joinedRegex.find(clean) else null
         val joined = joinedMatch?.groupValues?.getOrNull(1)?.ifEmpty { null }
             ?: joinedMatch?.groupValues?.getOrNull(2)?.ifEmpty { null }
         val leftMatch = if (!isChat) leftRegex.find(clean) else null
         val left = leftMatch?.groupValues?.getOrNull(1)?.ifEmpty { null }
             ?: leftMatch?.groupValues?.getOrNull(2)?.ifEmpty { null }
-        val relayMs = EngineLog.tunnelRelayMs(clean)
+        running[serverId]?.let { inst ->
+            if (left != null) inst.outsiders.remove(left)
+            val (name, ip) = (if (isChat) null else EngineLog.cameFrom(clean)) ?: return@let
+            // Sin cuentas, Minecraft admite cualquier signo en el nombre. Con algunos no se le vería en la app, ni se le podría echar desde ella.
+            if (!playerNameRegex.matches(name)) ioExec.execute {
+                repeat(ODD_NAME_ATTEMPTS) {
+                    quietCommand(inst, "kick ${target(name)} Ese nombre no vale en este servidor")
+                    Thread.sleep(AWAY_WAIT_MS)
+                }
+            }
+            if (!OutsideWorld.isOutside(ip)) return@let
+            inst.outsiders.add(name)
+            // Ya estaba llamando cuando se ha cerrado.
+            if (inst.direct == null && !inst.tunnelAsked) sendOutsidersAway(serverId, inst)
+        }
+        val relayMs = if (tunnel) EngineLog.tunnelRelayMs(clean) else null
+        if (tunnelMatch != null) ioExec.execute { repository.keepGivenAddress(serverId, tunnelMatch) }
+        // Hoy no se puede estrenar la suya: mejor con la que da el servicio que sin ninguna.
+        if (tunnel && EngineLog.noMoreNamesToday(clean)) running[serverId]?.let { inst ->
+            ioExec.execute {
+                synchronized(inst.outsideLock) {
+                    if (!inst.tunnelAsked) return@execute
+                    inst.refusedName = inst.askedName
+                    quietCommand(inst, "soulshale tunnel name")
+                    quietCommand(inst, if (inst.config.onlineMode) "soulshale tunnel on" else "soulshale tunnel on confirm")
+                }
+            }
+        }
+        // Minecraft lo escribe y termina; pero si un mod había dejado un hilo abierto, se queda ahí para siempre.
+        if (clean.startsWith("Failed to start the minecraft server")) running[serverId]?.takeIf { it.hasMods && !it.reachedOnline }?.let { inst ->
+            scheduler.schedule({
+                if (running[serverId] === inst) {
+                    inst.startFailed = true
+                    killEngine(inst)
+                }
+            }, FAILED_START_S, TimeUnit.SECONDS)
+        }
 
+        // Ha salido con otra dirección: el servicio la da a veces sin decir por qué no le da la suya. Volver a pedirla no sirve de nada.
+        val refused = if (tunnelMatch == null) null else running[serverId]?.askedName?.takeIf { it.isNotEmpty() && TunnelNames.address(it) != tunnelMatch }
+        if (refused != null) running[serverId]?.refusedName = refused
         updateState(serverId) { st ->
             var next = st.copy(
                 consoleLines = (st.consoleLines + ConsoleLine(t, clean)).takeLast(250)
@@ -464,6 +691,7 @@ class ServerManager(
                 next = next.copy(
                     tunnelAddress = tunnelMatch,
                     tunnelCaptchaUrl = null,
+                    tunnelProblem = if (refused == null) null else st.tunnelProblem ?: "El servicio no le ha dado esa dirección. De momento sale con otra.",
                     activityEvents = (listOf(
                         ActivityEvent(t, "Túnel conectado", tunnelMatch, "tunnel", tunnelMatch)
                     ) + next.activityEvents).take(60)
@@ -477,6 +705,7 @@ class ServerManager(
                     tunnelAddress = "",
                     tunnelRelayMs = -1,
                     tunnelCaptchaUrl = null,
+                    tunnelProblem = EngineLog.tunnelStopReason(clean),
                     activityEvents = (listOf(
                         ActivityEvent(t, "Túnel desconectado", EngineLog.tunnelStopReason(clean), "tunnel")
                     ) + next.activityEvents).take(60)
@@ -500,27 +729,12 @@ class ServerManager(
                 adminAlerts.notifyPlayerEvent(serverId, srvName, left, joined = false, players.size, next.maxPlayers)
             }
             if (EngineLog.isDone(clean) && next.status != ServerStatus.ONLINE) {
-                running[serverId]?.reachedOnline = true
-                next = next.copy(
-                    status = ServerStatus.ONLINE,
-                    startPercent = 100,
-                    startStep = "En línea",
-                    activityEvents = (listOf(
-                        ActivityEvent(t, "Servidor iniciado", kind = "start")
-                    ) + next.activityEvents).take(60)
-                )
-                // If tunnel enabled in offline mode and user confirmed, send confirm automatically
-                val cfg = running[serverId]?.config
-                if (cfg != null && cfg.tunnelEnabled && !cfg.onlineMode && cfg.tunnelConfirmOffline) {
-                    ioExec.execute {
-                        runCommand(serverId, "soulshale tunnel on confirm") {}
-                    }
-                }
-                ioExec.execute {
-                    // El motor guarda la barra con el mundo; la app empieza sin ninguna.
-                    running[serverId]?.let { quietCommand(it, "bossbar remove jscraft:announce") }
-                    val telNow = readDeviceTelemetry()
-                    recordTelemetrySnapshot(serverId, 20.0, getState(serverId).serverRamMb, 0, telNow, force = true)
+                val inst = running[serverId]
+                if (inst?.hasMods == true && !inst.doorOpen) {
+                    next = next.copy(startPercent = 98, startStep = "Abriendo la puerta a los jugadores…")
+                    knock(serverId, inst)
+                } else {
+                    next = nowOnline(serverId, next, t)
                 }
             } else if (next.status == ServerStatus.STARTING) {
                 val noNet = clean.contains("failed to lookup address information", true) ||
@@ -538,7 +752,12 @@ class ServerManager(
                 } else {
                     clean.take(64)
                 }
-                next = next.copy(startPercent = pct, startStep = step)
+                // Con mods salen cientos de líneas en inglés: solo se cuentan los pasos que dicen algo.
+                next = if (running[serverId]?.hasMods == true) {
+                    ModsLog.step(clean)?.let { (p, text) -> next.copy(startPercent = maxOf(p, next.startPercent), startStep = text) } ?: next
+                } else {
+                    next.copy(startPercent = pct, startStep = step)
+                }
             }
             if (clean == "Saved the game") {
                 next = next.copy(
@@ -548,8 +767,133 @@ class ServerManager(
                 )
             }
             EngineLog.backupFile(clean)?.let { next = withBackup(next, t, it) }
+            EngineLog.backupFailure(clean)?.let { next = withFailedBackup(serverId, next, t, it) }
+            EngineLog.behindMs(clean)?.let { next = withLag(serverId, next, t, lateMs = it) }
+            EngineLog.terrainWaitMs(clean)?.let { next = withLag(serverId, next, t, terrainMs = it) }
+            EngineLog.pregenProgress(clean)?.let { next = next.copy(pregen = it.copy(atMs = System.currentTimeMillis())) }
+            if (clean == "Stopping server" && next.status == ServerStatus.ONLINE) next = next.copy(status = ServerStatus.STOPPING, silentSinceMs = 0L)
+            EngineLog.pregenEnded(clean)?.let { disk ->
+                val event = if (disk.isEmpty()) ActivityEvent(t, "Pregeneración cancelada", kind = "save")
+                // Al acabar, lo generado puede estar todavía sin pasar a los archivos del mundo, y el motor cuenta solo esos.
+                else ActivityEvent(t, "Terreno generado", if (disk == "0 B") "" else "$disk en disco", "save")
+                next = next.copy(pregen = null, activityEvents = (listOf(event) + next.activityEvents).take(60))
+            }
             next
         }
+    }
+
+    private fun nowOnline(serverId: String, st: ServerRuntimeState, t: String): ServerRuntimeState {
+        running[serverId]?.let { inst ->
+            inst.reachedOnline = true
+            ioExec.execute {
+                applySaved(serverId, inst, justStarted = true)?.let { note(serverId, "Desde fuera todavía no se entra", it) }
+                moveWaiting(serverId, inst)
+                inviteGuests(serverId, inst)
+                // El motor guarda la barra con el mundo; la app empieza sin ninguna.
+                quietCommand(inst, "bossbar remove jscraft:announce")
+            }
+        }
+        return st.copy(
+            status = ServerStatus.ONLINE,
+            startPercent = 100,
+            startStep = "En línea",
+            activityEvents = (listOf(ActivityEvent(t, "Servidor iniciado", kind = "start")) + st.activityEvents).take(60)
+        )
+    }
+
+    private fun note(serverId: String, title: String, detail: String) =
+        updateState(serverId) { it.copy(activityEvents = (listOf(ActivityEvent(nowTime(), title, detail, "tunnel")) + it.activityEvents).take(60)) }
+
+    /** Si el servidor ha hecho caso a [line]. `null`: no ha contestado o se está parando, que no quiere decir que no valga. */
+    private fun accepts(inst: RunningInstance, line: String): Boolean? =
+        quietCommand(inst, line)?.takeIf { it.firstOrNull()?.startsWith("Error:") != true }?.let { translateCommandFeedback(line, it).first }
+
+    /** Veta a los que lo estaban con el otro Modo Online, y después apunta a los de la lista blanca. Quien no tenga cuenta con ese nombre sigue esperando. */
+    private fun moveWaiting(serverId: String, inst: RunningInstance) {
+        val dir = repository.serverDir(serverId)
+        val bans = PlayerIdentities.waiting(dir, PlayerIdentities.BANS)
+        val banned = bans.filter { accepts(inst, "ban ${it.name} ${it.reason}".trim()) == true }.map { it.name }
+        settle(dir, PlayerIdentities.BANS, banned)
+        // En las dos listas: hasta que no esté vetado no se le apunta.
+        val loose = bans.map { it.name }.filter { it !in banned }
+        val people = PlayerIdentities.waiting(dir, PlayerIdentities.WHITELIST).map { it.name }.filter { name -> loose.none { it.equals(name, true) } }
+        val listed = people.filter { accepts(inst, "whitelist add $it") == true }
+        settle(dir, PlayerIdentities.WHITELIST, listed)
+        val left = people - listed.toSet()
+        if (left.isNotEmpty() && running[serverId] === inst && !inst.manualStop) {
+            note(serverId, "No se encuentra la cuenta de ${ModsLog.listed(left)}", "Con el Modo Online encendido no pueden entrar. Se vuelve a mirar cada vez que se enciende el servidor.")
+        }
+    }
+
+    /** Estaba vetado con el otro Modo Online y el servidor no sabía su cuenta. Ahora que ha entrado, sí. */
+    private fun banIfWaiting(serverId: String, inst: RunningInstance, name: String): Boolean {
+        val dir = repository.serverDir(serverId)
+        val ban = PlayerIdentities.waiting(dir, PlayerIdentities.BANS).firstOrNull { it.name.equals(name, true) } ?: return false
+        if (accepts(inst, "ban $name ${ban.reason}".trim()) != true) return false
+        settle(dir, PlayerIdentities.BANS, listOf(name))
+        return true
+    }
+
+    /** Sin sitio para apuntarlo no pasa nada: se le vuelve a apuntar la próxima vez. */
+    private fun settle(dir: File, list: String, names: List<String>) = try {
+        PlayerIdentities.settle(dir, list, names)
+    } catch (_: java.io.IOException) {
+    }
+
+    /** El dueño quita a alguien de una lista. Quien espera a que se sepa su cuenta no está en las del servidor, que contesta que no hay nada que quitar. */
+    private fun forgetRemoved(serverId: String, line: String) {
+        val words = line.trim().removePrefix("minecraft:").split(Regex("\\s+"))
+        val (list, name) = when {
+            words.size > 1 && words[0] == "pardon" -> PlayerIdentities.BANS to words[1]
+            words.size > 2 && words[0] == "whitelist" && words[1] == "remove" -> PlayerIdentities.WHITELIST to words[2]
+            else -> return
+        }
+        try {
+            PlayerIdentities.forget(repository.serverDir(serverId), list, name)
+        } catch (_: java.io.IOException) {
+        }
+    }
+
+    /** Apunta en la lista blanca a los que se escribieron al crear el servidor. Los que no se han podido mirar se quedan para el siguiente arranque. */
+    private fun inviteGuests(serverId: String, inst: RunningInstance) {
+        val names = repository.loadServer(serverId)?.guests.orEmpty()
+        if (names.isEmpty()) return
+        val answers = names.associateWith { accepts(inst, "whitelist add $it") }
+        val done = answers.filterValues { it == true }.keys
+        val refused = answers.filterValues { it == false }.keys
+        // Parado a mitad: los que faltan no tienen la culpa.
+        val stopped = running[serverId] !== inst || inst.manualStop
+        // El motor dice lo mismo de un nombre que no existe que de uno que no ha podido mirar por falta de internet.
+        val wrong = if (stopped || refused.isEmpty() || done.isEmpty() && outsideWorld.myIp() == null) emptySet() else refused
+        rememberSetting(serverId) { it.copy(guests = it.guests - done - wrong) }
+        if (stopped) return
+        val left = names - done - wrong
+        if (left.isNotEmpty()) note(serverId, "Falta por apuntar ${ModsLog.listed(left)}", "Se volverá a probar al encender el servidor.")
+        if (wrong.isNotEmpty()) note(serverId, "No se ha podido apuntar a ${ModsLog.listed(wrong.toList())}", "Mira si está bien escrito y añádelo en Jugadores → Lista blanca.")
+        if (done.isNotEmpty()) updateState(serverId) { it.copy(activityEvents = (listOf(ActivityEvent(nowTime(), "En la lista blanca", done.joinToString(", "), "join")) + it.activityEvents).take(60)) }
+    }
+
+    /** Llama a la puerta como lo haría un jugador, y hasta que no contesta no dice que está en línea. */
+    private fun knock(serverId: String, inst: RunningInstance) {
+        if (!inst.knocking.compareAndSet(false, true)) return
+        ioExec.execute {
+            val end = System.currentTimeMillis() + DOOR_WAIT_MS
+            while (running[serverId] === inst && System.currentTimeMillis() < end && McPing.status("127.0.0.1", inst.config.javaPort) == null) Thread.sleep(400)
+            updateState(serverId) { st ->
+                if (running[serverId] !== inst || inst.manualStop) return@updateState st
+                inst.doorOpen = true
+                nowOnline(serverId, st, nowTime())
+            }
+        }
+    }
+
+    /** Se reintenta cada diez minutos: el aviso no se repite hasta que salga una. */
+    private fun withFailedBackup(serverId: String, st: ServerRuntimeState, t: String, why: String): ServerRuntimeState {
+        val last = st.activityEvents.firstOrNull { it.kind == "backup" || it.kind == "backup-failed" }
+        // Al apagar a media copia también lo escribe, y eso no es un fallo.
+        if (last?.kind == "backup-failed" || why.contains("stopping", true)) return st
+        adminAlerts.notifyBackupFailed(serverId, running[serverId]?.config?.name ?: serverId, why)
+        return st.copy(activityEvents = (listOf(ActivityEvent(t, "No se ha podido hacer la copia", why, "backup-failed")) + st.activityEvents).take(60))
     }
 
     /** De una copia avisan la respuesta a la orden y el registro del motor: se apunta una sola vez. */
@@ -557,20 +901,41 @@ class ServerManager(
         if (st.activityEvents.any { it.kind == "backup" && it.subtitle == file }) st
         else st.copy(activityEvents = (listOf(ActivityEvent(t, "Copia completada", file, "backup")) + st.activityEvents).take(60))
 
+    /** El motor solo apunta un parón cada 15 s: los que se calla se cuentan por lo que tardó en contestar. */
+    private fun noteLateAnswer(serverId: String, inst: RunningInstance, waitedMs: Long) {
+        val askedAtMs = System.currentTimeMillis() - waitedMs
+        // Si lo ha apuntado, esa línea llega a la vez que la respuesta y su cifra es mejor.
+        scheduler.schedule({
+            if (running[serverId] === inst && inst.reachedOnline && !inst.manualStop && !inst.lag.lateSince(askedAtMs)) {
+                updateState(serverId) { st -> withLag(serverId, st, nowTime(), lateMs = waitedMs, guessed = true) }
+            }
+        }, 1500, TimeUnit.MILLISECONDS)
+    }
+
+    /** Apunta un parón. Los que van seguidos forman una racha y ocupan una sola línea en la actividad. */
+    private fun withLag(
+        serverId: String, st: ServerRuntimeState, t: String, lateMs: Long = 0L, terrainMs: Long = 0L, guessed: Boolean = false
+    ): ServerRuntimeState {
+        val inst = running[serverId] ?: return st
+        val now = System.currentTimeMillis()
+        val lag = inst.lag.add(lateMs, terrainMs, now, t, guessed)
+        if (lag == st.lag) return st
+        if (lateMs > 0 && inst.lag.alertDue(st.onlineCount, now)) adminAlerts.notifyLag(serverId, inst.config.name, lag)
+        val same = if (lag.sinceMs == st.lag.sinceMs) st.activityEvents.firstOrNull { it.kind == "lag" } else null
+        val events = st.activityEvents.filterNot { it === same }
+        return st.copy(
+            lag = lag,
+            activityEvents = (listOf(ActivityEvent(t, LagTracker.title(lag), LagTracker.detail(lag), "lag")) + events).take(60)
+        )
+    }
+
     /** Apunta a quien acaba de entrar y lanza lo que toca: aviso, saludo, pánico y barra superior. */
     private fun withJoinedPlayer(serverId: String, st: ServerRuntimeState, name: String, t: String): ServerRuntimeState {
         val players = (st.onlinePlayers + name).distinct()
-        handlePlayerJoinedGreeting(serverId, name)
         val srvName = running[serverId]?.config?.name ?: serverId
         adminAlerts.notifyPlayerEvent(serverId, srvName, name, joined = true, players.size, st.maxPlayers)
         val refreshBar = st.activeBossBar.active
-        scheduler.schedule({
-            ioExec.execute {
-                val live = running[serverId] ?: return@execute
-                applyPanicToJoined(serverId, live, name)
-                if (refreshBar) quietCommand(live, "bossbar set jscraft:announce players @a")
-            }
-        }, 1500, TimeUnit.MILLISECONDS)
+        ioExec.execute { receivePlayer(serverId, name, refreshBar) }
         return st.copy(
             onlinePlayers = players,
             onlineCount = players.size,
@@ -578,6 +943,40 @@ class ServerManager(
             activityEvents = (listOf(ActivityEvent(t, "$name se ha conectado", kind = "join")) + st.activityEvents).take(60)
         )
     }
+
+    /**
+     * Espera a que [name] esté en el mundo. Se anuncia antes, en un móvil lento segundos antes, y lo que se le mande hasta entonces contesta que
+     * sí y se pierde: el modo pánico, su modo de juego o el saludo.
+     */
+    private fun waitInWorld(serverId: String, inst: RunningInstance, name: String): Boolean {
+        val end = System.currentTimeMillis() + IN_WORLD_WAIT_MS
+        inst.arriving.incrementAndGet()
+        try {
+            while (running[serverId] === inst && !inst.manualStop && System.currentTimeMillis() < end) {
+                // El motor contesta de una en una, unas veinte por segundo: si entran muchos a la vez, se pregunta menos por cada uno.
+                Thread.sleep(IN_WORLD_STEP_MS + IN_WORLD_STEP_EACH_MS * inst.arriving.get())
+                if (gameTypeOf(inst, name) != null) return true
+                if (getState(serverId).onlinePlayers.none { it.equals(name, true) }) return false
+            }
+            return false
+        } finally {
+            inst.arriving.decrementAndGet()
+        }
+    }
+
+    /** Lo que toca con quien acaba de llegar: el modo pánico, la barra de arriba y el saludo. */
+    private fun receivePlayer(serverId: String, name: String, refreshBar: Boolean) {
+        val inst = running[serverId] ?: return
+        if (!waitInWorld(serverId, inst, name) || banIfWaiting(serverId, inst, name)) return
+        applyPanicToJoined(serverId, inst, name)
+        if (refreshBar) quietCommand(inst, "bossbar set jscraft:announce players @a")
+        // Su pantalla tarda un momento más en quitar la de carga, y se perdería el saludo.
+        Thread.sleep(GREETING_DELAY_MS)
+        greetPlayer(serverId, inst, name)
+    }
+
+    /** Su modo de juego, o `null` si todavía no está en el mundo. */
+    private fun gameTypeOf(inst: RunningInstance, name: String): String? = parseGameType(quietCommand(inst, "data get entity ${target(name)} playerGameType").orEmpty())
 
     /**
      * Pone la lista de conectados de acuerdo con la del motor. Un nombre nuevo no se apunta a la
@@ -602,12 +1001,15 @@ class ServerManager(
     }
 
     private fun pollInstance(serverId: String, inst: RunningInstance) {
-        val socketSpec = "@jscraft-$serverId"
         if (inst.controlClient?.isConnected() != true) {
             val client = ControlSocketClient(
-                socketSpec = socketSpec,
+                socketSpec = inst.socket,
                 onEvent = { ev -> handleSocketEvent(serverId, inst, ev) },
-                onDisconnect = {}
+                onDisconnect = {},
+                onLateAnswer = { waited ->
+                    inst.silentPolls = 0 // va muy lento, pero no está colgado
+                    noteLateAnswer(serverId, inst, waited)
+                }
             )
             if (client.connect()) {
                 inst.controlClient = client
@@ -616,15 +1018,19 @@ class ServerManager(
 
         val rssMb = readProcessRssMb(inst.pid)
         val tel = readDeviceTelemetry()
-        val uptimeMin = ((System.currentTimeMillis() - inst.startedAtMs) / 60_000L).toInt()
+        val askedAtMs = System.currentTimeMillis()
+        val uptimeMin = ((askedAtMs - inst.startedAtMs) / 60_000L).toInt()
         val resp = inst.controlClient?.request("state", timeoutMs = 2000)
 
         if (resp != null) inst.silentPolls = 0
         if (resp != null && resp.optBoolean("ok", false)) {
             val stateStr = resp.optString("state", "awake")
+            val doorShut = inst.hasMods && !inst.doorOpen
+            // Por si un mod cambia el registro y no se ve la línea de que ha terminado de arrancar.
+            if (doorShut && stateStr == "awake") knock(serverId, inst)
             val status = if (inst.manualStop) ServerStatus.STOPPING else when (stateStr) {
                 "starting" -> ServerStatus.STARTING
-                "awake" -> ServerStatus.ONLINE
+                "awake" -> if (doorShut) ServerStatus.STARTING else ServerStatus.ONLINE
                 "asleep" -> ServerStatus.SLEEPING
                 "stopping" -> ServerStatus.STOPPING
                 else -> getState(serverId).status
@@ -648,7 +1054,7 @@ class ServerManager(
                 if (running[serverId] !== inst) return@updateState st
                 val hist = (st.tpsHistory + tps.toFloat()).takeLast(40)
                 st.copy(
-                    status = status,
+                    status = if (doorShut && inst.doorOpen) st.status else status, // se ha abierto mientras contestaba
                     tps = tps,
                     msptMean = mspt,
                     msptP95 = p95,
@@ -658,7 +1064,8 @@ class ServerManager(
                     maxPlayers = maxPlayers,
                     serverRamMb = if (rssMb > 0) rssMb else st.serverRamMb,
                     tpsHistory = hist,
-                    uptimeMinutes = uptimeMin
+                    uptimeMinutes = uptimeMin,
+                    silentSinceMs = 0L
                 )
             }
             ServerService.updateNotification(
@@ -680,10 +1087,26 @@ class ServerManager(
                     uptimeMs = System.currentTimeMillis() - inst.startedAtMs
                 )
             }
-            recordTelemetrySnapshot(serverId, tps, rssMb, players, tel, force = false)
+            if (status != ServerStatus.STARTING) {
+                val first = inst.firstSampleDue && status == ServerStatus.ONLINE
+                recordTelemetrySnapshot(serverId, tps, rssMb, players, tel, force = first)
+                if (first) inst.firstSampleDue = false
+            }
         } else if (rssMb > 0) {
+            // Dos segundos sin respuesta: el ciclo en curso no ha terminado. Los TPS de antes ya no valen.
+            val mute = resp == null && inst.controlClient?.isConnected() == true
             updateState(serverId) { st ->
-                st.copy(serverRamMb = rssMb, uptimeMinutes = uptimeMin)
+                val frozen = mute && st.status == ServerStatus.ONLINE
+                st.copy(
+                    serverRamMb = rssMb,
+                    uptimeMinutes = uptimeMin,
+                    tps = if (frozen) 0.0 else st.tps,
+                    tpsHistory = if (frozen) (st.tpsHistory + 0f).takeLast(40) else st.tpsHistory,
+                    silentSinceMs = if (!frozen) 0L else if (st.silentSinceMs > 0L) st.silentSinceMs else askedAtMs
+                )
+            }
+            getState(serverId).takeIf { it.silentSinceMs > 0L }?.let {
+                ServerService.updateNotification(context, inst.config.name, "${silentText(it.silentSinceMs)} · ${it.onlineCount}/${it.maxPlayers} jugadores")
             }
             if (resp == null) handleSilentEngine(serverId, inst)
         }
@@ -720,7 +1143,10 @@ class ServerManager(
         inst.silentPolls = 0
         inst.killedAsHung = true
         // El cierre lo recoge readProcessOutput, que ya sabe reiniciarlo con su límite de intentos.
-        killEngine(inst)
+        if (!inst.hasMods) return killEngine(inst)
+        // Con mods puede estar solo atascado: con esta señal, si reacciona, guarda el mundo.
+        inst.process.destroy()
+        scheduler.schedule({ if (running[serverId] === inst) killEngine(inst) }, HUNG_SAVE_S, TimeUnit.SECONDS)
     }
 
     private fun maybeHandleLowBattery(
@@ -758,7 +1184,7 @@ class ServerManager(
                         consoleLines = (st.consoleLines + ConsoleLine(t, msg)).takeLast(250)
                     )
                 }
-                bulkClient(serverId, inst)?.request("save", timeoutMs = 60_000)
+                bulkClient(inst)?.request("save", timeoutMs = 60_000)
                 stopServer(serverId, clearResumeFlag = false)
             }
             return
@@ -783,7 +1209,7 @@ class ServerManager(
         }
         inst.lastLowBatteryAlertMs = nowMs
         ioExec.execute {
-            val savedOk = bulkClient(serverId, inst)?.request("save", timeoutMs = 60_000)?.optBoolean("ok", false) == true
+            val savedOk = bulkClient(inst)?.request("save", timeoutMs = 60_000)?.optBoolean("ok", false) == true
             if (!savedOk) quietCommand(inst, "save-all")
             val eta = if (tel.batteryRemainingMin > 0) " (${tel.formatRemainingTime()})" else ""
             val plainMsg = "[JS-Craft] Batería baja del servidor: ${tel.batteryPct} %$eta. Mundo guardado automáticamente."
@@ -837,7 +1263,7 @@ class ServerManager(
             }
             ioExec.execute {
                 reduceDistances(inst)
-                inst.pregenPausedByHeat = quietCommand(inst, "soulshale pregen pause")
+                if (!inst.hasMods) inst.pregenPausedByHeat = quietCommand(inst, "soulshale pregen pause")
                     ?.any { it.startsWith("Paused", true) } == true
                 if (onlinePlayersCount > 0) {
                     val chat = String.format(Locale.US, "[JS-Craft] Temperatura alta (%.1f °C): reduciendo distancia de visión temporalmente.", tel.batteryTempC)
@@ -870,12 +1296,20 @@ class ServerManager(
     }
 
     private fun reduceDistances(inst: RunningInstance) {
+        if (inst.hasMods) {
+            commandClient(inst)?.request("distances", mapOf("view" to minOf(4, inst.config.viewDistance), "simulation" to minOf(3, inst.config.simulationDistance)))
+            return
+        }
         // Nunca subir una distancia que el usuario ya tenga más baja.
         if (inst.config.viewDistance > 4) quietCommand(inst, "soulshale config set performance.distances.view-distance 4")
         if (inst.config.simulationDistance > 3) quietCommand(inst, "soulshale config set performance.distances.simulation-distance 3")
     }
 
     private fun restoreDistances(inst: RunningInstance) {
+        if (inst.hasMods) {
+            commandClient(inst)?.request("distances")
+            return
+        }
         quietCommand(inst, "soulshale config reset performance.distances.view-distance")
         quietCommand(inst, "soulshale config reset performance.distances.simulation-distance")
     }
@@ -883,21 +1317,15 @@ class ServerManager(
     // -------------------------------------------------------------------------
     // Welcome greeting on join (NO starter kit — greeting only)
     // -------------------------------------------------------------------------
-    private fun handlePlayerJoinedGreeting(serverId: String, playerName: String) {
-        scheduler.schedule({
-            ioExec.execute {
-                val inst = running[serverId] ?: return@execute
-                val cfg = repository.loadServer(serverId) ?: inst.config
-                val alreadySeen = repository.hasSeenPlayer(serverId, playerName)
-                try {
-                    repository.markPlayerSeen(serverId, playerName)
-                } catch (_: Exception) {
-                }
-                if (!cfg.welcomeGreetingEnabled) return@execute
-                if (alreadySeen && !cfg.welcomeGreetingEveryJoin) return@execute
-                sendWelcomeGreetingInternal(inst, playerName, cfg.welcomeGreetingText)
-            }
-        }, 1200, TimeUnit.MILLISECONDS)
+    private fun greetPlayer(serverId: String, inst: RunningInstance, playerName: String) {
+        val cfg = repository.loadServer(serverId) ?: inst.config
+        val alreadySeen = repository.hasSeenPlayer(serverId, playerName)
+        try {
+            repository.markPlayerSeen(serverId, playerName)
+        } catch (_: Exception) {
+        }
+        if (!cfg.welcomeGreetingEnabled || alreadySeen && !cfg.welcomeGreetingEveryJoin) return
+        sendWelcomeGreetingInternal(inst, playerName, cfg.welcomeGreetingText)
     }
 
     fun sendWelcomeGreeting(serverId: String, target: String = "@a", callback: ((Boolean, String) -> Unit)? = null) {
@@ -915,8 +1343,8 @@ class ServerManager(
         }
     }
 
-    private fun sendWelcomeGreetingInternal(inst: RunningInstance, target: String, rawMessage: String): Pair<Boolean, String> {
-        val safeTarget = if (target == "@a" || isValidCommandTarget(target)) target else "@a"
+    private fun sendWelcomeGreetingInternal(inst: RunningInstance, who: String, rawMessage: String): Pair<Boolean, String> {
+        val safeTarget = if (who == "@a") who else target(who)
         val msg = ServerRepository.sanitizeSingleLine(rawMessage).ifEmpty { ServerConfig.DEFAULT_WELCOME_GREETING }.take(160)
         val titleJson = ServerRepository.mcJson(JSONObject().put("text", "JS-Servers").put("color", "light_purple").put("bold", true))
         val subJson = ServerRepository.mcJson(JSONObject().put("text", msg).put("color", "gold"))
@@ -1065,7 +1493,7 @@ class ServerManager(
                         activityEvents = (listOf(ActivityEvent(t, "Apagado programado", reason, "stop")) + st.activityEvents).take(60)
                     )
                 }
-                bulkClient(serverId, inst)?.request("save", timeoutMs = 60_000)
+                bulkClient(inst)?.request("save", timeoutMs = 60_000)
                 stopServer(serverId, clearResumeFlag = true)
             }
         }
@@ -1209,7 +1637,7 @@ class ServerManager(
             return
         }
         ioExec.execute {
-            val pos = parseEntityPosOutput(quietCommand(inst, "data get entity $playerName Pos").orEmpty())
+            val pos = parseEntityPosOutput(quietCommand(inst, "data get entity ${target(playerName)} Pos").orEmpty())
             if (pos == null) {
                 mainHandler.post { callback(false, "No se pudo leer la posición de $playerName", null) }
                 return@execute
@@ -1259,13 +1687,25 @@ class ServerManager(
     // -------------------------------------------------------------------------
     // Telemetry History (24h / 7d including battery % & power draw mA / W)
     // -------------------------------------------------------------------------
+    /** Al cerrarse el motor: los parones desde la última muestra, incluido el silencio en el que se haya quedado. */
+    private fun recordLastLags(serverId: String, inst: RunningInstance) {
+        val st = getState(serverId)
+        val now = System.currentTimeMillis()
+        val mute = if (st.silentSinceMs > 0L) now - st.silentSinceMs else 0L
+        if (mute >= 2_000L) inst.lag.add(mute, 0L, now, nowTime(), guessed = true)
+        if (inst.reachedOnline && inst.lag.hasPending()) {
+            recordTelemetrySnapshot(serverId, st.tps, st.serverRamMb, st.onlineCount, readDeviceTelemetry(), force = true, lag = inst.lag)
+        }
+    }
+
     private fun recordTelemetrySnapshot(
         serverId: String,
         tps: Double,
         rssMb: Int,
         players: Int,
         tel: DeviceTelemetry,
-        force: Boolean
+        force: Boolean,
+        lag: LagTracker? = null
     ) {
         val drawMa = when {
             !tel.batteryPlugged && tel.batteryCurrentMa in 25..4500 -> tel.batteryCurrentMa
@@ -1286,7 +1726,9 @@ class ServerManager(
             drawMa = drawMa,
             wallWatts = wallW
         )
-        if (force) historyStore.recordNow(sample) else historyStore.recordIfDue(sample)
+        if (!force && !historyStore.isDue(serverId, sample.timestampMs)) return
+        val (lags, worst) = (lag ?: running[serverId]?.lag)?.takeSample() ?: (0 to 0L)
+        historyStore.recordNow(sample.copy(lags = lags, worstLagMs = worst))
     }
 
     private fun sendChatBroadcast(inst: RunningInstance, plainMsg: String, color: String, bold: Boolean) {
@@ -1311,7 +1753,7 @@ class ServerManager(
         }
     }
 
-    fun stopServer(serverId: String, clearResumeFlag: Boolean = true, onDone: (() -> Unit)? = null) {
+    fun stopServer(serverId: String, clearResumeFlag: Boolean = true, forRestart: Boolean = false, onDone: (() -> Unit)? = null) {
         if (clearResumeFlag && prefs.wasServerRunningServerId == serverId) {
             prefs.wasServerRunningServerId = null
         }
@@ -1319,6 +1761,11 @@ class ServerManager(
         val cancelled = pendingRestarts.remove(serverId)?.cancel(false) == true
         val inst = running[serverId]
         if (inst == null) {
+            // Todavía se está descargando lo de los mods, o lanzando el proceso: no llega a arrancar.
+            if (starting.contains(serverId)) {
+                cancelledStarts.add(serverId)
+                updateState(serverId) { it.copy(startStep = "Cancelando…") }
+            }
             if (cancelled) {
                 val t = nowTime()
                 updateState(serverId) {
@@ -1334,10 +1781,11 @@ class ServerManager(
             return
         }
         inst.manualStop = true
+        inst.restarting = forRestart
         updateState(serverId) { it.copy(status = ServerStatus.STOPPING) }
         ioExec.execute {
             try {
-                val stoppedViaSock = commandClient(serverId, inst)?.request("stop", timeoutMs = 5000)?.optBoolean("ok") == true
+                val stoppedViaSock = commandClient(inst)?.request("stop", timeoutMs = 5000)?.optBoolean("ok") == true
                 if (!stoppedViaSock) {
                     try {
                         synchronized(inst.stdin) {
@@ -1390,6 +1838,22 @@ class ServerManager(
                     ActivityEvent(t, "Reanudado automáticamente", reason, "start")
                 ) + st.activityEvents).take(60)
             )
+        }
+        return true
+    }
+
+    /**
+     * Guarda, para y vuelve a encender. Con [afterS] avisa antes a los que estén dentro. Vuelve por `pendingRestarts`, igual que tras una
+     * caída: así el servicio no se cierra entre medias, que con la app en segundo plano Android no deja abrirlo otra vez.
+     * Devuelve si había algo que reiniciar.
+     */
+    fun restartServer(serverId: String, afterS: Long = 0L): Boolean {
+        val inst = running[serverId] ?: return false
+        ioExec.execute {
+            if (afterS > 0) sendChatBroadcast(inst, "[JS-Craft] El servidor se reinicia en $afterS segundos.", "gold", bold = false)
+            scheduler.schedule({
+                if (running[serverId] === inst && !inst.manualStop) stopServer(serverId, clearResumeFlag = false, forRestart = true)
+            }, afterS, TimeUnit.SECONDS)
         }
         return true
     }
@@ -1448,9 +1912,12 @@ class ServerManager(
                 val saved = repository.updatePanic(serverId) { it.copy(active = true) }
 
                 // 2. Put all non-OP online players into Adventure mode so they cannot break/place blocks
-                val ops = fetchOps(inst)
-                val online = fetchOnlinePlayerNames(inst) ?: getState(serverId).onlinePlayers
-                val frozenCount = online.count { it.lowercase(Locale.ROOT) !in ops && freezePlayer(serverId, inst, it) }
+                fun freezeOnline(): Int {
+                    val ops = fetchOps(inst)
+                    val online = fetchOnlinePlayerNames(inst) ?: getState(serverId).onlinePlayers
+                    return online.count { it.lowercase(Locale.ROOT) !in ops && freezePlayer(serverId, inst, it) }
+                }
+                freezeOnline()
 
                 sendChatBroadcast(inst, "[JS-Craft] MODO PÁNICO ACTIVADO: lista blanca ON y jugadores sin OP en Aventura.", "red", bold = true)
                 val t = nowTime()
@@ -1458,8 +1925,10 @@ class ServerManager(
 
                 // 3. Save + emergency backup
                 val bName = "panic-${System.currentTimeMillis() / 1000}"
-                val backupOk = bulkClient(serverId, inst)?.request("backup", mapOf("name" to bName), timeoutMs = BULK_TIMEOUT_MS)
+                val backupOk = bulkClient(inst)?.request("backup", mapOf("name" to bName), timeoutMs = BULK_TIMEOUT_MS)
                     ?.optBoolean("ok", false) == true
+                // Con el servidor muy cargado, a quien estaba entrando puede no haberle llegado: se repasa.
+                val frozenCount = freezeOnline()
                 val detail = "Whitelist ON · $frozenCount jugador(es) en Aventura · ${if (backupOk) "Copia OK" else "SIN copia (falló)"}" +
                     if (saved) "" else " · disco lleno: no sobrevivirá a un cierre"
                 updateState(serverId) { st ->
@@ -1520,10 +1989,13 @@ class ServerManager(
     }
 
     private fun freezePlayer(serverId: String, inst: RunningInstance, name: String): Boolean {
-        if (!isValidCommandTarget(name)) return false
         val key = name.lowercase(Locale.ROOT)
-        val current = parseGameType(quietCommand(inst, "data get entity $name playerGameType").orEmpty())
-        val (ok, _) = quietOk(inst, "gamemode adventure $name")
+        val answer = quietCommand(inst, "data get entity ${target(name)} playerGameType")
+        val current = parseGameType(answer.orEmpty())
+        // Si aún no está en el mundo se hará en cuanto llegue: ahora se perdería, y se apuntaría un modo que no es el suyo.
+        if (current == null && answer != null) return false
+        if (current == "adventure" && key in repository.loadPanic(serverId).frozen) return true
+        val (ok, _) = quietOk(inst, "gamemode adventure ${target(name)}")
         if (ok) {
             // Si ya estaba congelado se conserva el modo original, no «adventure».
             repository.updatePanic(serverId) { st ->
@@ -1536,7 +2008,9 @@ class ServerManager(
     private fun thawPlayer(serverId: String, inst: RunningInstance, name: String): Boolean {
         val key = name.lowercase(Locale.ROOT)
         val mode = repository.loadPanic(serverId).frozen[key] ?: return false
-        val (ok, _) = quietOk(inst, "gamemode $mode $name")
+        val answer = quietCommand(inst, "data get entity ${target(name)} playerGameType")
+        if (answer != null && parseGameType(answer) == null) return false
+        val (ok, _) = quietOk(inst, "gamemode $mode ${target(name)}")
         if (ok) repository.updatePanic(serverId) { it.copy(frozen = it.frozen - key) }
         return ok
     }
@@ -1553,9 +2027,7 @@ class ServerManager(
     /** Un ajuste cambiado en vivo se guarda también para el próximo arranque. */
     private fun rememberSetting(serverId: String, change: (ServerConfig) -> ServerConfig) {
         try {
-            val cfg = repository.loadServer(serverId) ?: return
-            val updated = change(cfg)
-            if (updated != cfg) repository.saveServer(updated)
+            repository.edit(serverId, change)
         } catch (_: Exception) {
         }
     }
@@ -1641,6 +2113,12 @@ class ServerManager(
     fun queryPlayerPositionsSync(serverId: String): List<PlayerPosition> {
         val inst = running[serverId] ?: return emptyList()
         if (getState(serverId).status != ServerStatus.ONLINE) return emptyList()
+        if (inst.hasMods) return modsPlayers(inst).map { p ->
+            PlayerPosition(
+                p.optString("name"), p.optDouble("x"), p.optDouble("y"), p.optDouble("z"),
+                normalizeDimension(p.optString("dimension")), p.optInt("ping", -1), p.optBoolean("op")
+            )
+        }
         val names = fetchOnlinePlayerNames(inst) ?: getState(serverId).onlinePlayers
         if (names.isEmpty()) return emptyList()
 
@@ -1651,7 +2129,7 @@ class ServerManager(
         for (name in names) {
             val resp = inst.controlClient?.request(
                 "run",
-                mapOf("line" to "data get entity $name Pos", "source" to "admin"),
+                mapOf("line" to "data get entity ${target(name)} Pos", "source" to "admin"),
                 timeoutMs = 2000
             )
             val lines = resp?.optJSONArray("feedback")?.let { arr ->
@@ -1714,8 +2192,7 @@ class ServerManager(
             items.add(HealthCheckItem("Conexión Wi-Fi", wifiDetail, wifiStatus))
 
             // 2. Internet TCP latency
-            val pingMs = measureTcpLatencyMs("tunnel.soulshale.org", 443)
-                .let { if (it < 0) measureTcpLatencyMs("1.1.1.1", 443) else it }
+            val pingMs = measureTcpLatencyMs("1.1.1.1", 443)
             val pingStatus = evaluateHealthSeverity(
                 value = pingMs.toDouble(),
                 okCheck = { it in 1.0..90.0 },
@@ -1730,19 +2207,22 @@ class ServerManager(
 
             // 3. External network (Tunnel / Port)
             val tunnelStatus = when {
-                cfg == null -> HealthStatus.WARN
-                st.tunnelAddress.isNotEmpty() -> HealthStatus.OK
-                cfg.tunnelEnabled -> if (st.status == ServerStatus.ONLINE) HealthStatus.WARN else HealthStatus.OK
+                cfg == null || st.leftOpen -> HealthStatus.WARN
+                st.direct != null -> if (st.direct.reachable == true) HealthStatus.OK else HealthStatus.WARN
+                st.tunnelAddress.isNotEmpty() || st.status != ServerStatus.ONLINE || cfg.outside == OutsideAccess.HOME -> HealthStatus.OK
                 else -> HealthStatus.WARN
             }
             val tunnelDetail = when {
+                cfg != null && st.leftOpen -> "Desde fuera se entra, aunque no lo hayas elegido: el puerto ${cfg.javaPort} sigue abierto en tu router. Borra allí esa regla."
+                st.direct != null -> if (st.tunnelAddress.isEmpty()) st.direct.note else "Entrada directa: ${st.tunnelAddress}. ${st.direct.note}"
+                cfg?.directEnabled == true -> "Entrada directa: se comprueba al encender el servidor (puerto ${cfg.javaPort})"
                 st.tunnelAddress.isNotEmpty() -> "Túnel activo: ${st.tunnelAddress}"
                 cfg?.tunnelEnabled == true && st.tunnelCaptchaUrl != null -> "Túnel pendiente de verificar: escanea el QR en Conexión"
                 cfg?.tunnelEnabled == true && st.status == ServerStatus.ONLINE -> "Túnel activado pero sin conectar todavía"
                 cfg?.tunnelEnabled == true -> "Túnel activado (se conectará al iniciar · puerto local ${cfg.javaPort})"
-                else -> "Túnel desactivado: solo accesible en Wi-Fi local (actívalo en Conexión)"
+                else -> "Solo en casa (se cambia en Conexión)"
             }
-            items.add(HealthCheckItem("Acceso externo (Túnel)", tunnelDetail, tunnelStatus))
+            items.add(HealthCheckItem("Entrar desde fuera", tunnelDetail, tunnelStatus))
 
             // 4. Free RAM
             val ramStatus = evaluateHealthSeverity(
@@ -1802,6 +2282,9 @@ class ServerManager(
                     if (battExcluded) HealthStatus.OK else HealthStatus.WARN
                 )
             )
+            if (tel.powerSave) {
+                items.add(HealthCheckItem("Ahorro de energía del móvil", "Activado: el servidor va más lento. Quítalo en los ajustes de batería.", HealthStatus.WARN))
+            }
 
             mainHandler.post { callback(items) }
         }
@@ -1830,49 +2313,52 @@ class ServerManager(
             mainHandler.post { callback(listOf("Error: El servidor está detenido")) }
             return
         }
-        val t = nowTime()
-        updateState(serverId) { st ->
-            st.copy(consoleLines = (st.consoleLines + ConsoleLine(t, "> $clean")).takeLast(250))
-        }
+        echo(serverId, listOf("> $clean"))
         ioExec.execute {
-            val reply = commandClient(serverId, inst)?.send("run", mapOf("line" to clean, "source" to "admin"), COMMAND_TIMEOUT_MS)
-                ?: ControlSocketClient.Reply.NotSent
-            val feedback = mutableListOf<String>()
-            when (reply) {
-                is ControlSocketClient.Reply.Answer -> {
-                    if (reply.json.optBoolean("ok", false)) {
-                        reply.json.optJSONArray("feedback")?.let { arr ->
-                            for (i in 0 until arr.length()) feedback.add(arr.optString(i))
-                        }
-                        followSetting(serverId, clean, feedback)
-                    } else {
-                        feedback.add("Error: ${reply.json.optString("error")}")
-                    }
-                }
-                // El motor ya la tiene: repetirla por otra vía la ejecutaría dos veces.
-                ControlSocketClient.Reply.TimedOut -> feedback.add("Enviado: el motor está ocupado y lo hará en cuanto pueda")
-                ControlSocketClient.Reply.NotSent -> try {
-                    synchronized(inst.stdin) {
-                        inst.stdin.write("$clean\n")
-                        inst.stdin.flush()
-                    }
-                } catch (e: Exception) {
-                    feedback.add("Error: No se pudo enviar el comando (${e.message})")
-                }
-            }
-            if (feedback.isNotEmpty()) {
-                val ft = nowTime()
-                updateState(serverId) { st ->
-                    val newLines = feedback.map { ConsoleLine(ft, it) }
-                    st.copy(consoleLines = (st.consoleLines + newLines).takeLast(250))
-                }
-            }
+            val feedback = send(serverId, inst, clean)
             mainHandler.post { callback(feedback) }
         }
     }
 
+    private fun echo(serverId: String, lines: List<String>) {
+        val t = nowTime()
+        updateState(serverId) { st -> st.copy(consoleLines = (st.consoleLines + lines.map { ConsoleLine(t, it) }).takeLast(250)) }
+    }
+
+    /** Manda una orden, espera a que conteste y enseña en la consola lo que ha dicho. */
+    private fun send(serverId: String, inst: RunningInstance, line: String): List<String> {
+        val reply = commandClient(inst)?.send("run", mapOf("line" to line, "source" to "admin"), COMMAND_TIMEOUT_MS)
+            ?: ControlSocketClient.Reply.NotSent
+        val feedback = mutableListOf<String>()
+        when (reply) {
+            is ControlSocketClient.Reply.Answer -> {
+                if (reply.json.optBoolean("ok", false)) {
+                    reply.json.optJSONArray("feedback")?.let { arr ->
+                        for (i in 0 until arr.length()) feedback.add(arr.optString(i))
+                    }
+                    followSetting(serverId, line, feedback)
+                } else {
+                    feedback.add("Error: ${reply.json.optString("error")}")
+                }
+            }
+            // El motor ya la tiene: repetirla por otra vía la ejecutaría dos veces.
+            ControlSocketClient.Reply.TimedOut -> feedback.add("Enviado: el motor está ocupado y lo hará en cuanto pueda")
+            ControlSocketClient.Reply.NotSent -> try {
+                synchronized(inst.stdin) {
+                    inst.stdin.write("$line\n")
+                    inst.stdin.flush()
+                }
+            } catch (e: Exception) {
+                feedback.add("Error: No se pudo enviar el comando (${e.message})")
+            }
+        }
+        if (feedback.isNotEmpty()) echo(serverId, feedback)
+        return feedback
+    }
+
     /** `whitelist on` o `difficulty hard` por consola cuentan como ajuste: valen tras reiniciar. */
     private fun followSetting(serverId: String, line: String, feedback: List<String>) {
+        forgetRemoved(serverId, line)
         if (!translateCommandFeedback(line, feedback).first) return
         val words = line.lowercase(Locale.ROOT).removePrefix("minecraft:").split(Regex("\\s+"))
         if (words.size != 2) return
@@ -1891,7 +2377,7 @@ class ServerManager(
             return
         }
         ioExec.execute {
-            val resp = commandClient(serverId, inst)?.request(
+            val resp = commandClient(inst)?.request(
                 "suggest",
                 mapOf("line" to clean, "source" to "admin"),
                 timeoutMs = 1500
@@ -1916,7 +2402,7 @@ class ServerManager(
     fun saveWorld(serverId: String, callback: (Boolean, String) -> Unit) {
         val inst = running[serverId] ?: return callback(false, "Servidor detenido")
         ioExec.execute {
-            val resp = bulkClient(serverId, inst)?.request("save", timeoutMs = 120_000)
+            val resp = bulkClient(inst)?.request("save", timeoutMs = 120_000)
             val ok = resp?.optBoolean("ok", false) == true
             val msg = if (ok) "Mundo guardado" else (resp?.optString("error") ?: "No se pudo guardar")
             if (ok) {
@@ -1932,8 +2418,8 @@ class ServerManager(
     fun createBackup(serverId: String, name: String? = null, callback: (Boolean, String) -> Unit) {
         val inst = running[serverId] ?: return callback(false, "Inicia el servidor para crear copia")
         ioExec.execute {
-            val extras = if (!name.isNullOrBlank()) mapOf("name" to name.trim()) else emptyMap()
-            val resp = bulkClient(serverId, inst)?.request("backup", extras, timeoutMs = BULK_TIMEOUT_MS)
+            val extras = if (!name.isNullOrBlank()) mapOf("name" to name.trim()) else if (inst.hasMods) mapOf("keep" to inst.config.backupKeep) else emptyMap()
+            val resp = bulkClient(inst)?.request("backup", extras, timeoutMs = BULK_TIMEOUT_MS)
             val ok = resp?.optBoolean("ok", false) == true
             val path = resp?.optString("path", "") ?: ""
             val msg = if (ok) "Copia completada" else (resp?.optString("error") ?: "Error al crear copia")
@@ -1992,7 +2478,7 @@ class ServerManager(
     /** ZIP del mundo con el servidor en marcha, coherente (lo hace el motor tras guardar). */
     fun exportLiveWorld(serverId: String, dest: File): Pair<Boolean, String> {
         val inst = running[serverId] ?: return false to "Servidor detenido"
-        val resp = bulkClient(serverId, inst)?.request("export", mapOf("path" to dest.absolutePath), BULK_TIMEOUT_MS)
+        val resp = bulkClient(inst)?.request("export", mapOf("path" to dest.absolutePath), BULK_TIMEOUT_MS)
         return (resp?.optBoolean("ok", false) == true) to (resp?.optString("error") ?: "El motor no contesta")
     }
 
@@ -2004,7 +2490,8 @@ class ServerManager(
         }
         ioExec.execute {
             val (ok, output) = try {
-                runCliOneShot(repository.serverDir(serverId), listOf("backup", "restore", backupName))
+                if (repository.loadServer(serverId)?.kind == ServerKind.MODS) repository.restoreZipBackup(serverId, backupName)
+                else runCliOneShot(repository.serverDir(serverId), listOf("backup", "restore", backupName))
             } finally {
                 repository.release(serverId)
             }
@@ -2118,8 +2605,18 @@ class ServerManager(
         }
     }
 
+    /** Los conectados a un servidor con mods, en una sola pregunta. */
+    private fun modsPlayers(inst: RunningInstance): List<JSONObject> {
+        val arr = inst.controlClient?.request("query", mapOf("what" to "players"))?.optJSONArray("data") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+    }
+
     private fun fetchPlayerMeta(inst: RunningInstance): Map<String, Triple<Int, String, String>> {
         val out = LinkedHashMap<String, Triple<Int, String, String>>()
+        if (inst.hasMods) {
+            for (p in modsPlayers(inst)) out[p.optString("name").lowercase(Locale.ROOT)] = Triple(p.optInt("ping", -1), "", normalizeDimension(p.optString("dimension")))
+            return out
+        }
         // El motor los da en páginas de 10.
         for (page in 1..10) {
             val fb = quietCommand(inst, if (page == 1) "soulshale players" else "soulshale players $page", 3000) ?: break
@@ -2150,9 +2647,212 @@ class ServerManager(
         if (withUuids.isNotEmpty()) return withUuids.distinct()
         return afterColon.split(",")
             .map { it.trim().substringBefore(" ") }
-            .filter { it.matches(Regex("^$PLAYER_NAME$")) }
+            .filter { playerNameRegex.matches(it) }
             .distinct()
     }
+
+    private fun openTunnel(cfg: ServerConfig, inst: RunningInstance, justStarted: Boolean): String? {
+        // Si ya está abierto, es que se aceptó: encender el Modo Online vale al reiniciar.
+        if (!inst.config.onlineMode && !cfg.tunnelConfirmOffline && !inst.tunnelAsked) return uncheckedAccounts(cfg)
+        // Al arrancar lo abre el motor.
+        if (justStarted && inst.tunnelAsked && inst.config.tunnelName == cfg.tunnelName) return null
+        // Guardar sin cambiar nada no puede echar a los que han entrado por él; ni volver a pedir la que hoy no le dan.
+        val now = getState(cfg.id).tunnelAddress
+        if (now.isNotEmpty() && (cfg.tunnelName.isEmpty() || now == TunnelNames.address(cfg.tunnelName) || cfg.tunnelName == inst.refusedName)) return null
+        if (needsOtherKey(cfg)) return "Esa dirección se estrena al reiniciar el servidor."
+        inst.tunnelAsked = true
+        // La de antes deja de valer en cuanto se pide otra.
+        updateState(cfg.id) { it.copy(tunnelAddress = "", tunnelRelayMs = -1) }
+        if (cfg.tunnelName.isNotEmpty()) {
+            inst.askedName = cfg.tunnelName
+            order(cfg.id, inst, "soulshale tunnel name ${cfg.tunnelName}")
+        }
+        order(cfg.id, inst, if (inst.config.onlineMode) "soulshale tunnel on" else "soulshale tunnel on confirm")
+        return null
+    }
+
+    private fun order(serverId: String, inst: RunningInstance, line: String) {
+        echo(serverId, listOf("> $line"))
+        send(serverId, inst, line)
+    }
+
+    private fun uncheckedAccounts(cfg: ServerConfig) =
+        if (cfg.onlineMode) "El servidor encendido todavía no comprueba las cuentas. Reinícialo y se podrá entrar desde fuera."
+        else "Con el Modo Online apagado, cualquiera podría entrar con el nombre de otro. Acéptalo en Conexión o enciéndelo en Acceso."
+
+    /** Lo que hace falta preguntar fuera de casa. Las pruebas ponen el suyo. */
+    @Volatile
+    internal var outsideWorld = OutsideWorld()
+
+    /**
+     * Pone en marcha en el servidor encendido la forma de entrar desde fuera que esté guardada, y para la otra. A [done] le llega, en el hilo
+     * de la pantalla, por qué no puede hasta que se reinicie, o `null` si está hecho.
+     */
+    fun applyOutside(serverId: String, done: (String?) -> Unit = {}) {
+        val inst = running[serverId]
+        // Si está arrancando, él mismo mira lo guardado en cuanto está en línea.
+        if (inst == null || !inst.reachedOnline || inst.manualStop) return
+        ioExec.execute {
+            val problem = applySaved(serverId, inst)
+            mainHandler.post { done(problem) }
+        }
+    }
+
+    /** De uno en uno y con lo que haya guardado en ese momento: abrir lo que se eligió antes podía llegar después de cerrar. */
+    private fun applySaved(serverId: String, inst: RunningInstance, justStarted: Boolean = false): String? {
+        synchronized(inst.outsideLock) {
+            val cfg = repository.loadServer(serverId) ?: return null
+            // Primero cerrar la puerta y después abrir el servidor a internet.
+            val listed = cfg.outside == OutsideAccess.HOME || !cfg.whitelist || repository.engineWhitelist(serverId) == true || quietOk(inst, "whitelist on").first
+            val way = if (listed) cfg.outside else OutsideAccess.HOME
+            if (way != OutsideAccess.DIRECT) {
+                try {
+                    repository.setHomeOnly(serverId, true)
+                } catch (_: java.io.IOException) {
+                    return "No se ha podido cerrar a los de fuera, porque no queda sitio en el móvil. Detén el servidor."
+                }
+                closeDirect(serverId, inst)
+                guardPort(serverId, inst)
+            }
+            // Aunque no haya llegado a abrirse: puede estar reintentándolo.
+            if (way != OutsideAccess.TUNNEL && inst.tunnelAsked) {
+                inst.tunnelAsked = false
+                order(serverId, inst, "soulshale tunnel off")
+                updateState(serverId) { it.copy(tunnelAddress = "", tunnelRelayMs = -1, tunnelCaptchaUrl = null, tunnelProblem = null) }
+            }
+            return when {
+                !listed -> "La lista blanca no se ha podido poner. Reinicia el servidor y arrancará con ella."
+                way == OutsideAccess.TUNNEL -> openTunnel(cfg, inst, justStarted)
+                way == OutsideAccess.DIRECT -> openDirect(cfg, inst)
+                else -> null
+            }
+        }
+    }
+
+    private fun openDirect(cfg: ServerConfig, inst: RunningInstance): String? {
+        if (!inst.config.onlineMode && !cfg.tunnelConfirmOffline && inst.direct == null) return uncheckedAccounts(cfg)
+        synchronized(inst) {
+            if (inst.direct?.name == cfg.directName || running[cfg.id] !== inst) return null
+            repository.setHomeOnly(cfg.id, false)
+            inst.direct?.stop()
+            inst.guard?.stop()
+            inst.guard = null
+            updateState(cfg.id) { it.copy(direct = null, leftOpen = false, tunnelAddress = "", tunnelRelayMs = -1, tunnelCaptchaUrl = null, tunnelProblem = null) }
+            inst.direct = DirectAccess(cfg.directName, inst.config.javaPort, outsideWorld, ::homeNetwork) { onDirect(cfg.id, inst, it) }.also { it.start() }
+        }
+        return null
+    }
+
+    /**
+     * El servidor ya cierra él mismo a los de fuera, pero hay routers que ponen su propia dirección a lo que reenvían, y entonces no los
+     * distingue. Si el puerto pudo quedar abierto, se mira desde fuera; si aún se entra, quien ha elegido «Solo en casa» tiene que saberlo.
+     */
+    private fun guardPort(serverId: String, inst: RunningInstance) {
+        val port = inst.config.javaPort
+        if (!prefs.mayBeOpen(port)) return
+        synchronized(inst) {
+            if (running[serverId] !== inst || inst.guard != null || inst.direct != null) return
+            inst.guard = DirectAccess("", port, outsideWorld, ::homeNetwork, guarding = true) { onGuard(serverId, inst, it) }.also { it.start() }
+        }
+    }
+
+    private fun onGuard(serverId: String, inst: RunningInstance, seen: DirectState) {
+        // Sin red no se sabe nada.
+        val open = if (seen.ip.isEmpty()) return else seen.reachable ?: return
+        val port = inst.config.javaPort
+        synchronized(inst) {
+            if (running[serverId] !== inst || inst.guard == null) return
+            // Quien ha colgado puede ser el propio servidor: que la regla ya no está en el router lo dice la persona, en Conexión.
+            if (!open) {
+                inst.guard?.stop()
+                inst.guard = null
+            } else {
+                prefs.notePort(port, open = true)
+            }
+        }
+        val before = getState(serverId).leftOpen
+        updateState(serverId) { it.copy(leftOpen = open) }
+        if (open && !before) {
+            note(serverId, "Desde fuera todavía se entra", "El puerto $port sigue abierto en tu router. Borra allí esa regla.")
+            adminAlerts.notifyStillOpen(serverId, inst.config.name, port)
+        }
+        if (!open && before) note(serverId, "Desde fuera ya no se entra", "El puerto $port ya no llega a este servidor.")
+    }
+
+    /** ¿Se está mirando ahora mismo si se llega desde fuera? */
+    fun isDirectOpen(serverId: String): Boolean = running[serverId]?.direct != null
+
+    private fun closeDirect(serverId: String, inst: RunningInstance) = synchronized(inst) {
+        inst.direct?.stop() ?: return@synchronized
+        inst.direct = null
+        updateState(serverId) { it.copy(direct = null, tunnelAddress = "") }
+        sendOutsidersAway(serverId, inst)
+    }
+
+    /** La puerta cerrada solo para a los que llegan: a los de fuera que ya habían entrado hay que echarlos. */
+    private fun sendOutsidersAway(serverId: String, inst: RunningInstance) = ioExec.execute {
+        val inside = inst.outsiders.toList()
+        // El motor puede estar ocupado, o el jugador entrando todavía.
+        for (attempt in 1..AWAY_ATTEMPTS) {
+            val left = inside.filter { it in inst.outsiders }
+            if (left.isEmpty() || running[serverId] !== inst || inst.direct != null) break
+            for (name in left) quietCommand(inst, "kick ${target(name)} Ahora solo se puede entrar desde casa")
+            Thread.sleep(AWAY_WAIT_MS)
+        }
+    }
+
+    /** Mira otra vez si se llega desde fuera, sin esperar a que le toque. `false` si ahora no hay nada que mirar. */
+    fun checkDirect(serverId: String): Boolean {
+        val inst = running[serverId] ?: return false
+        val watching = inst.direct ?: inst.guard
+        if (watching != null) {
+            watching.checkNow()
+            return true
+        }
+        // Quien vigilaba se fue al ver que no se llegaba: si se pide otra vez, se mira de verdad.
+        if (!inst.reachedOnline || repository.loadServer(serverId)?.directEnabled != false) return false
+        guardPort(serverId, inst)
+        return inst.guard != null
+    }
+
+    private fun onDirect(serverId: String, inst: RunningInstance, direct: DirectState) {
+        val t = nowTime()
+        val address = if (direct.reachable == false) "" else direct.address
+        val moved = synchronized(inst) {
+            if (running[serverId] !== inst || inst.direct == null) return
+            if (direct.reachable != false) prefs.notePort(inst.config.javaPort, open = true)
+            // Guardada, porque la IP suele cambiar con un corte de luz o de internet, y entonces en pantalla ya no queda la de antes.
+            direct.reachable == true && repository.notePublicIp(serverId, direct.ip)
+        }
+        updateState(serverId) { st ->
+            if (running[serverId] !== inst || inst.direct == null) return@updateState st
+            val event = when {
+                moved -> ActivityEvent(t, "Tu dirección ha cambiado", address, "tunnel", address)
+                st.direct != null && st.direct.reachable == direct.reachable -> null
+                direct.reachable == true -> ActivityEvent(t, "Se puede entrar desde fuera", address, "tunnel", address)
+                direct.reachable == null -> ActivityEvent(t, "No se ha podido comprobar si se llega desde fuera", address, "tunnel", address)
+                else -> ActivityEvent(t, "No se llega desde fuera", direct.note, "tunnel")
+            }
+            st.copy(direct = direct, tunnelAddress = address, activityEvents = if (event == null) st.activityEvents else (listOf(event) + st.activityEvents).take(60))
+        }
+        if (moved) adminAlerts.notifyNewAddress(serverId, inst.config.name, address)
+    }
+
+    /** `null` si el móvil sale por datos móviles: ahí no hay router en el que abrir nada. */
+    fun homeNetwork(): HomeNetwork? = try {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val net = cm.activeNetwork
+        val caps = cm.getNetworkCapabilities(net)
+        val vpn = caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        val home = caps != null && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
+        val router = cm.getLinkProperties(net)?.routes?.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }?.gateway?.hostAddress
+        if (home) HomeNetwork(findLocalIp(), if (vpn || router == null) "192.168.1.1" else router, vpn) else null
+    } catch (_: Exception) {
+        null
+    }
+
+    /** Se ha elegido otra dirección: lo que se dijo de la de antes ya no cuenta. */
+    fun clearTunnelProblem(serverId: String) = updateState(serverId) { it.copy(tunnelProblem = null) }
 
     /** Ejecuta una orden suelta del motor. Devuelve si fue bien y, si no, su último mensaje. */
     private fun runCliOneShot(dir: File, subArgs: List<String>): Pair<Boolean, String> {
@@ -2164,6 +2864,7 @@ class ServerManager(
             pb.redirectErrorStream(true)
             pb.environment()["SOULSHALE_EULA"] = "true"
             pb.environment()["SOULSHALE_COLOR"] = "never"
+            pb.environment()["SOULSHALE_PLUGINS__ENABLED"] = "false"
             pb.environment()["HOME"] = dir.absolutePath
             pb.environment()["TMPDIR"] = context.cacheDir.absolutePath
             val proc = pb.start()
@@ -2173,7 +2874,7 @@ class ServerManager(
             val reader = Thread {
                 try {
                     proc.inputStream.bufferedReader().forEachLine { l ->
-                        if (l.isNotBlank()) tail.set(l.replace(logPrefixRegex, "").trim())
+                        if (l.isNotBlank()) tail.set(l.replace(EngineLog.PREFIX, "").trim())
                     }
                 } catch (_: Exception) {
                 }
@@ -2394,8 +3095,17 @@ class ServerManager(
             batteryMethod = methodLabel,
             localIp = findLocalIp(),
             thermalStatus = readThermalStatus(),
-            batteryDraining = isDrainingWhilePlugged(plugged, pluggedPeakPct, pct)
+            batteryDraining = isDrainingWhilePlugged(plugged, pluggedPeakPct, pct),
+            powerSave = isPowerSaving()
         )
+    }
+
+    private fun isPowerSaving(): Boolean = try {
+        (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isPowerSaveMode ||
+            // El interruptor propio de Xiaomi, que no siempre enciende el de Android.
+            android.provider.Settings.System.getInt(context.contentResolver, "POWER_SAVE_MODE_OPEN", 0) == 1
+    } catch (_: Exception) {
+        false
     }
 
     private fun readThermalStatus(): Int = try {
@@ -2490,19 +3200,21 @@ class ServerManager(
 
     private fun updateState(serverId: String, updater: (ServerRuntimeState) -> ServerRuntimeState) {
         // Lo tocan el lector del log, el sondeo y las órdenes: sin candado se perdían cambios.
-        val updated = synchronized(stateLock) {
-            updater(getState(serverId)).also { states[serverId] = it }
-        }
+        synchronized(stateLock) { states[serverId] = updater(getState(serverId)) }
+        // Con un aviso en camino basta: cuando llegue, cuenta lo último. Una avalancha de líneas atascaría la pantalla.
+        if (!telling.add(serverId)) return
         mainHandler.post {
-            for (l in listeners) {
-                l.onServerStateChanged(serverId, updated)
-            }
+            telling.remove(serverId)
+            val state = getState(serverId)
+            for (l in listeners) l.onServerStateChanged(serverId, state)
         }
     }
 
     private fun nowTime(): String = timeFmt.get()?.format(Date()) ?: "--:--"
 
     companion object {
+        /** Lo que se guarda de una línea del registro. Con mods, un jugador puede hacer que una ocupe megas. */
+        private const val MAX_LOG_LINE = 16_000
         const val LOW_BATTERY_THRESHOLD_PCT = 10
         const val RESUME_MIN_BATTERY_PCT = 15
         const val HUNG_ENGINE_POLLS = 30
@@ -2511,16 +3223,38 @@ class ServerManager(
         const val WATCHDOG_MAX_RESTARTS = 3
         const val WATCHDOG_WINDOW_MS = 10 * 60 * 1000L
         private const val STOP_GRACE_S = 90L
+        private const val DOOR_WAIT_MS = 90_000L
+        private const val HUNG_SAVE_S = 30L
+        private const val FAILED_START_S = 20L
+        private const val KILLED_EXIT_CODE = 137
+        private const val IN_WORLD_WAIT_MS = 60_000L
+        private const val IN_WORLD_STEP_MS = 300L
+        private const val IN_WORLD_STEP_EACH_MS = 50L
+        private const val GREETING_DELAY_MS = 1200L
         private const val COMMAND_TIMEOUT_MS = 12_000L // el motor contesta como mucho a los 5 s
         private const val BULK_TIMEOUT_MS = 30 * 60 * 1000L
+        private const val ODD_NAME_ATTEMPTS = 3
+        private const val AWAY_ATTEMPTS = 10
+        private const val AWAY_WAIT_MS = 1500L
         private const val PLAYER_NAME = """[^\s\[\]()<>,"/\\]{1,32}"""
-        private val validTargetRegex = Regex("^[A-Za-z0-9_.:-]{1,45}$")
-        private val playerNameRegex = Regex("""^[.A-Za-z0-9_*+~!-][A-Za-z0-9_.*+~!-]{0,31}$""")
+        const val BRIDGE_SOCKET = "puente.sock"
+        private val validTargetRegex = Regex("^[A-Za-z0-9_.:+-]{1,45}$")
+        /** Los que se pueden escribir tal cual en cualquier orden, sin comillas. */
+        private val plainNameRegex = Regex("^[A-Za-z0-9_.+-]{1,16}$")
+        /** Los de Bedrock llevan un símbolo delante, y sin Modo Online cualquiera se puede poner alguno. */
+        private val playerNameRegex = Regex("^[A-Za-z0-9_.+*~!-]{1,16}$")
         // `<jugador> …`, `* jugador …` (/me) y `jugador issued server command: …`
         private val chatLogRegex = Regex("""^(?:\[[^\]]+\]\s+)?(?:<[^>]+>\s|\*\s)|^\S+ issued server command: """)
 
         /** Nombre suelto que se puede poner en una orden: sin espacios, selectores ni comillas. */
         fun isValidPlayerName(name: String): Boolean = playerNameRegex.matches(name)
+
+        /** Alguien que está dentro, en una orden (`kick`, `gamemode`, `tp`…). Sin Modo Online, uno se puede llamar «@a», y suelto querría decir «todos». */
+        fun target(name: String): String =
+            if (plainNameRegex.matches(name)) name else "@a[limit=1,name=\"${name.replace("\\", "\\\\").replace("\"", "\\\"")}\"]"
+
+        /** Alguien en una orden de listas (`op`, `ban`, `whitelist`…). Esas leen el nombre tal cual hasta el espacio, y valen con él fuera. */
+        fun profile(name: String): String = if (name.isNotEmpty() && name[0] != '@' && name.none { it.isWhitespace() }) name else target(name)
 
         /**
          * «120 72 -45», «120.5 72 -45.3», «120, 72, -45» o con coma decimal («120,5 72 -45,5»).
@@ -2569,6 +3303,10 @@ class ServerManager(
         fun isValidCommandTarget(target: String): Boolean = validTargetRegex.matches(target)
 
         fun isPlayerChatLogLine(cleanLine: String): Boolean = chatLogRegex.containsMatchIn(cleanLine.trim())
+
+        /** El motor contesta al empezar cada ciclo: mientras uno se alarga, no contesta. */
+        fun silentText(sinceMs: Long, nowMs: Long = System.currentTimeMillis()): String =
+            "Sin respuesta desde hace ${((nowMs - sinceMs) / 1000).coerceAtLeast(1)} s"
 
         fun shouldTriggerCriticalShutdown(
             criticalThresholdPct: Int,

@@ -1,7 +1,6 @@
 package dev.jowy05.jscraft.ui
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
 import android.view.Gravity
@@ -11,11 +10,11 @@ import android.view.View
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
 import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.model.ServerConfig
+import dev.jowy05.jscraft.model.ServerKind
 import dev.jowy05.jscraft.model.ServerRuntimeState
 import dev.jowy05.jscraft.model.ServerStatus
 
@@ -46,7 +45,8 @@ class MainActivity : BaseActivity(), ServerManager.Listener {
         if (savedInstanceState == null && intent.getBooleanExtra("auto_start_last", false)) {
             val targetId = intent.getStringExtra("auto_start_server_id") ?: app.prefs.lastActiveServerId
             if (!targetId.isNullOrEmpty() && app.repository.loadServer(targetId) != null) {
-                openServer(targetId, autoStart = true)
+                // Ya lo ha encendido quien abre esta pantalla. Aquí no: otra app podría pedirlo.
+                openServer(targetId, autoStart = false)
             }
         }
     }
@@ -105,7 +105,7 @@ class MainActivity : BaseActivity(), ServerManager.Listener {
                     gravity = Gravity.CENTER
                 })
                 addView(TextView(this@MainActivity).apply {
-                    text = "Pulsa «Crear servidor» abajo para preparar tu primer mundo Soulshale 100 % Vanilla."
+                    text = "Pulsa «Crear servidor»: Vanilla, con tus datapacks o con tus mods."
                     setTextColor(getColor(R.color.text_secondary))
                     textSize = 13.5f
                     gravity = Gravity.CENTER
@@ -165,7 +165,7 @@ class MainActivity : BaseActivity(), ServerManager.Listener {
             }
             ServerStatus.STOPPED -> {
                 dot.setBackgroundResource(R.drawable.dot_stopped)
-                tvStatus.text = "Detenido"
+                tvStatus.text = if (srv.kind == ServerKind.MODS) "Detenido · Mods" else "Detenido"
                 btnAction.setImageResource(R.drawable.ic_play)
                 btnAction.setOnClickListener { startOrRotateServer(srv) }
             }
@@ -177,23 +177,12 @@ class MainActivity : BaseActivity(), ServerManager.Listener {
     }
 
     private fun startOrRotateServer(target: ServerConfig) {
-        val activeOthers = app.serverManager.activeServerIds().filter { it != target.id }
-        if (activeOthers.isEmpty()) {
-            openServer(target.id, autoStart = true)
-            return
+        if (app.serverManager.activeServerIds().none { it != target.id }) return openServer(target.id, autoStart = true)
+        Ui.askToSwitch(this, target, onBoth = { openServer(target.id, autoStart = true) }) {
+            app.serverManager.switchToServer(target.id) {
+                if (Ui.alive(this)) openServer(target.id, autoStart = false)
+            }
         }
-        val activeName = app.repository.loadServer(activeOthers.first())?.name ?: activeOthers.first()
-        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle("Rotar servidor")
-            .setMessage("«$activeName» está encendido ahora mismo. ¿Guardarlo, detenerlo e iniciar «${target.name}» automáticamente?")
-            .setNegativeButton("Cancelar", null)
-            .setNeutralButton("Abrir ambos") { _, _ -> openServer(target.id, autoStart = true) }
-            .setPositiveButton("Rotar ahora") { _, _ ->
-                Toast.makeText(this, "Guardando «$activeName» y cambiando a «${target.name}»…", Toast.LENGTH_LONG).show()
-                app.serverManager.switchToServer(target.id) {
-                    if (Ui.alive(this)) openServer(target.id, autoStart = false)
-                }
-            }.show()
     }
 
     private fun openServer(serverId: String, autoStart: Boolean) {
