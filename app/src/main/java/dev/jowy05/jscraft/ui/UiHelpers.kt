@@ -23,6 +23,8 @@ import android.widget.TextView
 import android.widget.Toast
 import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
+import dev.jowy05.jscraft.core.TunnelNames
+import dev.jowy05.jscraft.model.ServerConfig
 
 object Ui {
     val easeInOut = AccelerateDecelerateInterpolator()
@@ -55,6 +57,30 @@ object Ui {
         Toast.makeText(ctx, text, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
     }
 
+    /** Por qué un nombre no vale para la entrada directa, si no vale. */
+    fun refuseDirectName(name: String): String? = if (TunnelNames.hidesAnIp(name)) "No puede llevar una IP dentro." else null
+
+    fun confirmDeviceOwner(a: Activity, onYes: () -> Unit) = confirm(
+        a, "¿Dar a JS-Craft el mando del móvil?",
+        "Con esa orden, JS-Craft, y cualquier mod que pongas, puede instalar apps sin preguntar o borrar el móvil. Hazlo solo en uno vacío y dedicado al servidor.", "Copiar la orden", onYes
+    )
+
+    /** Hay otro servidor encendido, y la memoria del móvil es para los dos. */
+    fun askToSwitch(a: Activity, target: ServerConfig, onBoth: () -> Unit, onSwitch: () -> Unit) {
+        val app = JsCraftApp.instance
+        val other = app.serverManager.activeServerIds().firstOrNull { it != target.id }?.let { app.repository.loadServer(it)?.name ?: it } ?: return onBoth()
+        AlertDialog.Builder(a, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Rotar servidor")
+            .setMessage("«$other» está encendido, y con los dos a la vez se reparten la memoria del móvil. ¿Guardarlo, detenerlo e iniciar «${target.name}»?")
+            .setNegativeButton("Cancelar", null)
+            .setNeutralButton("Abrir ambos") { _, _ -> onBoth() }
+            .setPositiveButton("Rotar ahora") { _, _ ->
+                toast(a, "Guardando «$other» y cambiando a «${target.name}»…", long = true)
+                onSwitch()
+            }
+            .show()
+    }
+
     /** Pregunta antes de una acción que no se puede deshacer. */
     fun confirm(a: Activity, title: String, message: String, action: String, onYes: () -> Unit) {
         AlertDialog.Builder(a, android.R.style.Theme_Material_Dialog_Alert)
@@ -69,26 +95,31 @@ object Ui {
      * Trabajo de disco o red fuera del hilo principal con un aviso que no se puede cerrar.
      * [done] solo se llama si la pantalla sigue viva.
      */
-    fun <T> work(a: Activity, title: String, block: () -> T, done: (T) -> Unit) {
+    fun <T> work(a: Activity, title: String, block: () -> T, done: (T) -> Unit) = workStep(a, title, { _ -> block() }, done = done)
+
+    /** Igual que [work], contando por dónde va: [block] recibe con qué cambiar el texto del aviso. Con [onCancel] se puede cancelar. */
+    fun <T> workStep(a: Activity, title: String, block: ((String) -> Unit) -> T, onCancel: (() -> Unit)? = null, done: (T) -> Unit) {
+        val step = TextView(a).apply {
+            text = "No cierres la app…"
+            setTextColor(a.getColor(R.color.text_primary))
+            setPadding(dp(a, 14), 0, 0, 0)
+        }
         val box = LinearLayout(a).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             val p = dp(a, 20)
             setPadding(p, p, p, p)
             addView(ProgressBar(a))
-            addView(TextView(a).apply {
-                text = "No cierres la app…"
-                setTextColor(a.getColor(R.color.text_primary))
-                setPadding(dp(a, 14), 0, 0, 0)
-            })
+            addView(step)
         }
         val dlg = AlertDialog.Builder(a, android.R.style.Theme_Material_Dialog_Alert)
             .setTitle(title).setView(box).setCancelable(false)
             // Un archivo en la nube puede tardar: el trabajo sigue aunque se quite el aviso.
             .setNegativeButton("Ocultar", null)
+            .apply { if (onCancel != null) setNeutralButton("Cancelar") { _, _ -> onCancel() } }
             .show()
         Thread {
-            val result = runCatching(block)
+            val result = runCatching { block { text -> a.runOnUiThread { step.text = text } } }
             a.runOnUiThread {
                 if (!alive(a)) return@runOnUiThread
                 dlg.dismiss()
@@ -166,6 +197,8 @@ object Ui {
         trailingText: String? = null,
         showChevron: Boolean = true,
         monoSubtitle: Boolean = false,
+        /** En vez de [subtitle], uno que se pone al día solo. */
+        liveSubtitle: TextView? = null,
         onClick: () -> Unit
     ): LinearLayout {
         return LinearLayout(ctx).apply {
@@ -195,15 +228,17 @@ object Ui {
                     setTextColor(ctx.getColor(R.color.text_primary))
                     textSize = 15f
                 })
-                if (!subtitle.isNullOrEmpty()) {
-                    addView(TextView(ctx).apply {
-                        text = subtitle
+                val below = liveSubtitle ?: subtitle?.takeIf { it.isNotEmpty() }?.let {
+                    TextView(ctx).apply {
+                        text = it
                         setTextColor(ctx.getColor(R.color.text_secondary))
-                        textSize = 12.5f
-                        if (monoSubtitle) typeface = Typeface.MONOSPACE
-                        setPadding(0, dp(ctx, 2), 0, 0)
-                    })
+                    }
                 }
+                below?.apply {
+                    textSize = 12.5f
+                    if (monoSubtitle) typeface = Typeface.MONOSPACE
+                    setPadding(0, dp(ctx, 2), 0, 0)
+                }?.let(::addView)
             })
 
             if (!trailingText.isNullOrEmpty()) {
@@ -277,6 +312,43 @@ object Ui {
             isFocusable = true
             setOnClickListener { sw.toggle() }
         }
+    }
+
+    /** Una dirección que, si no cabe en una línea, se parte por los puntos y no por la mitad de un número. */
+    fun breakable(address: String): String = address.replace(".", "\u200B.").replace(":", "\u200B:")
+
+    /** Una fila de botones de los que solo uno puede estar puesto. [options]: clave y texto. */
+    fun chips(ctx: Context, options: List<Pair<String, String>>, initial: String, onSelect: (String) -> Unit): LinearLayout {
+        var selected = initial
+        val views = ArrayList<Pair<String, TextView>>()
+        fun refresh() {
+            for ((key, tv) in views) {
+                val on = key == selected
+                tv.setBackgroundResource(if (on) R.drawable.bg_btn_primary else R.drawable.bg_btn_secondary)
+                tv.setTextColor(ctx.getColor(if (on) R.color.text_on_accent else R.color.text_primary))
+                tv.setTypeface(null, if (on) Typeface.BOLD else Typeface.NORMAL)
+                tv.isSelected = on // para quien usa lector de pantalla
+            }
+        }
+        val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((i, option) in options.withIndex()) {
+            val tv = TextView(ctx).apply {
+                text = option.second
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setPadding(dp(ctx, 6), dp(ctx, 10), dp(ctx, 6), dp(ctx, 10))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply { if (i > 0) marginStart = dp(ctx, 8) }
+                setOnClickListener {
+                    selected = option.first
+                    refresh()
+                    onSelect(option.first)
+                }
+            }
+            views.add(option.first to tv)
+            row.addView(tv)
+        }
+        refresh()
+        return row
     }
 
     fun radioIndicator(ctx: Context, selected: Boolean): View {

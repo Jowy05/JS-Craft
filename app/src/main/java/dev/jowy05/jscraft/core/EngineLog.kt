@@ -29,16 +29,45 @@ object EngineLog {
     /** El túnel se ha apagado o el relay lo ha rechazado: la dirección anterior ya no vale. */
     fun tunnelEnded(line: String): Boolean = line == "Tunnel off" || stoppedRegex.matches(line)
 
-    fun tunnelStopReason(line: String): String? = stoppedRegex.find(line)?.groupValues?.get(1)
+    /** El servicio solo deja estrenar unos pocos nombres al día desde cada red. */
+    fun noMoreNamesToday(line: String): Boolean = stoppedRegex.find(line)?.groupValues?.get(1)?.startsWith(NO_MORE_NAMES) == true
+
+    private const val NO_MORE_NAMES = "Too many new names"
+
+    fun tunnelStopReason(line: String): String? = stoppedRegex.find(line)?.groupValues?.get(1)?.let { why ->
+        when {
+            why.startsWith("This name belongs to another server") -> "Esa dirección es ya de otro servidor. Elige otra en Conexión."
+            why.startsWith(NO_MORE_NAMES) -> "Hoy ya no se pueden estrenar más direcciones desde tu red. De momento sale con la que da el servicio; mañana, al encenderlo, con la tuya."
+            why.startsWith("This name is reserved") -> "Esa dirección no se puede usar. Elige otra en Conexión."
+            why.contains("connected again", true) || why.contains("another connection", true) || why.contains("same key", true) ->
+                "Hay otro servidor encendido con esta misma dirección."
+            else -> why
+        }
+    }
 
     /** Nombre del archivo de una copia terminada, sin la ruta interna de la app. */
     fun backupFile(line: String): String? = backupRegex.find(line)?.groupValues?.get(1)
+
+    /** Quién acaba de entrar y desde qué IP. Minecraft le pone una barra delante, y lo del otro lado de los dos puntos es su puerto. */
+    fun cameFrom(line: String): Pair<String, String>? = cameFromRegex.find(line)?.let { it.groupValues[1] to it.groupValues[2] }
+
+    private val cameFromRegex = Regex("""^(\S{1,32}?)\[/?\[?([0-9a-fA-F.:]{2,45})(?:%[^\s\[\]]{1,16})?]?:\d{1,5}] logged in with entity id """)
+
+    /** Por qué no ha salido una copia. De las automáticas no se entera nadie más. */
+    fun backupFailure(line: String): String? = backupFailedRegex.find(line)?.groupValues?.get(1)?.let { why ->
+        if (why.contains("No space left", true) || why.contains("os error 28")) "No queda sitio en el móvil." else why
+    }
+
+    private val backupFailedRegex = Regex("""^Backup of level '[^']{1,64}' failed: (.{1,300})""")
 
     /** Nombre interno del datapack que impide generar el mundo, o null si el arranque falló por otra cosa. */
     fun brokenDatapack(line: String): String? =
         worldgenRegex.find(line)?.groupValues?.get(1)?.takeIf { it != "minecraft" }
 
     private val ownRegex = Regex("""^\[\d{2}:\d{2}:\d{2}] \[[^\]]+/[A-Z]+]: """)
+
+    /** Lo que va delante de cada línea: la hora y quién la escribe. */
+    val PREFIX = Regex("""^\[\d{2}:\d{2}:\d{2}\]\s*\[[^\]]+\]:\s*""")
 
     /**
      * Si la línea la empieza el motor. Lo que sigue a un salto de línea lo escribe sangrado y sin hora, porque puede

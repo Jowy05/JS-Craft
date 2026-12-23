@@ -30,7 +30,7 @@ class ServerService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val name = intent?.getStringExtra(EXTRA_SERVER_NAME) ?: "Servidor activo"
-        val text = intent?.getStringExtra(EXTRA_STATUS_TEXT) ?: "Ejecutando Soulshale…"
+        val text = intent?.getStringExtra(EXTRA_STATUS_TEXT) ?: "Servidor en marcha…"
         val notif = buildNotification(this, name, text)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)

@@ -1,70 +1,51 @@
-# Soporte de mods en JS-Craft: qué se puede hacer
+# Mods en JS-Craft
 
-*22-12-2026. Investigado sobre Soulshale beta.35 y Minecraft 26.4.1. «Probado» = ejecutado dentro de la app en un
-emulador Android 16 de 4 GB; todavía nada en un móvil.*
+Desde la 0.7.0, al crear un servidor se elige **Mods** y se traen los archivos. Son mods de **Fabric para Minecraft 26.4.1**.
 
-> **Novedad del mismo día:** el servidor Fabric puede ir **sin Java aparte y con la mitad de RAM**, traduciendo Minecraft al
-> formato de Android. Probado con 286 mods en Android virtual: ver [`TRADUCTOR-MODS.md`](TRADUCTOR-MODS.md). Cambia la vía 2.
+## Qué se puede traer
+- **`.jar`** de Fabric, uno o varios a la vez, o un **`.zip`** con varios dentro.
+- **Un paquete `.mrpack`** de Modrinth. La app descarga lo que lleva en su lista, solo la parte de servidor, y comprueba cada archivo con su huella.
+- **Datapacks** `.zip`, que también valen aquí.
 
-## En corto
-Soulshale **no** carga mods de Fabric, Forge ni NeoForge, y su autor lo deja fuera del proyecto
-([issue 60](https://github.com/hthoene/soulshale/issues/60)). Hay dos caminos buenos y se complementan:
+La app mira cada archivo por dentro y, si no vale, dice por qué: es de Forge o NeoForge, es para otra versión, es un plugin de Paper, está a medio descargar… También avisa si a un mod le
+falta otro. Desde el PC se suben con el panel web.
 
-1. **Plugins nativos de Soulshale** en los servidores de siempre. Barato y sirve en cualquier móvil.
-2. **Un segundo tipo de servidor, «Fabric»**, con Java dentro de la app. Mods de verdad; pensado para móviles con más de 4 GB.
+Los de Forge, NeoForge y Quilt no funcionan. Los paquetes de CurseForge tampoco, porque no deja descargar sus mods desde otra app.
 
-| Vía | Qué da | ¿Instala algo el jugador? | RAM | Móvil con 4 GB | Móvil con 8 GB | Trabajo |
-|---|---|---|---|---|---|---|
-| **1. Plugins Soulshale** | Voz por proximidad, terreno lejano, recorte de mundo, datos en el tabulador | Solo para voz o terreno lejano | +5 MB (probado con 2) | Sí | Sí | Poco |
-| **2. Servidor Fabric** | Unos 3.800 mods de Modrinth marcados para 26.4.1 | No, si el mod es solo de servidor; sí, si añade bloques o criaturas | 460 MB vacío, 740 MB con 3 jugadores (probado) | Muy justo | Sí | Bastante |
-| 3. Plugins Paper/Spigot (Open Bukkit Layer) | EssentialsX, LuckPerms… | No | 300-700 MB (estimado) | Justo | Sí | Bastante; es beta y sin Android |
-| 4. Plugins WASM | Hoy no hay ninguno publicado | No | Poca | Sí | Sí | Esperar |
-| 5. NeoForge / Forge | Sus mods | Casi siempre | Más que Fabric | No | Pocos mods | Después de Fabric |
+**Un mod es un programa**: puede leer todo lo que hay en JS-Craft y hablar con los aparatos de tu Wi-Fi, y Android no permite separarlo del resto de la app. Trae solo los que conozcas, de
+Modrinth o de la página de su autor. La app lo dice la primera vez.
 
-## Lo que he probado
-**Plugins nativos.** Compilé `tablist` y `trim` (oficiales, Apache-2.0) y los cargué en el mismo motor de la app: arrancan,
-`/plugins` los lista y un jugador-bot recibe el pie del tabulador. Motor: 197 → 202 MB. Las cuatro oficiales
-(`voice`, `distant`, `tablist`, `trim`) compilan también para ARM64.
+**¿Tienen que instalarlos tus amigos?** Los que solo cambian el servidor (rendimiento, terreno, órdenes), no. Los que añaden bloques, objetos o criaturas, sí: con Fabric y el mismo mod en su PC. La
+invitación que se comparte desde la app lleva la lista, hasta doce.
 
-**Servidor Fabric.** Fabric Loader 0.20.1 + Fabric API, Lithium y FerriteCore, con Java 25 para Android:
-- Funciona con las reglas actuales de Android (targetSdk 34): un lanzador nativo de 8 KB (`native/experimentos/lanzador-java.c`) va en la APK y abre la máquina
-  virtual de Java desde la carpeta de datos.
-- Primer arranque 75 s (descarga Minecraft); los siguientes, 30 s. Parada limpia.
-- 3 jugadores-bot andando: 739 MB de RAM (heap de 900 MB) y 8,6 ms por tick.
-- **Esos tiempos son del procesador del PC.** El del 8T es muchísimo más lento: falta medirlo en el móvil.
-- En disco: 160 MB de Java + 155 MB de servidor. No va en la APK: se descarga al crear el primer servidor Fabric.
+## Cómo está hecho
+| Pieza | Qué es |
+|---|---|
+| **Minecraft con Fabric** | El servidor original de Mojang con el cargador de Fabric. La app los descarga de sus sitios oficiales la primera vez y los comparte entre servidores |
+| **Java 25** | También se descarga. Android trae otro Java que no sirve para esto. Cómo se arranca y con qué opciones, en [`native/lanzador-java`](../native/lanzador-java/LEEME.md) |
+| **El puente** ([`native/puente`](../native/puente)) | Un mod nuestro muy pequeño que va dentro de la app. Habla con ella por el mismo socket y con las mismas palabras que Soulshale |
 
-## Avisos importantes
-- **La voz no pasa por el túnel de Soulshale** (solo lleva TCP). Con amigos de fuera hace falta abrir el puerto UDP 24454.
-- Un servidor Fabric **no tiene el túnel de Soulshale**: para jugar desde fuera hay que abrir puerto o usar otro túnel.
-- Tampoco sirven para él las funciones que dependen de Soulshale (detector de lag, pregenerador, tareas, copias
-  incrementales, socket de control). La consola, los jugadores y las copias habría que hacerlas aparte.
-- Los mundos no se comparten: Soulshale guarda en `.vwr` y Fabric en Anvil. Se puede pasar exportando a Vanilla.
-- Java para Android: el paquete usado (AngelAuraMC, 25.0.5) está alineado a 4 KB; no valdrá en móviles con páginas de
-  16 KB. Su repositorio no declara licencia propia (OpenJDK es GPLv2 + Classpath Exception): revisarlo antes de publicar.
-- Hay apps parecidas de código abierto (MCmobileserver, Minexa), pero son AGPL/GPL: sirven de referencia, no para copiar.
+Son unos 110 MB de descarga y 230 ya instalados, una vez para todos los servidores con mods. Se pueden borrar en los ajustes de la app. Ni en la app ni en este repositorio hay código
+de Mojang ni mods de nadie.
 
-## Propuesta por fases
-### 0.6.0 · Plugins de Soulshale
-- **Ajustes → Plugins** (nueva): lista con interruptor, descripción, qué necesita el jugador y RAM. «Se aplica al reiniciar».
-- Vienen incluidos en la APK, compilados para ARM64: *Datos en el tabulador*, *Recortar mundo*, *Voz por proximidad*,
-  *Terreno lejano*.
-- *Voz*: aviso claro de que con el túnel no se oye a los de fuera, y el puerto UDP a abrir.
-- *Terreno lejano*: límite de radio, porque puede ocupar 1-2 GB por jugador.
-- Seguridad: solo los incluidos. Un plugin ajeno se ejecuta con los permisos de la app.
+## Qué cambia respecto a un servidor sin mods
+- **Gasta más procesador y tarda más en encenderse.** Soulshale está hecho para gastar poco; con mods hace falta el Minecraft original. Medido en un Redmi Note 8T, que tiene 4 GB, con 5 mods ligeros,
+  visión 6 y simulación 4 (lo que pone la app en uno así): un minuto para encenderse y unos 560 MB de RAM, igual con 4 que con 8 jugadores moviéndose. El primer minuto con gente va a tirones, mientras Java coge ritmo y se genera el terreno; después
+  se queda en 20-30 ms por ciclo, y el límite para ir a 20 TPS son 50.
+- **No funciona en móviles con páginas de memoria de 16 KB** (algunos con Android 15 o posterior): el Java que hay para Android no se puede abrir en ellos. La app lo dice antes de descargar nada.
+- **No tiene** detector de lag, pregeneración, tareas programadas ni Bedrock: son herramientas de Soulshale.
+- El mundo se guarda en el formato normal de Minecraft, así que se abre tal cual en un PC. Uno de Soulshale hay que exportarlo antes a Vanilla.
+- **No tiene túnel**: para que entren desde fuera hay que abrir un puerto en el router («Directa»). El túnel es de Soulshale y se deja para lo que es Soulshale tal cual.
+- **En la puerta está el puente**: si el servidor es «Solo en casa», no abre a nadie de fuera, y pone límites a quien todavía no ha entrado, que Minecraft no los tiene.
+- **El Java que hay para Android es de agosto de 2026.** Para que nadie pueda hacerse pasar por Mojang al comprobar las cuentas, la app le pone la lista de autoridades de noviembre y solo le deja
+  usar TLS 1.3. Cuando haya uno más nuevo para ARM64 y x86_64, se cambia.
+- El chat de voz (Simple Voice Chat) va por otro puerto, UDP: con gente de fuera hay que abrirlo también en el router.
 
-### 0.7.0 · Servidor Fabric (experimental)
-- **Crear servidor → tipo**: *Vanilla (Soulshale)*, *Modpack de datapacks*, *Fabric (mods de verdad)*.
-- **Comprobación previa** según el móvil: RAM libre, espacio y aviso «en este móvil: hasta 2 jugadores y mods ligeros».
-- **Ajustes → Mods**: buscar en Modrinth filtrando 26.4.1 + Fabric, instalar, quitar y ver dependencias. Etiqueta clara:
-  *solo servidor* o *todos deben instalarlo*, y lista para compartir con los amigos.
-- **RAM**: deslizador de memoria de Java con el máximo recomendado de ese móvil.
-- Antes de empezar: medir en un móvil con 4 GB y en otro más potente (arranque, RAM y TPS con 1, 3 y 5 jugadores).
+## Lo siguiente: gastar la mitad
+Hay un prototipo que traduce Minecraft y los mods al Java que ya trae Android: con los mismos 12 mods baja de 816 a 425 MB. Está probado en móviles, pero no metido en la app. Sigue necesitando el Java
+descargado para traducir, y en Android 16 falla un paso. Todo está en [`TRADUCTOR-MODS.md`](TRADUCTOR-MODS.md).
 
-### Más adelante
-Plugins de Paper, si la capa madura o publica versión para Android. NeoForge, si Fabric va bien.
-
-## Qué necesito que decidas
-1. ¿Empezamos por la 0.6.0 (plugins) o vamos directos a Fabric?
-2. ¿Qué mods concretos queréis usar? Cambia mucho si son solo de servidor o si añaden contenido.
-3. ¿En qué móvil va a correr el servidor con mods?
+## Lo que se descartó
+- **Mods sobre Soulshale**: no los carga, y su autor lo deja fuera del proyecto ([issue 60](https://github.com/hthoene/soulshale/issues/60)). Imitar Minecraft solo valdría para un 14 % de los mods.
+- **Plugins de Paper**: hay una capa en pruebas (Open Bukkit Layer), todavía sin Android.
+- **Plugins de Soulshale** (voz por proximidad, terreno lejano…): funcionan y gastan muy poco, 5 MB más los dos probados. Quedan pendientes para los servidores sin mods.

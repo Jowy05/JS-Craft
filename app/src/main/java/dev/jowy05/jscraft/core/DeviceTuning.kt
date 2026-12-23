@@ -4,6 +4,12 @@ import java.io.File
 
 /** Ajustes de rendimiento recomendados para este móvil. */
 data class DeviceTuning(val viewDistance: Int, val simulationDistance: Int, val computeThreads: Int) {
+    /** Un Minecraft con mods trabaja bastante más por cada trozo de mundo. Con 4 GB, visión 6 y simulación 4 es lo que se ha medido con 8 jugadores. */
+    fun withMods(totalRamMb: Int): DeviceTuning {
+        val small = totalRamMb < SMALL_PHONE_MB
+        return copy(viewDistance = minOf(if (small) 6 else 8, viewDistance), simulationDistance = minOf(if (small) 4 else 6, simulationDistance))
+    }
+
     companion object {
         val DEFAULT = DeviceTuning(viewDistance = 8, simulationDistance = 6, computeThreads = 3)
 

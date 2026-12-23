@@ -2,9 +2,13 @@ package dev.jowy05.jscraft
 
 import dev.jowy05.jscraft.core.EngineConfigFiles
 import dev.jowy05.jscraft.core.EngineLog
+import dev.jowy05.jscraft.core.PlayerIdentities
 import dev.jowy05.jscraft.core.SafeFiles
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.core.ServerRepository
+import dev.jowy05.jscraft.core.TunnelNames
+import dev.jowy05.jscraft.core.UserFiles
+import dev.jowy05.jscraft.core.UserFile
 import dev.jowy05.jscraft.core.TelemetryHistoryStore
 import dev.jowy05.jscraft.model.ConsoleLine
 import dev.jowy05.jscraft.model.TelemetrySample
@@ -87,6 +91,17 @@ class EngineContractTest {
         assertEquals("antes de probar.zip", EngineLog.backupFile("Backup saved to backups/antes de probar.zip (12.0s)"))
         assertNull(EngineLog.backupFile("<bot> Backup saved to /x/y.manifest (0.3s)"))
         assertNull(EngineLog.backupFile("Backup saved to /x/y.manifest"))
+        assertEquals("No hay sitio para la copia", EngineLog.backupFailure("Backup of level 'world' failed: No hay sitio para la copia"))
+        assertEquals("No queda sitio en el móvil.", EngineLog.backupFailure("Backup of level 'world' failed: cannot write x: No space left on device (os error 28)"))
+        assertNull(EngineLog.backupFailure("<bot> Backup of level 'world' failed: x"))
+        // Desde dónde entra cada uno: Soulshale, Minecraft, y los dos con IPv6.
+        assertEquals("bot00000" to "127.0.0.1", EngineLog.cameFrom("bot00000[127.0.0.1:49459] logged in with entity id 3 at (97.5, 145, -30.5)"))
+        assertEquals("Ana_1" to "88.1.2.3", EngineLog.cameFrom("Ana_1[/88.1.2.3:4444] logged in with entity id 12 at (0.5, 70.0, 0.5)"))
+        assertEquals(".Leo Díaz".replace(" ", "") to "2001:db8::1", EngineLog.cameFrom(".LeoDíaz[[2001:db8::1]:5555] logged in with entity id 3 at (1, 2, 3)"))
+        assertEquals("Ana" to "fe80:0:0:0:1:2:3:4", EngineLog.cameFrom("Ana[/[fe80:0:0:0:1:2:3:4%wlan0]:5555] logged in with entity id 3 at (1, 2, 3)"))
+        // Sin cuentas, un nombre puede llevar corchetes, y hasta algo que parezca una IP.
+        for (odd in listOf("x[1", "x[10.0.0.1:5]", "][", "[/1.1.1.1:2]")) assertEquals(odd to "88.1.2.3", EngineLog.cameFrom("$odd[/88.1.2.3:4444] logged in with entity id 5 at (0.5, 70.0, 0.5)"))
+        for (no in listOf("Ana[IP hidden] logged in with entity id 3 at (1, 2, 3)", "<Ana> Leo[88.1.2.3:44] logged in with entity id 3 at (1, 2, 3)", "Ana (40696b26) logged in from 88.1.2.3:4444")) assertNull(no, EngineLog.cameFrom(no))
     }
 
     @Test
@@ -124,8 +139,8 @@ class EngineContractTest {
 
     @Test
     fun playerNamesRejectSelectorsAndSpaces() {
-        for (ok in listOf("JugaDor05", ".BedrockGuy", ".Long_Name-ab12", "a", "*x")) assertTrue(ok, ServerManager.isValidPlayerName(ok))
-        for (bad in listOf("", "Juan Perez", "@a", "@e[type=cow]", "a;b", "a\"b", "/op", "x".repeat(40))) assertFalse(bad, ServerManager.isValidPlayerName(bad))
+        for (ok in listOf("JugaDor05", ".BedrockGuy", ".Long_Name-ab12", "a", "+x", "*x")) assertTrue(ok, ServerManager.isValidPlayerName(ok))
+        for (bad in listOf("", "Juan Perez", "@a", "@e[type=cow]", "a;b", "a\"b", "/op", "x".repeat(17))) assertFalse(bad, ServerManager.isValidPlayerName(bad))
         assertEquals("creative", ServerManager.parseGameType(listOf("Ana has the following entity data: 1")))
         assertNull(ServerManager.parseGameType(listOf("No entity was found")))
     }
@@ -150,14 +165,14 @@ class EngineContractTest {
 
     @Test
     fun rejectsSettingsThatStopTheEngineFromStarting() {
-        for (ok in listOf(".", "*", "BE.", "-x-")) assertTrue(ok, ServerRepository.isValidBedrockPrefix(ok))
-        for (bad in listOf("", "ab", "a_1", "ñ.", "123456789.", " .", "a\"")) assertFalse(bad, ServerRepository.isValidBedrockPrefix(bad))
+        for (ok in listOf(".", "+", "BE.", "-x-")) assertTrue(ok, ServerRepository.isValidBedrockPrefix(ok))
+        for (bad in listOf("", "ab", "a_1", "ñ.", "123456789.", " .", "a\"", "@", "a@", "*", "[BE].", "~")) assertFalse(bad, ServerRepository.isValidBedrockPrefix(bad))
         assertEquals("all", ServerRepository.normalizeVersions(" ALL "))
         assertEquals("all", ServerRepository.normalizeVersions(""))
         assertEquals("1.21.4,26.3", ServerRepository.normalizeVersions("1.21.4, 26.3 ,1.21.4"))
         for (bad in listOf("1.20-26.4", "1.20 a 26.4.1", "1.19.4", "hola")) assertNull(bad, ServerRepository.normalizeVersions(bad))
-        for (ok in listOf("abc", "mi-casa-2")) assertTrue(ok, ServerRepository.isValidTunnelName(ok))
-        for (bad in listOf("", "ab", "-abc", "abc-", "Casa", "a_b", "x".repeat(33))) assertFalse(bad, ServerRepository.isValidTunnelName(bad))
+        for (ok in listOf("abc", "mi-casa-2")) assertTrue(ok, TunnelNames.isValid(ok))
+        for (bad in listOf("", "ab", "-abc", "abc-", "Casa", "a_b", "x".repeat(33))) assertFalse(bad, TunnelNames.isValid(bad))
     }
 
     @Test
@@ -184,6 +199,124 @@ class EngineContractTest {
         assertEquals("15", EngineConfigFiles.readProperty(text, "player-idle-timeout"))
         assertNull(EngineConfigFiles.readProperty(text, "white-list"))
         assertEquals("§aHola", ServerRepository.decodeUnicodeEscapes("\\u00A7aHola"))
+    }
+
+    /** Un ZIP de otra persona puede traer los mismos ajustes escritos de otra manera: manda siempre lo que pone la app. */
+    @Test
+    fun ownedSettingsCannotBeSmuggledIn() {
+        val sneaky = "\\u0077hite-list=false\nonline\\-mode=false\n\\u00zz=1\nenable-rcon = true\nmotd=hola\n"
+        val owned = linkedMapOf("white-list" to "true", "online-mode" to "true", "enable-rcon" to "false")
+        val p = Properties().apply { load(EngineConfigFiles.mergeProperties(sneaky, owned).reader()) }
+        assertEquals(mapOf("white-list" to "true", "online-mode" to "true", "enable-rcon" to "false", "motd" to "hola"), p.toMap())
+        val toml = EngineConfigFiles.mergeToml(
+            "[proxy]\nbungeecord = true\n\n[logging]\nnote = \"\"\"\n[plugins]\nenabled = true\n\"\"\"\nkeep-days = 3\n",
+            linkedMapOf("proxy" to linkedMapOf("bungeecord" to "false"), "plugins" to linkedMapOf("enabled" to "false"))
+        )
+        assertFalse(toml, toml.contains("true") || toml.contains("\"\"\""))
+        assertTrue(toml, toml.contains("bungeecord = false") && toml.contains("enabled = false") && toml.contains("keep-days = 3"))
+    }
+
+    /** El motor escribe con tres comillas, en una línea, lo que lleva comillas de las dos clases. Sin su orden, una tarea no lo deja arrancar. */
+    @Test
+    fun tasksWithBothKindsOfQuotesSurvive() {
+        val q = "\"\"\""
+        val sword = "command = ${q}give @a diamond_sword[custom_name='{\"text\":\"Espada\"}']$q"
+        val path = "command = '''say \\o/ \"hola\" y 'adiós''''"
+        val file = "[schedule.tasks.espada]\ntype = \"command\"\n$sword\nwhen = \"04:00\"\n\n[schedule.tasks.saludo]\n$path\nwhen = \"05:00\"\n"
+        val out = EngineConfigFiles.mergeToml(file, mapOf("" to mapOf("profile" to "\"balanced\"")))
+        for (line in listOf(sword, path, "when = \"04:00\"", "when = \"05:00\"")) assertTrue(out, out.lines().contains(line))
+        // Una de varias líneas no se copia, y sin ella la tarea sobra. El `\"` no cierra el texto: lo de dentro no sale fuera.
+        val long = "[schedule.tasks.larga]\ncommand = ${q}say a\\$q\n[plugins]\nenabled = true\n$q\nwhen = \"06:00\"\n\n[storage]\ncompression = 3\n"
+        val kept = EngineConfigFiles.mergeToml(long, mapOf("" to mapOf("profile" to "\"balanced\"")))
+        assertFalse(kept, kept.contains("larga") || kept.contains("plugins") || kept.contains("06:00"))
+        assertTrue(kept, kept.contains("[storage]\ncompression = 3"))
+        // Pegada al cierre puede haber una comilla que es del texto.
+        val glued = "[a]\nx = ${q}di \"hola\"$q\ny = 1\n"
+        assertTrue(EngineConfigFiles.mergeToml(glued, emptyMap()).lines().containsAll(listOf("x = ${q}di \"hola\"$q", "y = 1")))
+    }
+
+    /** Al apagar o encender el Modo Online cada nombre es otra persona: la lista blanca y los vetos van por nombre, y operador se vuelve a dar a mano. */
+    @Test
+    fun listsFollowTheNamesWhenOnlineModeChanges() = tmp { dir ->
+        fun entry(name: String, uuid: String, more: String = "") = """{"uuid":"$uuid","name":"$name"$more}"""
+        fun put(file: String, vararg entries: String) = File(dir, file).writeText(entries.joinToString(",", "[", "]"))
+        fun ids(file: String) = File(dir, file).takeIf { it.isFile }?.readText()?.let { t -> Regex("\"uuid\":\"([^\"]+)\"").findAll(t).map { it.groupValues[1] }.toSet() }.orEmpty()
+        fun switch(onlineMode: Boolean, opsMayEnter: Boolean = false) = PlayerIdentities.switch(dir, onlineMode, opsMayEnter)
+        fun waiting(list: String) = PlayerIdentities.waiting(dir, list).map { it.name }
+        fun off(name: String) = PlayerIdentities.offlineId(name)
+        val people = PlayerIdentities.WHITELIST; val bans = PlayerIdentities.BANS
+        val ana = "11111111-2222-4333-8444-555555555555"; val luis = "22222222-2222-4333-8444-555555555555"; val leo = "33333333-2222-4333-8444-555555555555"
+        val bea = "00000000-0000-0000-0009-01f2a3b4c5d6"; val noXbox = off(".Leo")
+        assertEquals("40696b26-173b-34d8-a58e-0d8fda788632", off("bot00000"))
+        put("usercache.json", entry("Ana", ana), entry("Luis", luis), entry(".Bea", bea))
+        put(people, entry("Ana", ana), entry("Leo", leo), entry(".Bea", bea), entry(".Leo", noXbox))
+        put("ops.json", entry("Ana", ana, ",\"level\":4"), entry(".Bea", bea, ",\"level\":4"))
+        put(bans, entry("Luis", luis, ",\"reason\":\"por pesado\""))
+
+        // Sin cuentas se sabe la de todos.
+        switch(false)
+        assertEquals("los de Bedrock no cambian", setOf(off("Ana"), off("Leo"), bea, noXbox), ids(people))
+        assertEquals(setOf(off("Luis")), ids(bans))
+        assertTrue(File(dir, bans).readText().contains("por pesado"))
+        assertEquals("operador no pasa: lo sería cualquiera con ese nombre", setOf(bea), ids("ops.json"))
+        assertEquals(setOf(bea), ids("usercache.json"))
+        assertEquals("se recuerda quién era cada uno, también el que solo estaba en una lista", setOf(ana, luis, leo), ids("usercache-antes.json"))
+        val twice = ids(people); switch(false); assertEquals("repetirlo no cambia nada", twice, ids(people))
+        assertTrue(waiting(people).isEmpty() && waiting(bans).isEmpty())
+
+        // Se le quita a Ana el sitio en la lista y a Luis el veto: al volver no pueden reaparecer. Eva y Paco no han entrado nunca con cuenta.
+        put(people, entry("Leo", off("Leo")), entry("Eva", off("Eva")), entry(".Bea", bea)); put("ops.json", entry("Leo", off("Leo"), ",\"level\":4"))
+        put(bans, entry("Paco", off("Paco"), ",\"reason\":\"por\\npesado\""), entry("eva", off("eva")))
+        switch(true)
+        assertEquals(setOf(leo, bea), ids(people)); assertTrue(ids(bans).isEmpty() && ids("ops.json").isEmpty())
+        assertEquals("a estos los tiene que buscar el servidor", listOf("Eva"), waiting(people)); assertEquals(listOf("Paco", "eva"), waiting(bans))
+        assertEquals("por pesado", PlayerIdentities.waiting(dir, bans).first().reason)
+        assertEquals(setOf(ana, luis, leo, bea), ids("usercache.json"))
+        // Y si se vuelve sin haberlos encontrado, no se ha perdido nadie.
+        switch(false)
+        assertEquals(setOf(off("Leo"), off("Eva"), bea), ids(people)); assertEquals(setOf(off("Paco"), off("eva")), ids(bans))
+        assertTrue(waiting(people).isEmpty() && waiting(bans).isEmpty() && File(dir, bans).readText().contains("pesado"))
+        assertFalse("sin cuentas no hay a quién esperar", PlayerIdentities.FILES.drop(1).any { File(dir, it).exists() })
+        // Al que el servidor ha encontrado ya no se le espera, ni al que quita el dueño.
+        switch(true); PlayerIdentities.settle(dir, bans, listOf("PACO")); PlayerIdentities.settle(dir, people, emptyList())
+        assertEquals(listOf("eva"), waiting(bans)); assertEquals(listOf("Eva"), waiting(people))
+        PlayerIdentities.forget(dir, bans, "Eva"); PlayerIdentities.settle(dir, people, listOf("Eva"))
+        assertTrue(waiting(people).isEmpty() && waiting(bans).isEmpty())
+
+        // Mojang escribe «Luna» lo que aquí era «luna», y sin cuentas son dos: al volver tiene que valer la de siempre. La de quien se ha quitado, no. Quien se
+        // apuntó con el Modo Online encendido se llama como en su cuenta.
+        fun account(n: Int) = "0000000$n-2222-4333-8444-555555555555"
+        switch(false); put(people, entry("luna", off("luna")), entry("rita", off("rita")), entry("sol", off("sol"))); put(bans, entry("paco", off("paco"))); switch(true)
+        assertEquals(listOf("luna", "rita", "sol"), waiting(people)); PlayerIdentities.settle(dir, people, listOf("luna", "rita")); PlayerIdentities.settle(dir, bans, listOf("paco"))
+        put(people, entry("Luna", account(1)), entry("Mar", account(2))); put(bans, entry("Paco", account(3), ",\"reason\":\"por pesado\""));
+        assertEquals(listOf("sol"), waiting(people)); switch(false)
+        assertEquals(setOf("luna", "Mar", "sol").map(::off).toSet(), ids(people))
+        assertEquals(setOf(off("paco")), ids(bans)); assertTrue(File(dir, bans).readText().contains("por pesado"))
+        assertFalse(File(dir, people).readText().contains("apuntado")); assertFalse(PlayerIdentities.FILES.drop(1).any { File(dir, it).exists() })
+        switch(true); assertEquals("con cuentas vuelven a ser uno", setOf(account(1), account(2)), ids(people)); assertEquals(setOf(account(3)), ids(bans)); assertEquals(listOf("sol"), waiting(people))
+        PlayerIdentities.forget(dir, people, "sol")
+
+        // Al que ya había entrado con su cuenta se le reconoce, se escriba como se escriba.
+        switch(false); put(people, entry("ana", off("ana"))); put(bans, entry("Luis", off("Luis"))); switch(true)
+        assertEquals(setOf(ana), ids(people)); assertEquals(setOf(luis), ids(bans))
+        // El servidor olvida a quien lleva un mes sin entrar, y su veto tiene que aguantar la ida y la vuelta.
+        put("usercache.json"); File(dir, "usercache-antes.json").delete(); switch(false); put("usercache.json"); switch(true)
+        assertEquals(setOf(luis), ids(bans))
+        // A un operador la lista blanca no lo paraba: deja de serlo, pero sigue entrando.
+        put("ops.json", entry("Jefe", "44444444-2222-4333-8444-555555555555")); switch(false, opsMayEnter = true)
+        assertTrue(ids("ops.json").isEmpty()); assertEquals(setOf(off("Ana"), off("Jefe")).size, ids(people).size); assertTrue(off("Jefe") in ids(people))
+        // Uno roto no se toca.
+        File(dir, people).writeText("[{roto"); switch(true)
+        assertEquals("[{roto", File(dir, people).readText())
+    }
+
+    /** Las órdenes que ya había bloqueado el dueño se suman a las de la app. */
+    @Test
+    fun blockedCommandsAreRead() {
+        val file = "[commands]\nblocked = [\n  \"stop\", # \"esto no\" ] ojo\n  'save-off', \"di \\\"eso\\\"\"\n]\n"
+        assertEquals(listOf("stop", "save-off", "di \"eso\""), EngineConfigFiles.readList(file, "commands.blocked"))
+        assertEquals(listOf("stop"), EngineConfigFiles.readList("commands.blocked = [\"stop\"]\n", "commands.blocked"))
+        for (none in listOf(null, "", "[commands]\nblocked = []\n", "[other]\nblocked = [\"stop\"]\n")) assertTrue(EngineConfigFiles.readList(none, "commands.blocked").isEmpty())
     }
 
     @Test
@@ -307,11 +440,12 @@ class EngineContractTest {
     fun datapacksAreCheckedBeforeInstalling() = tmp { d ->
         fun f(name: String, bytes: ByteArray) = File(d, name).apply { writeBytes(bytes) }
         val good = zip("pack.mcmeta" to "{}".toByteArray(), "data/x/y.json" to "{}".toByteArray())
-        assertTrue(ServerRepository.isDatapackZip(f("ok.zip", good)))
-        assertTrue(ServerRepository.isDatapackZip(f("dentro.zip", zip("MiPack/pack.mcmeta" to "{}".toByteArray()))))
-        assertFalse(ServerRepository.isDatapackZip(f("cortado.zip", good.copyOf(good.size / 2))))
-        assertFalse(ServerRepository.isDatapackZip(f("otro.zip", zip("mod.jar" to ByteArray(4)))))
-        assertFalse(ServerRepository.isDatapackZip(f("texto.zip", "hola".toByteArray())))
+        fun ok(file: File) = UserFiles.inspect(file, file.name, wantMods = false).let { it.kind == UserFile.Kind.DATAPACK && it.problem == null }
+        assertTrue(ok(f("ok.zip", good)))
+        assertTrue(ok(f("dentro.zip", zip("MiPack/pack.mcmeta" to "{}".toByteArray(), "MiPack/data/x/y.json" to "{}".toByteArray()))))
+        assertFalse(ok(f("cortado.zip", good.copyOf(good.size / 2))))
+        assertFalse(ok(f("otro.zip", zip("mod.jar" to ByteArray(4)))))
+        assertFalse(ok(f("texto.zip", "hola".toByteArray())))
     }
 
     @Test

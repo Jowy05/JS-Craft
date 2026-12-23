@@ -488,7 +488,7 @@ class StressAndSecurityTest {
         val manyPacks = (1..15).map { "pack-$it" }
         val invite = ServerRepository.formatServerInvite(
             cfg = cfg,
-            tunnelAddress = "mega.tunnel.soulshale.org",
+            address = "mega.tunnel.soulshale.org",
             localIp = "192.168.1.99",
             onlineCount = 5,
             isOnline = true,

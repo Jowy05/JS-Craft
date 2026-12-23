@@ -18,12 +18,15 @@ import dev.jowy05.jscraft.R
 import dev.jowy05.jscraft.core.LagTracker
 import dev.jowy05.jscraft.core.PregenPlan
 import dev.jowy05.jscraft.core.ServerManager
+import dev.jowy05.jscraft.core.ServerRepository
 import dev.jowy05.jscraft.core.TelemetryHistoryStore
 import dev.jowy05.jscraft.core.WorldStatsReader
 import dev.jowy05.jscraft.model.DeviceTelemetry
+import dev.jowy05.jscraft.model.OutsideAccess
 import dev.jowy05.jscraft.model.HealthCheckItem
 import dev.jowy05.jscraft.model.HealthStatus
 import dev.jowy05.jscraft.model.ServerConfig
+import dev.jowy05.jscraft.model.ServerKind
 import dev.jowy05.jscraft.model.ServerRuntimeState
 import dev.jowy05.jscraft.model.ServerStatus
 import dev.jowy05.jscraft.model.Waypoint
@@ -32,6 +35,8 @@ import dev.jowy05.jscraft.ui.views.HistoryChartView
 import dev.jowy05.jscraft.ui.views.PlayerAvatarView
 import dev.jowy05.jscraft.ui.views.QrCodeView
 import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
@@ -727,6 +732,7 @@ class ServerAdminPanels(
             ) {
                 editDialog("Puerto del panel web (1024 a 65535)", app.prefs.webPanelPort.toString(), numeric = true) { v ->
                     v.toIntOrNull()?.coerceIn(1024, 65535)?.let { newPort ->
+                        if (newPort in app.repository.usedPorts()) return@editDialog Ui.toast(activity, "El puerto $newPort es el de un servidor", long = true)
                         val previous = app.prefs.webPanelPort
                         app.prefs.webPanelPort = newPort
                         if (app.webPanel.isRunning() && !app.webPanel.start(newPort)) {
@@ -763,6 +769,33 @@ class ServerAdminPanels(
 
         rebuild()
         return wrapScroll(list)
+    }
+
+    /** Volver a uno de los mundos que se cambiaron por otro, o borrarlos todos. */
+    private fun previousWorlds(cfg: ServerConfig, fmtSize: (Long) -> String, rebuild: () -> Unit) {
+        val worlds = app.repository.listPreviousWorlds(cfg.id)
+        val fmt = SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault())
+        val names = worlds.map { w -> w.name.removePrefix(ServerRepository.PREVIOUS_PREFIX).toLongOrNull()?.let { "Hasta el ${fmt.format(Date(it * 1000))}" } ?: w.name }
+        AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Mundos anteriores: toca uno para volver a él")
+            .setItems(names.toTypedArray()) { _, i ->
+                Ui.confirm(activity, "Volver a este mundo", "${names[i]}. El de ahora pasa a «Mundos anteriores», así que puedes deshacerlo.", "Volver") {
+                    Ui.work(activity, "Cambiando de mundo", { app.repository.returnToWorld(cfg.id, worlds[i]) }) { (_, msg) ->
+                        Ui.toast(activity, msg, long = true)
+                        rebuild()
+                    }
+                }
+            }
+            .setNegativeButton("Cerrar", null)
+            .setNeutralButton("Borrar todos") { _, _ ->
+                Ui.confirm(activity, "Borrar mundos anteriores", "Se borran para siempre. El mundo actual no se toca.", "Borrar") {
+                    Ui.work(activity, "Borrando mundos anteriores", { app.repository.deletePreviousWorlds(cfg.id) }) { freed ->
+                        Ui.toast(activity, "Liberados ${fmtSize(freed)}")
+                        rebuild()
+                    }
+                }
+            }
+            .show()
     }
 
     // -------------------------------------------------------------------------
@@ -821,15 +854,10 @@ class ServerAdminPanels(
                     activity,
                     R.drawable.ic_world,
                     "Mundos anteriores",
-                    "Lo que había antes de importar otro mundo (${s.previousWorldsCount}) · toca para borrar",
+                    "Lo que había antes de importar otro mundo o de restaurar una copia (${s.previousWorldsCount})",
                     trailingText = fmtSize(s.previousWorldsBytes)
                 ) {
-                    Ui.confirm(activity, "Borrar mundos anteriores", "Se liberarán ${fmtSize(s.previousWorldsBytes)}. El mundo actual no se toca.", "Borrar") {
-                        Ui.work(activity, "Borrando mundos anteriores", { app.repository.deletePreviousWorlds(cfg.id) }) { freed ->
-                            Ui.toast(activity, "Liberados ${fmtSize(freed)}")
-                            rebuild()
-                        }
-                    }
+                    previousWorlds(cfg, ::fmtSize, rebuild)
                 })
                 list.addView(Ui.divider(activity))
             }
@@ -837,8 +865,10 @@ class ServerAdminPanels(
             list.addView(Ui.divider(activity))
             list.addView(Ui.navRow(activity, R.drawable.ic_terminal, "Registros (logs/)", "${s.logCount} archivos de log", trailingText = fmtSize(s.logsBytes), showChevron = false) {})
             list.addView(Ui.divider(activity))
-            list.addView(Ui.navRow(activity, R.drawable.ic_server_stack, "Caché Vanilla compartida", "Se comparte entre todos tus servidores", trailingText = fmtSize(s.sharedCacheBytes), showChevron = false) {})
-            list.addView(Ui.divider(activity))
+            if (cfg.kind != ServerKind.MODS) {
+                list.addView(Ui.navRow(activity, R.drawable.ic_server_stack, "Caché Vanilla compartida", "Se comparte entre todos tus servidores", trailingText = fmtSize(s.sharedCacheBytes), showChevron = false) {})
+                list.addView(Ui.divider(activity))
+            }
 
             list.addView(Ui.navRow(
                 activity,
@@ -953,7 +983,10 @@ class ServerAdminPanels(
                     } else {
                         AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
                             .setTitle("Desactivar modo pánico")
-                            .setMessage("Cada jugador recuperará el modo de juego que tenía (los desconectados, al volver a entrar). ¿Qué quieres hacer con la lista blanca?")
+                            .setMessage(
+                                "Cada jugador recuperará el modo de juego que tenía (los desconectados, al volver a entrar). ¿Qué quieres hacer con la lista blanca?" +
+                                    if (cfg.outside == OutsideAccess.HOME) "" else "\n\nEste servidor está abierto a internet: mejor déjala puesta."
+                            )
                             .setNegativeButton("Cancelar", null)
                             .setNeutralButton("Mantener whitelist ON") { _, _ ->
                                 app.serverManager.deactivatePanicMode(cfg.id, disableWhitelist = false) { _, msg ->
@@ -1271,7 +1304,7 @@ class ServerAdminPanels(
                     setPadding(Ui.dp(activity, 16), Ui.dp(activity, 13), Ui.dp(activity, 16), Ui.dp(activity, 13))
                     if (item.title.contains("Estabilidad") && item.status != HealthStatus.OK) {
                         setOnClickListener { activity.openSubPage(ServerDetailActivity.SubPage.KIOSK) }
-                    } else if (item.title.contains("Túnel") && item.status != HealthStatus.OK) {
+                    } else if (item.title.contains("desde fuera") && item.status != HealthStatus.OK) {
                         setOnClickListener { activity.openSubPage(ServerDetailActivity.SubPage.CONNECTION) }
                     }
                     addView(View(activity).apply {

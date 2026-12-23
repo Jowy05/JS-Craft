@@ -8,8 +8,10 @@ import android.os.StatFs
 import android.system.Os
 import dev.jowy05.jscraft.model.DeviceTelemetry
 import dev.jowy05.jscraft.model.IpBanRecord
+import dev.jowy05.jscraft.model.OutsideAccess
 import dev.jowy05.jscraft.model.PlayerRecord
 import dev.jowy05.jscraft.model.ServerConfig
+import dev.jowy05.jscraft.model.ServerKind
 import dev.jowy05.jscraft.model.ServerProfile
 import dev.jowy05.jscraft.model.ServerRuntimeState
 import dev.jowy05.jscraft.model.StorageBreakdown
@@ -29,7 +31,6 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 class ServerRepository(private val context: Context) {
@@ -41,6 +42,10 @@ class ServerRepository(private val context: Context) {
     /** Lo pone [ServerManager]: indica si el motor de ese servidor está en marcha (o arrancando). */
     @Volatile
     var isServerActive: (String) -> Boolean = { false }
+
+    /** Lo pone la app: se llama con un servidor justo antes de borrarlo. */
+    @Volatile
+    var beforeDelete: (ServerConfig) -> Unit = {}
 
     fun busyReason(id: String): String? = synchronized(lifecycleLock) { busy[id] }
 
@@ -64,7 +69,13 @@ class ServerRepository(private val context: Context) {
         // La lista se toma ya, antes de que empiece ninguna operación nueva; el borrado va aparte.
         val dirs = listOf(serversRoot) + serversRoot.listFiles().orEmpty().filter { it.isDirectory && isValidServerId(it.name) }
         val junk = dirs.flatMap { d ->
-            d.listFiles().orEmpty().filter { f -> LEFTOVER_PREFIXES.any { f.name.startsWith(it) } || (f.name.startsWith(".") && f.name.endsWith(".tmp")) }
+            d.listFiles().orEmpty().filter { f ->
+                when {
+                    // «Crear servidor» puede estar esperando a volver del navegador o de elegir archivos: Android cierra la app mientras tanto.
+                    f.name.startsWith(DRAFT_PREFIX) -> System.currentTimeMillis() - f.lastModified() > DRAFT_KEEP_MS
+                    else -> LEFTOVER_PREFIXES.any { f.name.startsWith(it) } || (f.name.startsWith(".") && f.name.endsWith(".tmp"))
+                }
+            }
         }
         if (junk.isNotEmpty()) Thread { junk.forEach { SafeFiles.deleteTree(it) } }.start()
     }
@@ -86,28 +97,6 @@ class ServerRepository(private val context: Context) {
         return dirs.mapNotNull { loadServer(it.name) }.sortedBy { it.name.lowercase(Locale.ROOT) }
     }
 
-    /**
-     * One-time migration for v0.3.0: enables external network access (Soulshale tunnel)
-     * by default on every existing server so friends outside LAN can join right away.
-     */
-    fun migrateEnableTunnelByDefault(prefs: AppPrefs): Int {
-        if (prefs.migratedDefaultTunnelV030) return 0
-        var updated = 0
-        for (cfg in listServers()) {
-            if (!cfg.tunnelEnabled) {
-                saveServer(
-                    cfg.copy(
-                        tunnelEnabled = true,
-                        tunnelConfirmOffline = !cfg.onlineMode
-                    )
-                )
-                updated++
-            }
-        }
-        prefs.migratedDefaultTunnelV030 = true
-        return updated
-    }
-
     fun loadServer(id: String): ServerConfig? {
         if (!isValidServerId(id)) return null
         val dir = serverDir(id)
@@ -125,23 +114,40 @@ class ServerRepository(private val context: Context) {
      * lo que haya cambiado mientras tanto por otro lado (lista blanca desde la consola, formato al
      * importar un mundo…) se respeta.
      */
-    fun applyChanges(base: ServerConfig, edited: ServerConfig): ServerConfig {
+    fun applyChanges(base: ServerConfig, edited: ServerConfig): ServerConfig = synchronized(metaLock) {
         val current = loadServer(base.id) ?: edited
         val from = configJson(base)
         val to = configJson(edited)
         val out = configJson(current)
         for (k in to.keys()) if (to.get(k) != from.opt(k)) out.put(k, to.get(k))
-        return parseConfig(base.id, out).also { saveServer(it) }
+        parseConfig(base.id, out).also { saveServer(it) }
+    }
+
+    /** Cambia algo de un servidor sin pisar lo que se esté guardando a la vez desde otro sitio. */
+    fun edit(id: String, change: (ServerConfig) -> ServerConfig): Unit = synchronized(metaLock) {
+        val cfg = loadServer(id) ?: return
+        val updated = change(cfg)
+        if (updated != cfg) saveServer(updated)
+    }
+
+    /** La dirección que inventa el servicio pasa a ser la del servidor: se ve aunque esté apagado y no se pierde al borrarlo. */
+    fun keepGivenAddress(id: String, address: String): Unit = synchronized(metaLock) {
+        val cfg = loadServer(id) ?: return
+        val name = TunnelNames.ofAddress(address) ?: return
+        TunnelKeys.noteName(serverDir(id), name)
+        if (cfg.tunnelName.isEmpty()) saveServer(cfg.copy(tunnelName = name))
     }
 
     private fun parseConfig(id: String, j: JSONObject): ServerConfig {
         val rawGm = j.optString("gamemode", "survival").lowercase(Locale.ROOT)
         val safeGm = if (rawGm in setOf("survival", "creative", "adventure", "spectator")) rawGm else "survival"
+        val kind = ServerKind.entries.firstOrNull { it.key == j.optString("kind") } ?: ServerKind.VANILLA
         val rawDiff = j.optString("difficulty", "normal").lowercase(Locale.ROOT)
         val safeDiff = if (rawDiff in setOf("peaceful", "easy", "normal", "hard")) rawDiff else "normal"
         return ServerConfig(
             id = id,
             name = sanitizeSingleLine(j.optString("name", id)).ifEmpty { id }.take(64),
+            kind = kind,
             motd = sanitizeSingleLine(j.optString("motd", "Servidor JS-Craft")).ifEmpty { "Servidor JS-Craft" }.take(160),
             gamemode = safeGm,
             difficulty = safeDiff,
@@ -156,13 +162,16 @@ class ServerRepository(private val context: Context) {
             spawnProtection = j.optInt("spawnProtection", 0).coerceIn(0, 256),
             multiversion = sanitizeSingleLine(j.optString("multiversion", "all")).ifEmpty { "all" }.take(200),
             javaPort = j.optInt("javaPort", 25565).coerceIn(1024, 65535),
-            tunnelEnabled = j.optBoolean("tunnelEnabled", true),
+            tunnelEnabled = j.optBoolean("tunnelEnabled", false) && OutsideAccess.TUNNEL in OutsideAccess.of(kind),
             tunnelName = sanitizeSingleLine(j.optString("tunnelName", "")).take(48),
             tunnelConfirmOffline = j.optBoolean("tunnelConfirmOffline", false),
+            directEnabled = j.optBoolean("directEnabled", false),
+            directName = j.optString("directName", "").takeIf(TunnelNames::isValid) ?: "",
+            guests = parseGuests(j.optString("guests", "")),
             bedrockEnabled = j.optBoolean("bedrockEnabled", false),
             bedrockPort = j.optInt("bedrockPort", 19132).coerceIn(1024, 65535),
             bedrockOnlineMode = j.optBoolean("bedrockOnlineMode", true),
-            bedrockPrefix = sanitizeSingleLine(j.optString("bedrockPrefix", ".")).take(8),
+            bedrockPrefix = j.optString("bedrockPrefix").takeIf(::isValidBedrockPrefix) ?: ".",
             profile = ServerProfile.entries.firstOrNull { it.key == j.optString("profile") }
                 ?: ServerProfile.BALANCED,
             viewDistance = j.optInt("viewDistance", 8).coerceIn(2, 32),
@@ -187,6 +196,9 @@ class ServerRepository(private val context: Context) {
             resourcePackLocalFile = File(j.optString("resourcePackLocalFile", "")).name.takeIf { !it.contains("..") } ?: ""
         )
     }
+
+    /** Nombre del servidor de este móvil que ya usa esa dirección. */
+    fun ownerOfAddress(name: String, except: String? = null): String? = listServers().firstOrNull { it.id != except && it.tunnelName == name }?.name
 
     fun nextFreePort(): Int {
         val used = usedPorts()
@@ -232,6 +244,7 @@ class ServerRepository(private val context: Context) {
 
     private fun configJson(config: ServerConfig): JSONObject = JSONObject().apply {
         put("name", config.name)
+        put("kind", config.kind.key)
         put("motd", config.motd)
         put("gamemode", config.gamemode)
         put("difficulty", config.difficulty)
@@ -249,6 +262,9 @@ class ServerRepository(private val context: Context) {
         put("tunnelEnabled", config.tunnelEnabled)
         put("tunnelName", config.tunnelName)
         put("tunnelConfirmOffline", config.tunnelConfirmOffline)
+        put("directEnabled", config.directEnabled)
+        put("directName", config.directName)
+        put("guests", config.guests.joinToString(","))
         put("bedrockEnabled", config.bedrockEnabled)
         put("bedrockPort", config.bedrockPort)
         put("bedrockOnlineMode", config.bedrockOnlineMode)
@@ -275,27 +291,98 @@ class ServerRepository(private val context: Context) {
         put("resourcePackLocalFile", config.resourcePackLocalFile)
     }
 
+    /**
+     * Mientras exista, el servidor cierra la puerta a quien no llame desde la red de casa, aunque el router siga teniendo el puerto abierto.
+     * Lo mira en cada llamada, así que vale también con él encendido. Solo lo quita la entrada directa, y no antes de comprobar que se puede.
+     */
+    fun homeOnlyFile(id: String): File = File(serverDir(id), HOME_ONLY_FILE)
+
+    fun setHomeOnly(id: String, on: Boolean) {
+        val file = homeOnlyFile(id)
+        if (!on) file.delete() else if (!file.exists()) file.createNewFile()
+    }
+
+    /** La última IP de casa con la que se llegó desde fuera a un servidor con entrada directa. Vacía si aún no se ha llegado. */
+    fun lastPublicIp(id: String): String = try {
+        File(serverDir(id), LAST_IP_FILE).takeIf { it.isFile }?.readText()?.takeIf { OutsideWorld.IPV4.matches(it) }.orEmpty()
+    } catch (_: java.io.IOException) {
+        ""
+    }
+
+    /** La apunta. `true` si antes era otra: la dirección que tienen los amigos ya no vale. */
+    fun notePublicIp(id: String, ip: String): Boolean {
+        val before = lastPublicIp(id)
+        if (before == ip || !serverDir(id).isDirectory) return false
+        SafeFiles.writeAtomically(File(serverDir(id), LAST_IP_FILE), ip)
+        return before.isNotEmpty()
+    }
+
+    /** La dirección que hay que dar para entrar en él. */
+    fun friendAddress(cfg: ServerConfig, state: ServerRuntimeState, tel: DeviceTelemetry): FriendAddress =
+        FriendAddress.of(cfg, state, tel.localIp, { lastPublicIp(cfg.id) }, { TunnelKeys.nameOfKey(serverDir(cfg.id)).orEmpty() })
+
+    /**
+     * Hasta la 0.7.0 no se apuntaba de qué dirección es la clave de cada servidor, y sin eso no se puede volver a ella ni guardarla al borrarlo.
+     * Lo que dice el registro del motor va por delante de lo que se escribió: puede que aún no se la hubieran dado.
+     * Devuelve si no ha quedado ninguno sin apuntar: con el móvil lleno no se puede escribir, y hay que volver a probar otro día.
+     */
+    fun noteOldTunnelNames(): Boolean = listServers().map { cfg ->
+        try {
+            noteOldTunnelName(cfg)
+            true
+        } catch (e: java.io.IOException) {
+            android.util.Log.e("JSCraft", "No se ha podido apuntar la dirección de ${cfg.id}", e)
+            false
+        }
+    }.all { it }
+
+    private fun noteOldTunnelName(cfg: ServerConfig) {
+        val dir = serverDir(cfg.id)
+        if (!File(dir, TunnelKeys.KEY_FILE).isFile || TunnelKeys.nameOfKey(dir) != null) return
+        val seen = try {
+            File(dir, "logs/latest.log").takeIf { it.isFile }?.useLines { lines ->
+                lines.filter(EngineLog::isOwn).mapNotNull { EngineLog.tunnelAddress(it.replace(EngineLog.PREFIX, "")) }.lastOrNull()
+            }
+        } catch (_: java.io.IOException) {
+            null
+        }
+        val name = seen?.let(TunnelNames::ofAddress) ?: cfg.tunnelName.takeIf(TunnelNames::isValid) ?: return
+        TunnelKeys.noteName(dir, name)
+        edit(cfg.id) { if (it.tunnelName.isEmpty()) it.copy(tunnelName = name) else it }
+    }
+
     /** Escribe lo que lee el motor al arrancar. */
     fun writeEngineFiles(config: ServerConfig) {
         val dir = serverDir(config.id)
         writeEula(dir)
         writeServerProperties(dir, config)
-        writeSoulshaleToml(dir, config)
+        if (config.kind != ServerKind.MODS) writeSoulshaleToml(dir, config)
     }
+
+    /** Si el motor se quedó con la lista blanca puesta, lo apunta. Al revés no: ante la duda, cerrado. */
+    fun keepWhitelistOn(id: String) = syncWhitelistFromEngine(id, startedWith = false)
 
     /**
      * El motor guarda `whitelist on/off` en su propio fichero. Si alguien la cambió desde el juego o la
      * consola ([startedWith] es el valor con el que arrancó), se copia a la configuración. Si el motor
      * no la ha tocado manda lo que diga la app: puede haberse activado ahí para el próximo arranque.
+     * Quitarla desde el juego en un servidor abierto a internet vale solo para esa vez.
      */
     fun syncWhitelistFromEngine(id: String, startedWith: Boolean) {
         try {
-            val cfg = loadServer(id) ?: return
-            val live = EngineConfigFiles.readProperty(File(serverDir(id), "server.properties").readText(), "white-list")
-                ?.toBooleanStrictOrNull() ?: return
-            if (live != startedWith && live != cfg.whitelist) saveServer(cfg.copy(whitelist = live))
+            val live = engineWhitelist(id) ?: return
+            if (live != startedWith) edit(id) { if (live || it.outside == OutsideAccess.HOME) it.copy(whitelist = live) else it }
         } catch (_: Exception) {
         }
+    }
+
+    /** Si el motor tiene puesta la lista blanca, también encendido. `null` si no se sabe. */
+    fun engineWhitelist(id: String): Boolean? = engineSwitch(id, "white-list")
+
+    private fun engineSwitch(id: String, key: String): Boolean? = try {
+        EngineConfigFiles.readProperty(File(serverDir(id), "server.properties").readText(), key)?.toBooleanStrictOrNull()
+    } catch (_: java.io.IOException) {
+        null
     }
 
     fun deleteServer(id: String): Boolean {
@@ -304,11 +391,29 @@ class ServerRepository(private val context: Context) {
         return try {
             // `cache` es un enlace a la caché Vanilla de todos los servidores: solo se quita el enlace.
             synchronized(metaLock) { panicMemory.remove(id) }
+            try {
+                loadServer(id)?.let(beforeDelete)
+            } catch (_: java.io.IOException) {
+                // Con el móvil lleno no se puede guardar su clave, y es cuando más falta hace poder borrarlo.
+            }
             SafeFiles.deleteTree(serverDir(id))
         } finally {
             release(id)
         }
     }
+
+    /** Otro servidor de este móvil con la misma clave del túnel: hasta la 0.7.0 pasaba al importar un ZIP con el original delante. */
+    fun sharesKeyWith(id: String): String? {
+        val key = readKey(id) ?: return null
+        return listServers().firstOrNull { it.id != id && readKey(it.id) == key }?.name
+    }
+
+    /** Le quita la clave: la dirección que compartía se la queda el otro. */
+    fun forgetKey(id: String) {
+        for (f in listOf(TunnelKeys.KEY_FILE, TunnelKeys.PASS_FILE, TunnelKeys.NAME_FILE)) File(serverDir(id), f).delete()
+    }
+
+    private fun readKey(id: String): String? = File(serverDir(id), TunnelKeys.KEY_FILE).takeIf { it.isFile }?.readText()
 
     fun ensureSharedCacheLink(serverDir: File) {
         val link = File(serverDir, "cache")
@@ -355,20 +460,52 @@ class ServerRepository(private val context: Context) {
             "sync-chunk-writes" to "true",
             // Las órdenes de la app no deben llenar de avisos grises el chat de los operadores.
             "broadcast-rcon-to-ops" to "false",
+            // Quien recorre internet preguntando a cada servidor no tiene por qué ver cómo se llama la gente que hay dentro.
+            "hide-online-players" to "true",
+            // Otras puertas al servidor que la app no usa. Un ZIP de otra persona las podría traer abiertas.
+            "enable-rcon" to "false",
+            "enable-query" to "false",
+            "management-server-enabled" to "false",
+            "server-ip" to "",
             "resource-pack" to sanitizeSingleLine(c.resourcePackUrl),
             "resource-pack-sha1" to c.resourcePackSha1.trim().lowercase(Locale.ROOT).replace(Regex("[^0-9a-f]"), "").take(40),
             "require-resource-pack" to c.resourcePackRequired.toString(),
             "resource-pack-prompt" to if (cleanPrompt.isBlank()) "" else mcJson(JSONObject().put("text", cleanPrompt))
         )
+        if (c.kind == ServerKind.MODS) {
+            owned["sync-chunk-writes"] = "false" // con el almacenamiento de un móvil, esperar a cada escritura son parones
+            owned["use-native-transport"] = "false" // esa parte de Netty es para Linux, no para Android
+            owned["max-tick-time"] = "-1" // Minecraft se cierra solo si un ciclo pasa de un minuto; aquí ya vigila la app
+        }
         val existing = if (file.exists()) file.readText() else null
+        val listsAre = appliedOnlineMode(c.id)
+        if (listsAre != null && listsAre != c.onlineMode) PlayerIdentities.switch(dir, c.onlineMode, opsMayEnter = c.whitelist)
         SafeFiles.writeAtomically(file, EngineConfigFiles.mergeProperties(existing, owned), durable = false)
     }
 
+    /** ¿Tiene alguien algo que perder si pasa a ser otra persona? Sus cosas, si ya ha jugado, o ser operador. */
+    fun knowsPlayers(id: String): Boolean =
+        File(serverDir(id), "world/players/data").list().orEmpty().any { it.endsWith(".dat") } || loadOfflineLists(id).any { it.isOp }
+
+    /** El Modo Online de la última vez que se escribieron sus ajustes: el que tiene puesto el servidor, y del que son sus listas. */
+    fun appliedOnlineMode(id: String): Boolean? = engineSwitch(id, "online-mode")
+
     private fun writeSoulshaleToml(dir: File, c: ServerConfig) {
         fun str(v: String) = "\"${escapeTomlString(v)}\""
+        val file = File(dir, "soulshale.toml")
+        val existing = if (file.exists()) file.readText() else null
         val owned = linkedMapOf<String, Map<String, String>>(
             "" to linkedMapOf("profile" to str(c.profile.key)),
-            "admin" to linkedMapOf("control-socket" to str("@jscraft-${c.id}")),
+            "admin" to linkedMapOf("control-socket" to str("@jscraft-${c.id}"), "rcon-bind" to str("127.0.0.1"), "query-bind" to str("127.0.0.1")),
+            // Con esto, la comprobación de la cuenta y la lista blanca se dejan en manos de otro servidor que va delante. Aquí no hay ninguno.
+            "proxy" to linkedMapOf(
+                "bungeecord" to "false", "velocity-secret" to str(""), "bungeeguard-tokens" to "[]", "trusted-proxies" to "[]", "allow-direct-connections" to "false"
+            ),
+            // Sin comprobar cuentas, alguien se podía llamar «@a», que en una orden son todos los que hay dentro.
+            "security" to linkedMapOf("reasonable-player-names" to "true", "max-new-connections-per-ip" to "20", "max-pending-connections" to "64"),
+            // Son para la app: un operador podía quitar desde el chat la comprobación de las cuentas, y se quedaba así para siempre.
+            // Se suman a las que haya bloqueado el dueño por su cuenta.
+            "commands" to linkedMapOf("blocked" to (ENGINE_ONLY_COMMANDS + EngineConfigFiles.readList(existing, "commands.blocked")).distinct().joinToString(", ", "[", "]") { str(it) }),
             "performance.threads" to linkedMapOf("compute" to "${c.computeThreads.coerceIn(1, 16)}"),
             "performance.budget" to linkedMapOf(
                 "cpu" to "${c.computeThreads.coerceIn(1, 16)}.0",
@@ -390,8 +527,9 @@ class ServerRepository(private val context: Context) {
                 "name-prefix" to str(c.bedrockPrefix.takeIf(::isValidBedrockPrefix) ?: ".")
             ),
             "tunnel" to linkedMapOf(
-                "enabled" to "${c.tunnelEnabled}",
-                "name" to str(c.tunnelName.trim().lowercase(Locale.ROOT).takeIf(::isValidTunnelName) ?: "")
+                // El motor lo abre al arrancar aunque no compruebe las cuentas: eso solo si se ha aceptado.
+                "enabled" to "${c.tunnelEnabled && (c.onlineMode || c.tunnelConfirmOffline)}",
+                "name" to str(TunnelNames.forEngine(c.tunnelName))
             ),
             "updates" to linkedMapOf("check" to "false", "auto-update" to "false"),
             "plugins" to linkedMapOf("enabled" to "false")
@@ -402,8 +540,6 @@ class ServerRepository(private val context: Context) {
             "performance.distances.view-distance",
             "performance.distances.simulation-distance"
         )
-        val file = File(dir, "soulshale.toml")
-        val existing = if (file.exists()) file.readText() else null
         val defaults = linkedMapOf<String, Map<String, String>>(
             // Con poca memoria, bajar la visión en cualquier perfil: la otra salida es que Android cierre el servidor.
             "performance.overload" to linkedMapOf("memory-percent" to "85", "min-view-distance" to "4")
@@ -425,27 +561,84 @@ class ServerRepository(private val context: Context) {
         return dpDir.listFiles()?.sortedBy { it.name.lowercase(Locale.ROOT) } ?: emptyList()
     }
 
-    fun importDatapack(id: String, uri: Uri, displayName: String): File? {
-        val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_").trimStart('.').ifBlank { "datapack" }
-            .let { if (it.endsWith(".zip", true)) it else "$it.zip" }
-        val temp = File(serverDir(id), ".import_dp_${UUID.randomUUID().toString().take(8)}.zip")
-        return try {
-            val input = context.contentResolver.openInputStream(uri) ?: return null
-            input.use { i -> FileOutputStream(temp).use { o -> i.copyTo(o) } }
-            installDatapack(id, temp, safeName)
-        } catch (_: Exception) {
-            null
-        } finally {
-            temp.delete()
+    /** Carpeta de un servidor que todavía no existe. Si no se llega a crear, se borra al abrir la app otro día. */
+    fun newDraft(): File = File(serversRoot, "$DRAFT_PREFIX${UUID.randomUUID().toString().take(8)}").apply { mkdirs() }
+
+    /** Crea el servidor con los archivos que se fueron dejando en [draft]. */
+    fun createServer(config: ServerConfig, draft: File?) {
+        val dir = serverDir(config.id)
+        try {
+            if (draft != null && draft.isDirectory) {
+                // Se añadieron mods y luego se cambió de tipo: a Soulshale no le sirven.
+                if (config.kind != ServerKind.MODS) draft.listFiles().orEmpty().filter { it.name != "world" }.forEach { SafeFiles.deleteTree(it) }
+                SafeFiles.moveReplacing(draft, dir)
+            }
+            saveServer(config)
+        } catch (e: Exception) {
+            SafeFiles.deleteTree(dir)
+            throw e
         }
     }
 
-    /** Comprueba que [zip] es un datapack de verdad y lo deja en su sitio sin pasar por un estado a medias. */
-    fun installDatapack(id: String, zip: File, fileName: String): File? {
-        if (!isDatapackZip(zip)) return null
-        val target = File(File(serverDir(id), "world/datapacks").apply { mkdirs() }, fileName)
-        SafeFiles.moveReplacing(zip, target)
-        return target
+    /** Lo que ha entrado, y el nombre y el motivo de lo que no. */
+    class Added(val files: List<UserFile>, val rejected: List<Pair<String, String>>)
+
+    /**
+     * Copia lo que ha elegido el usuario y lo deja en su sitio dentro de [root], que es la carpeta de un servidor o la de
+     * uno por crear. Lo que no vale no deja rastro. [progress] recibe qué se está haciendo, listo para enseñar. Si se cancela a mitad,
+     * lo que ya había entrado se queda.
+     */
+    fun addUserFiles(root: File, picked: List<Pair<Uri, String>>, wantMods: Boolean, cancelled: () -> Boolean = { false }, progress: (String) -> Unit): Added {
+        val intake = FileIntake(this, root, wantMods, progress, cancelled)
+        try {
+            for ((n, pick) in picked.withIndex()) {
+                if (cancelled()) break
+                val (uri, name) = pick
+                progress(if (picked.size > 1) "${n + 1} de ${picked.size}: $name" else name)
+                intake.take(name) { context.contentResolver.openInputStream(uri) }
+            }
+            // Se miran ya, fuera del hilo de la pantalla: al pintar la lista estarán recordados.
+            listMods(root)
+            listDatapackFiles(root)
+        } finally {
+            intake.close()
+        }
+        return Added(intake.ok, intake.rejected)
+    }
+
+    private val inspected = java.util.concurrent.ConcurrentHashMap<String, UserFile>()
+
+    /** Sin la carpeta: al crear el servidor, la suya cambia de nombre. */
+    private fun seenAs(f: File) = "${f.name.removeSuffix(MOD_OFF)}|${f.length()}|${f.lastModified()}"
+
+    private fun seen(f: File, wantMods: Boolean): UserFile =
+        inspected.getOrPut(seenAs(f)) { UserFiles.inspect(f, f.name.removeSuffix(MOD_OFF), wantMods) }.let { if (it.file == f) it else it.copy(file = f) }
+
+    private fun modFiles(root: File): List<File> =
+        File(root, MODS_DIR).listFiles { f -> f.isFile && !f.name.startsWith(".") && (f.name.endsWith(".jar") || f.name.endsWith(".jar$MOD_OFF")) }.orEmpty().toList()
+
+    /** Mods de un servidor (o de uno por crear), también los apagados. Mirar cada uno por dentro cuesta: se recuerda. */
+    fun listMods(root: File): List<UserFile> = modFiles(root).map { seen(it, wantMods = true) }.sortedBy { it.title.lowercase(Locale.ROOT) }
+
+    /** Cuántos mods encendidos hay, sin abrirlos. */
+    fun countMods(root: File): Int = modFiles(root).count { !it.name.endsWith(MOD_OFF) }
+
+    /** Si [listMods] va a contestar al momento, o antes hay que abrir unos cuantos. */
+    fun modsSeen(root: File): Boolean = modFiles(root).count { !inspected.containsKey(seenAs(it)) } < 6
+
+    fun listDatapackFiles(root: File): List<UserFile> = File(root, "world/datapacks").listFiles().orEmpty()
+        .filter { !it.name.startsWith(".") }
+        .map { f ->
+            if (f.isDirectory) return@map UserFile(f, UserFile.Kind.DATAPACK, f.name)
+            // Antes de la 0.7.0 entraban tal cual, y el juego solo mira en la raíz del ZIP.
+            seen(f, wantMods = false).let { if (it.nested) it.copy(problem = "El juego no lo ve: va metido en una carpeta. Quítalo y añádelo otra vez.") else it }
+        }.sortedBy { it.title.lowercase(Locale.ROOT) }
+
+    /** Un mod apagado se queda en la carpeta con otra extensión, y Fabric no lo mira. */
+    fun setModEnabled(mod: UserFile, enabled: Boolean): Boolean {
+        val name = mod.file.name.removeSuffix(MOD_OFF)
+        val target = File(mod.file.parentFile, if (enabled) name else name + MOD_OFF)
+        return target == mod.file || mod.file.renameTo(target)
     }
 
     fun listBackups(id: String): List<File> {
@@ -467,6 +660,84 @@ class ServerRepository(private val context: Context) {
         } ?: backup.length()
     }
 
+    /** Pone el mundo de una copia de un servidor con mods. El que había se guarda como mundo anterior. */
+    fun restoreZipBackup(id: String, name: String): Pair<Boolean, String> {
+        val dir = serverDir(id)
+        val zip = listBackups(id).firstOrNull { it.name == name && name.endsWith(".zip") } ?: return false to "esa copia ya no está"
+        val stage = File(dir, ".import_stage_${UUID.randomUUID().toString().take(8)}").apply { mkdirs() }
+        return try {
+            val size = java.util.zip.ZipFile(zip).use { z -> z.entries().asSequence().sumOf { it.size.coerceAtLeast(0) } }
+            Copier(::freeStorageBytes).requireRoom(size)
+            // Es una copia nuestra: no hay más límite que el sitio.
+            FileInputStream(zip).use { extractZipSafely(it, stage, maxBytes = Long.MAX_VALUE, maxFiles = Int.MAX_VALUE, foreign = false) }
+            val fresh = File(stage, "world").takeIf { File(it, "level.dat").isFile } ?: return false to "la copia no tiene un mundo dentro"
+            swapWorld(dir, fresh)
+            true to ""
+        } catch (e: Exception) {
+            false to (e.message ?: "error de disco")
+        } finally {
+            SafeFiles.deleteTree(stage)
+        }
+    }
+
+    /** Pone [fresh] como mundo de un servidor apagado y devuelve dónde queda el que había. Si algo falla, todo sigue como estaba. */
+    private fun swapWorld(dir: File, fresh: File): File? {
+        val world = File(dir, "world")
+        val now = System.currentTimeMillis() / 1000
+        val previous = if (!world.exists()) null else (now..now + 100).map { File(dir, "$PREVIOUS_PREFIX$it") }.first { !it.exists() }
+        if (previous != null) SafeFiles.moveReplacing(world, previous)
+        try {
+            SafeFiles.moveReplacing(fresh, world)
+        } catch (e: Exception) {
+            if (previous != null) SafeFiles.moveReplacing(previous, world)
+            throw e
+        }
+        return previous
+    }
+
+    /** Vuelve a uno de los mundos anteriores. El de ahora pasa a ser uno de ellos, así que se puede ir y volver. */
+    fun returnToWorld(id: String, previous: File): Pair<Boolean, String> {
+        acquireStopped(id, "cambiando de mundo")?.let { return false to it }
+        return try {
+            if (previous !in listPreviousWorlds(id)) return false to "Ese mundo ya no está"
+            swapWorld(serverDir(id), previous)
+            alignWorldFormat(id)
+            true to "Hecho. El mundo que había queda en «Mundos anteriores»."
+        } catch (e: Exception) {
+            false to "No se ha podido cambiar: ${e.message ?: "error de disco"}"
+        } finally {
+            release(id)
+        }
+    }
+
+    /** Los ajustes tienen que decir en qué formato está el mundo que hay. Devuelve si es el de Soulshale. */
+    private fun alignWorldFormat(id: String): Boolean {
+        val files = SafeFiles.walkFiles(File(serverDir(id), "world")).map { it.name.lowercase(Locale.ROOT) }
+        val soulshale = files.any { it.endsWith(".vwr") }
+        loadServer(id)?.let { cfg ->
+            val fmt = when {
+                soulshale -> WorldFormat.SOULSHALE
+                files.any { it.endsWith(".mca") } -> WorldFormat.ANVIL
+                else -> cfg.worldFormat
+            }
+            if (fmt != cfg.worldFormat) saveServer(cfg.copy(worldFormat = fmt))
+        }
+        return soulshale
+    }
+
+    /** Los datapacks son del servidor, aunque vivan dentro del mundo: al cambiarlo por otro se vienen los que el nuevo no traiga. */
+    private fun keepDatapacks(from: File, id: String): Int {
+        val dir = File(serverDir(id), "world/datapacks")
+        val coming = File(from, "datapacks").listFiles().orEmpty().filter { !it.name.startsWith(".") && !File(dir, it.name).exists() }
+        return coming.count {
+            try {
+                it.copyRecursively(File(dir, it.name))
+            } catch (_: java.io.IOException) {
+                false
+            }
+        }
+    }
+
     fun loadOfflineLists(id: String): List<PlayerRecord> {
         val dir = serverDir(id)
         val map = LinkedHashMap<String, PlayerRecord>()
@@ -475,7 +746,7 @@ class ServerRepository(private val context: Context) {
             val f = File(dir, fileName)
             if (!f.exists()) return
             try {
-                val arr = JSONArray(f.readText())
+                val arr = foreignJsonArray(f.readSmall())
                 for (i in 0 until arr.length()) {
                     arr.optJSONObject(i)?.let(onObj)
                 }
@@ -490,20 +761,26 @@ class ServerRepository(private val context: Context) {
                 map[name.lowercase(Locale.ROOT)] = cur.copy(isOp = true, opLevel = o.optInt("level", 4))
             }
         }
-        readArray("whitelist.json") { o ->
+        readArray(PlayerIdentities.WHITELIST) { o ->
             val name = o.optString("name")
             if (name.isNotEmpty()) {
                 val cur = map[name.lowercase(Locale.ROOT)] ?: PlayerRecord(name, o.optString("uuid"))
                 map[name.lowercase(Locale.ROOT)] = cur.copy(isWhitelisted = true)
             }
         }
-        readArray("banned-players.json") { o ->
+        readArray(PlayerIdentities.BANS) { o ->
             val name = o.optString("name")
             if (name.isNotEmpty()) {
                 val cur = map[name.lowercase(Locale.ROOT)] ?: PlayerRecord(name, o.optString("uuid"))
                 map[name.lowercase(Locale.ROOT)] = cur.copy(isBanned = true)
             }
         }
+        // Los que esperan a que el servidor sepa su cuenta también están en la lista.
+        fun waiting(list: String, mark: (PlayerRecord) -> PlayerRecord) {
+            for (w in PlayerIdentities.waiting(dir, list)) map[w.name.lowercase(Locale.ROOT)] = mark(map[w.name.lowercase(Locale.ROOT)] ?: PlayerRecord(w.name, ""))
+        }
+        waiting(PlayerIdentities.WHITELIST) { it.copy(isWhitelisted = true) }
+        waiting(PlayerIdentities.BANS) { it.copy(isBanned = true) }
         return map.values.sortedBy { it.name.lowercase(Locale.ROOT) }
     }
 
@@ -511,7 +788,7 @@ class ServerRepository(private val context: Context) {
         val f = File(serverDir(id), "banned-ips.json")
         if (!f.exists()) return emptyList()
         return try {
-            val arr = JSONArray(f.readText())
+            val arr = foreignJsonArray(f.readSmall())
             val out = ArrayList<IpBanRecord>(arr.length())
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
@@ -670,17 +947,21 @@ class ServerRepository(private val context: Context) {
         }
     }
 
-    fun importFullServerBundle(uri: Uri): Pair<ServerConfig?, String> {
+    /**
+     * [mine]: es un servidor propio que cambia de móvil. Si no, entran el mundo, los datapacks y los mods, pero no lo que manda en el servidor:
+     * operadores, listas, tareas programadas y ajustes escritos a mano.
+     */
+    fun importFullServerBundle(uri: Uri, mine: Boolean): Pair<ServerConfig?, String> {
         return try {
             context.contentResolver.openInputStream(uri)?.use { rawIn ->
-                importFullServerBundleFromStream(rawIn)
+                importFullServerBundleFromStream(rawIn, mine)
             } ?: (null to "No se pudo abrir el archivo ZIP")
         } catch (e: Exception) {
             null to "Error al importar servidor: ${e.message}"
         }
     }
 
-    fun importFullServerBundleFromStream(rawIn: InputStream): Pair<ServerConfig?, String> {
+    fun importFullServerBundleFromStream(rawIn: InputStream, mine: Boolean = true): Pair<ServerConfig?, String> {
         val stageDir = File(serversRoot, ".bundle_import_${UUID.randomUUID().toString().take(8)}").apply { mkdirs() }
         return try {
             val extracted = extractZipSafely(rawIn, stageDir, maxBytes = importLimitBytes(), maxFiles = MAX_IMPORT_FILES)
@@ -691,7 +972,7 @@ class ServerRepository(private val context: Context) {
                 ?: return null to "No es un paquete completo de JS-Craft (falta jscraft.json)"
 
             val bundleRoot = metaFile.parentFile ?: stageDir
-            val rawJson = JSONObject(metaFile.readText())
+            val rawJson = foreignJson(metaFile.readSmall())
             val origName = rawJson.optString("name", "Servidor importado").trim().ifEmpty { "Servidor importado" }
             val newId = slugify(origName)
 
@@ -699,13 +980,17 @@ class ServerRepository(private val context: Context) {
             for (junk in listOf("cache", "jscraft-bundle.json")) SafeFiles.deleteTree(File(bundleRoot, junk))
             val oldCache = File(bundleRoot, "data")
             if (oldCache.walkTopDown().maxDepth(7).any { it.isDirectory && it.name == "shared_cache" }) SafeFiles.deleteTree(oldCache)
-            bundleRoot.listFiles()?.filter { it.name.startsWith("world_prev_") }?.forEach { SafeFiles.deleteTree(it) }
+            bundleRoot.listFiles()?.filter { it.name.startsWith(PREVIOUS_PREFIX) || !mine && it.name !in FOREIGN_KEEPS }?.forEach { SafeFiles.deleteTree(it) }
             // Un solo renombrado: o aparece entero o no aparece (y no hace falta el doble de espacio).
             SafeFiles.moveReplacing(bundleRoot, serverDir(newId))
 
             // Load parsed config, resolve any port collision on the target phone, fix local RP slug, and rewrite configs
             val usedPorts = usedPorts(exceptId = newId)
-            val loaded = loadServer(newId) ?: ServerConfig(id = newId, name = origName)
+            val loaded = (loadServer(newId) ?: ServerConfig(id = newId, name = origName)).let {
+                // El riesgo se acepta en cada móvil. Y el servidor de otra persona empieza cerrado.
+                val here = it.copy(tunnelConfirmOffline = false)
+                if (mine) here else here.withOutside(OutsideAccess.HOME).copy(tunnelName = "", directName = "", onlineMode = true, guests = emptyList(), resourcePackUrl = "")
+            }
             val finalPort = if (loaded.javaPort in usedPorts) nextFreePort() else loaded.javaPort
             val localRpFile = loaded.resourcePackLocalFile
             val migratedRpUrl = rewriteMigratedLocalPackUrl(loaded.resourcePackUrl, newId, localRpFile)
@@ -715,21 +1000,41 @@ class ServerRepository(private val context: Context) {
             } else {
                 loaded.resourcePackSha1
             }
+            // Si el servidor del que salió el ZIP sigue aquí, la dirección del túnel es suya: con la misma clave se echarían el uno al otro.
+            val original = sharesKeyWith(newId) ?: loaded.tunnelName.takeIf { it.isNotEmpty() }?.let { ownerOfAddress(it, except = newId) }
+            if (original != null) forgetKey(newId)
             val finalCfg = loaded.copy(
                 id = newId,
+                tunnelName = if (original != null) "" else loaded.tunnelName,
                 javaPort = finalPort,
                 bedrockPort = if (loaded.bedrockPort in usedPorts) nextFreeBedrockPort(newId) else loaded.bedrockPort,
                 resourcePackUrl = migratedRpUrl,
                 resourcePackSha1 = migratedRpSha
             )
             saveServer(finalCfg)
+            noteOldTunnelNames()
 
-            finalCfg to "Servidor «${finalCfg.name}» importado ($extracted archivos · puerto ${finalCfg.javaPort})"
+            val note = if (original == null) "" else ". La dirección del túnel la sigue teniendo «$original»: este saldrá con otra."
+            finalCfg to "Servidor «${finalCfg.name}» importado ($extracted archivos · puerto ${finalCfg.javaPort})$note\n\n${howItComes(finalCfg)}"
         } catch (e: Exception) {
             null to "Error al importar servidor completo: ${e.message}"
         } finally {
             SafeFiles.deleteTree(stageDir)
         }
+    }
+
+    /** Lo que hay que saber de un servidor recién importado antes de encenderlo. */
+    private fun howItComes(cfg: ServerConfig): String {
+        val ops = loadOfflineLists(cfg.id).filter { it.isOp }.map { it.name }
+        val mods = if (cfg.kind == ServerKind.MODS) countMods(serverDir(cfg.id)) else 0
+        return listOfNotNull(
+            "Cómo entran: ${cfg.outside.label}" +
+                if (cfg.outside == OutsideAccess.HOME || cfg.onlineMode) "" else ". Falta aceptar en Conexión que entren sin comprobar las cuentas: hasta entonces solo se entra desde casa",
+            "Lista blanca: ${if (cfg.whitelist) "puesta" else "quitada"}",
+            "Cuentas: ${if (cfg.onlineMode) "se comprueban" else "sin comprobar, cualquiera puede decir que es otro"}",
+            if (ops.isEmpty()) "Operadores: ninguno" else "Operadores: ${ModsLog.listed(ops)}",
+            if (mods == 0) null else "Mods: $mods. Un mod es un programa: enciéndelo solo si te fías de quien te lo dio."
+        ).joinToString("\n") { "· $it" }
     }
 
     fun hasWorld(id: String): Boolean = File(serverDir(id), "world/level.dat").isFile
@@ -788,11 +1093,17 @@ class ServerRepository(private val context: Context) {
         return try {
             val srcDir = serverDir(sourceId)
             val dstDir = serverDir(newId).apply { mkdirs() }
-            for (fileName in listOf("ops.json", "whitelist.json", "banned-players.json", "banned-ips.json", "server-icon.png")) {
+            // `server.properties` se vuelve a escribir, pero dice con qué Modo Online se hicieron las listas.
+            for (fileName in listOf("server.properties", "ops.json", "whitelist.json", "banned-players.json", "banned-ips.json", "usercache.json", "server-icon.png") + PlayerIdentities.FILES) {
                 val f = File(srcDir, fileName)
                 if (f.isFile) f.copyTo(File(dstDir, fileName), overwrite = true)
             }
-            for (dirName in listOfNotNull("resourcepacks", "world".takeIf { includeWorld })) {
+            val dirs = if (srcCfg.kind != ServerKind.MODS) listOf("resourcepacks") else {
+                // Cada mod guarda sus ajustes donde quiere: se copia todo menos lo que es de ese servidor.
+                srcDir.listFiles().orEmpty().filter { it.isDirectory && !SafeFiles.isLink(it) && it.name != "world" && !isExcludedFromBundle(it.name) }.map { it.name }
+            }
+            // Los datapacks van dentro del mundo, pero son del servidor.
+            for (dirName in dirs + if (includeWorld) "world" else "world/datapacks") {
                 val from = File(srcDir, dirName)
                 if (from.isDirectory) from.copyRecursively(File(dstDir, dirName), overwrite = true)
             }
@@ -843,31 +1154,18 @@ class ServerRepository(private val context: Context) {
                 ?: return false to "No se encontró level.dat dentro del ZIP (no es un mundo válido de Minecraft)"
 
             val worldSourceDir = levelDat.parentFile ?: stageDir
-            val targetWorld = File(dir, "world")
-            val previous = File(dir, "world_prev_${System.currentTimeMillis() / 1000}")
-            val hadWorld = targetWorld.exists()
-            if (hadWorld) SafeFiles.moveReplacing(targetWorld, previous)
-            try {
-                SafeFiles.moveReplacing(worldSourceDir, targetWorld)
-            } catch (e: Exception) {
-                if (hadWorld) SafeFiles.moveReplacing(previous, targetWorld)
-                throw e
+            if (loadServer(serverId)?.kind == ServerKind.MODS && SafeFiles.walkFiles(worldSourceDir).any { it.name.endsWith(".vwr", true) }) {
+                return false to "Ese mundo está en el formato de Soulshale y un servidor con mods no lo abre. Expórtalo antes desde su servidor: Copias y migración → Exportar mundo a Vanilla."
             }
-
-            // Detect Anvil (.mca) vs Soulshale (.vwr) and keep config aligned
-            val hasVwr = SafeFiles.walkFiles(targetWorld).any { it.name.endsWith(".vwr", true) }
-            val hasMca = SafeFiles.walkFiles(targetWorld).any { it.name.endsWith(".mca", true) }
-            loadServer(serverId)?.let { cfg ->
-                val fmt = when {
-                    hasVwr -> WorldFormat.SOULSHALE
-                    hasMca -> WorldFormat.ANVIL
-                    else -> cfg.worldFormat
-                }
-                if (fmt != cfg.worldFormat) saveServer(cfg.copy(worldFormat = fmt))
-            }
-            val fmtLabel = if (hasVwr) "Soulshale (.vwr)" else "Anvil / Vanilla"
-            val prevNote = if (hadWorld) " El mundo anterior queda guardado (Almacenamiento → Mundos anteriores)." else ""
-            true to "Mundo importado ($fmtLabel · $extractedFiles archivos). Inicia el servidor para cargarlo.$prevNote"
+            val previous = swapWorld(dir, worldSourceDir)
+            val kept = if (previous == null) 0 else keepDatapacks(previous, serverId)
+            val fmtLabel = if (alignWorldFormat(serverId)) "Soulshale (.vwr)" else "Anvil / Vanilla"
+            val packNote = when (kept) { 0 -> ""; 1 -> " Sigue puesto el datapack que tenías."; else -> " Siguen puestos los $kept datapacks que tenías." }
+            // Recién creado con datapacks, hay una carpeta pero ningún mundo que guardar.
+            val onlyPacks = previous != null && previous.list().orEmpty().all { it == "datapacks" }
+            if (previous != null && onlyPacks) SafeFiles.deleteTree(previous)
+            val prevNote = if (previous != null && !onlyPacks) " El mundo anterior queda guardado (Almacenamiento → Mundos anteriores)." else ""
+            true to "Mundo importado ($fmtLabel · $extractedFiles archivos). Inicia el servidor para cargarlo.$packNote$prevNote"
         } catch (e: Exception) {
             false to "Error al importar mundo: ${e.message ?: "formato inválido"}"
         } finally {
@@ -876,9 +1174,9 @@ class ServerRepository(private val context: Context) {
         }
     }
 
-    /** Mundos que había antes de cada importación. */
+    /** Mundos que había antes de importar otro o de restaurar una copia. */
     fun listPreviousWorlds(id: String): List<File> = serverDir(id)
-        .listFiles { f -> f.isDirectory && f.name.startsWith("world_prev_") }
+        .listFiles { f -> f.isDirectory && f.name.startsWith(PREVIOUS_PREFIX) }
         ?.sortedByDescending { it.name } ?: emptyList()
 
     fun deletePreviousWorlds(id: String): Long {
@@ -907,10 +1205,10 @@ class ServerRepository(private val context: Context) {
     // Waypoints CRUD
     // -------------------------------------------------------------------------
     fun listWaypoints(serverId: String): List<Waypoint> {
-        val f = File(serverDir(serverId), "waypoints.json")
+        val f = File(serverDir(serverId), WAYPOINTS_FILE)
         if (!f.exists()) return emptyList()
         return try {
-            val arr = JSONArray(f.readText())
+            val arr = foreignJsonArray(f.readSmall())
             val out = ArrayList<Waypoint>(arr.length())
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
@@ -957,7 +1255,7 @@ class ServerRepository(private val context: Context) {
                     .put("dimension", wp.dimension)
             )
         }
-        SafeFiles.writeAtomically(File(serverDir(serverId), "waypoints.json"), arr.toString(2))
+        SafeFiles.writeAtomically(File(serverDir(serverId), WAYPOINTS_FILE), arr.toString(2))
     }
 
     // -------------------------------------------------------------------------
@@ -967,7 +1265,7 @@ class ServerRepository(private val context: Context) {
         val f = File(serverDir(serverId), "known_players.json")
         if (!f.exists()) return false
         return try {
-            val obj = JSONObject(f.readText())
+            val obj = foreignJson(f.readSmall())
             obj.has(name.lowercase(Locale.ROOT))
         } catch (_: Exception) {
             false
@@ -977,7 +1275,7 @@ class ServerRepository(private val context: Context) {
     fun markPlayerSeen(serverId: String, name: String): Unit = synchronized(metaLock) {
         val f = File(serverDir(serverId), "known_players.json")
         val obj = try {
-            if (f.exists()) JSONObject(f.readText()) else JSONObject()
+            if (f.exists()) foreignJson(f.readSmall()) else JSONObject()
         } catch (_: Exception) {
             JSONObject()
         }
@@ -1006,7 +1304,7 @@ class ServerRepository(private val context: Context) {
             try {
                 val f = File(serverDir(serverId), "panic.json")
                 if (!f.exists()) return@getOrPut PanicState()
-                val o = JSONObject(f.readText())
+                val o = foreignJson(f.readSmall())
                 val frozen = LinkedHashMap<String, String>()
                 o.optJSONObject("frozen")?.let { m -> m.keys().forEach { k -> frozen[k] = m.optString(k, "survival") } }
                 PanicState(o.optBoolean("active", false), frozen)
@@ -1040,7 +1338,7 @@ class ServerRepository(private val context: Context) {
         if (!f.exists()) return emptyMap()
         val out = HashMap<String, String>()
         try {
-            val obj = JSONObject(f.readText())
+            val obj = foreignJson(f.readSmall())
             val keys = obj.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
@@ -1060,11 +1358,12 @@ class ServerRepository(private val context: Context) {
     fun buildServerInviteText(cfg: ServerConfig, state: ServerRuntimeState, tel: DeviceTelemetry): String {
         return formatServerInvite(
             cfg = cfg,
-            tunnelAddress = state.tunnelAddress,
+            address = friendAddress(cfg, state, tel).text,
             localIp = tel.localIp,
             onlineCount = state.onlineCount,
             isOnline = state.status == dev.jowy05.jscraft.model.ServerStatus.ONLINE,
-            datapackNames = listDatapacks(cfg.id).map { it.nameWithoutExtension }
+            datapackNames = listDatapacks(cfg.id).map { it.nameWithoutExtension },
+            modNames = if (cfg.kind != ServerKind.MODS) emptyList() else listMods(serverDir(cfg.id)).filter { !it.file.name.endsWith(MOD_OFF) }.map { it.title }
         )
     }
 
@@ -1086,7 +1385,31 @@ class ServerRepository(private val context: Context) {
         const val MAX_IMPORT_BYTES = 8L * 1024L * 1024L * 1024L
         private const val BOMB_CHECK_BYTES = 64L * 1024L * 1024L
         private const val BOMB_RATIO = 150L // un mundo real rara vez comprime más de 20 a 1
-        private val LEFTOVER_PREFIXES = listOf(".tmp_dl_", ".web_upload_", ".import_stage_", ".import_dp_", ".bundle_import_", ".export_")
+        private val LEFTOVER_PREFIXES = listOf(".tmp_dl_", ".web_upload_", ".import_stage_", FileIntake.STAGE_PREFIX, ".bundle_import_", ".export_")
+        /** Detrás va el momento en que se cambió, en segundos. */
+        const val PREVIOUS_PREFIX = "world_prev_"
+        private const val DRAFT_PREFIX = ".draft_"
+        private const val DRAFT_KEEP_MS = 24 * 60 * 60 * 1000L
+        private const val LAST_IP_FILE = "direct.ip"
+        private const val HOME_ONLY_FILE = "solo-en-casa"
+        private const val WAYPOINTS_FILE = "waypoints.json"
+        private const val KEPT_LOGS = 20
+        private val ENGINE_ONLY_COMMANDS = listOf("config", "schedule", "tunnel", "plugins", "reload", "dump").map { "soulshale $it" }
+        /** Lo único que entra del servidor de otra persona. */
+        private val FOREIGN_KEEPS = setOf("jscraft.json", "world", "mods", "config", "resourcepacks", "server-icon.png", WAYPOINTS_FILE)
+        /** Los de Bedrock llevan un símbolo delante. */
+        private val playerName = Regex("[.+-]?[A-Za-z0-9_]{2,16}")
+        private val bedrockPrefix = Regex("(?=.*[.+-])[A-Za-z0-9_.+-]{1,8}")
+
+        private fun splitNames(text: String) = text.split(',', ';', ' ', '\n').map { it.trim() }.filter { it.isNotEmpty() }.distinctBy { it.lowercase(Locale.ROOT) }
+
+        /** Nombres de Minecraft escritos seguidos, separados como sea. Lo que no puede ser un nombre se descarta. */
+        fun parseGuests(text: String): List<String> = splitNames(text).filter { playerName.matches(it) }.take(50)
+
+        /** Lo que [parseGuests] descarta. */
+        fun badGuests(text: String): List<String> = splitNames(text).filterNot { playerName.matches(it) }
+        const val MODS_DIR = "mods"
+        const val MOD_OFF = ".off"
         const val MAX_RESOURCE_PACK_BYTES = 150L * 1024L * 1024L
         const val MAX_WAYPOINTS_PER_SERVER = 100
         private val serverIdRegex = Regex("^[a-z0-9][a-z0-9_-]{0,40}$")
@@ -1100,7 +1423,7 @@ class ServerRepository(private val context: Context) {
         fun isValidServerId(id: String): Boolean = serverIdRegex.matches(id)
 
         private fun isExcludedFromBundle(name: String): Boolean =
-            name.startsWith(".") || name.startsWith("world_prev_") || name.lowercase(Locale.ROOT) in setOf("cache", "logs", "backups")
+            name.startsWith(".") || name.startsWith(PREVIOUS_PREFIX) || name.lowercase(Locale.ROOT) in setOf("cache", "logs", "backups", LAST_IP_FILE, HOME_ONLY_FILE)
 
         /**
          * JSON para órdenes de Minecraft: `org.json` de Android escribe «/» como «\/», y el motor
@@ -1113,11 +1436,11 @@ class ServerRepository(private val context: Context) {
             Regex("""\\u([0-9a-fA-F]{4})""").replace(value) { it.groupValues[1].toInt(16).toChar().toString() }
                 .replace(Regex("[\\x00-\\x1f]"), " ")
 
-        /** El motor exige de 1 a 8 caracteres ASCII con algún símbolo que no valga en un nombre Java. */
-        fun isValidBedrockPrefix(prefix: String): Boolean = prefix.length in 1..8 &&
-            prefix.all { it.code in 0x21..0x7e } && prefix.any { !it.isLetterOrDigit() && it != '_' } && prefix.none { it == '"' || it == '\\' }
-
-        fun isValidTunnelName(name: String): Boolean = Regex("^[a-z0-9](?:[a-z0-9-]{1,30}[a-z0-9])$").matches(name)
+        /**
+         * El motor exige de 1 a 8 caracteres ASCII con algún símbolo que no valga en un nombre Java. Y de esos, solo los que se pueden escribir
+         * en una orden sin comillas: con otros no se podría echar, vetar ni congelar a quien los lleve, y «@» delante de una «a» son todos.
+         */
+        fun isValidBedrockPrefix(prefix: String): Boolean = bedrockPrefix.matches(prefix)
 
         /** Versiones Java que entiende el motor (`soulshale-multiversion`), de la más antigua a la más nueva. */
         val SUPPORTED_VERSIONS = listOf(
@@ -1135,12 +1458,11 @@ class ServerRepository(private val context: Context) {
             return parts.distinct().joinToString(",")
         }
 
-        fun isDatapackZip(zip: File): Boolean = try {
-            java.util.zip.ZipFile(zip).use { z ->
-                z.entries().asSequence().any { it.name == "pack.mcmeta" || it.name.count { c -> c == '/' } == 1 && it.name.endsWith("/pack.mcmeta") }
-            }
-        } catch (_: Exception) {
-            false
+        /** Nombre de archivo sin nada que pueda molestar al sistema ni al juego, con su extensión. */
+        fun safeFileName(name: String): String {
+            val clean = name.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._+-]"), "_").trimStart('.', '-').ifBlank { "archivo" }
+            val ext = clean.substringAfterLast('.', "").take(8)
+            return if (ext.isEmpty() || ext == clean) clean.take(80) else clean.substringBeforeLast('.').take(80) + "." + ext.lowercase(Locale.ROOT)
         }
 
         fun sanitizeSingleLine(value: String): String =
@@ -1157,7 +1479,9 @@ class ServerRepository(private val context: Context) {
             rawIn: InputStream,
             stageDir: File,
             maxBytes: Long = MAX_EXTRACT_BYTES,
-            maxFiles: Int = MAX_EXTRACT_FILES
+            maxFiles: Int = MAX_EXTRACT_FILES,
+            /** Lo trae alguien: puede ser una bomba. */
+            foreign: Boolean = true
         ): Int {
             val counted = object : java.io.FilterInputStream(rawIn) {
                 var count = 0L
@@ -1167,7 +1491,7 @@ class ServerRepository(private val context: Context) {
             val canonicalStage = stageDir.canonicalPath + File.separator
             var extractedFiles = 0
             var totalBytes = 0L
-            ZipInputStream(BufferedInputStream(counted)).use { zis ->
+            ForeignZipStream(BufferedInputStream(counted)).use { zis ->
                 val buf = ByteArray(16 * 1024)
                 while (true) {
                     val entry = zis.nextEntry ?: break
@@ -1196,7 +1520,7 @@ class ServerRepository(private val context: Context) {
                                 if (totalBytes > maxBytes) {
                                     throw SecurityException("ZIP rechazado: tamaño descomprimido supera el límite seguro (${maxBytes / (1024 * 1024)} MB)")
                                 }
-                                if (totalBytes > BOMB_CHECK_BYTES && totalBytes / BOMB_RATIO > counted.count) {
+                                if (foreign && totalBytes > BOMB_CHECK_BYTES && totalBytes / BOMB_RATIO > counted.count) {
                                     throw SecurityException("ZIP rechazado: compresión anormal (parece una bomba ZIP)")
                                 }
                                 fos.write(buf, 0, n)
@@ -1273,17 +1597,14 @@ class ServerRepository(private val context: Context) {
 
         fun formatServerInvite(
             cfg: ServerConfig,
-            tunnelAddress: String,
+            /** Vacía si aún no se sabe. */
+            address: String,
             localIp: String,
             onlineCount: Int,
             isOnline: Boolean,
-            datapackNames: List<String>
+            datapackNames: List<String>,
+            modNames: List<String> = emptyList()
         ): String {
-            val mainAddr = when {
-                tunnelAddress.isNotEmpty() -> tunnelAddress
-                cfg.tunnelEnabled && cfg.tunnelName.isNotEmpty() -> "${cfg.tunnelName}.tunnel.soulshale.org"
-                else -> "$localIp:${cfg.javaPort}"
-            }
             val modeEs = when (cfg.gamemode) {
                 "creative" -> "Creativo"
                 "adventure" -> "Aventura"
@@ -1297,11 +1618,23 @@ class ServerRepository(private val context: Context) {
             }
             val sb = StringBuilder()
             sb.appendLine("🎮 *${cfg.name}* — Servidor Minecraft (JS-Servers)")
-            sb.appendLine("🌐 Dirección Java: `$mainAddr`")
+            sb.appendLine(when {
+                address.isEmpty() -> "🌐 Dirección Java: te la paso cuando lo encienda"
+                cfg.outside == OutsideAccess.HOME -> "🌐 Dirección Java: `$address` (solo en mi Wi-Fi)"
+                else -> "🌐 Dirección Java: `$address`"
+            })
             if (cfg.bedrockEnabled) {
                 sb.appendLine("📱 Bedrock (LAN/UDP): `$localIp` · Puerto `${cfg.bedrockPort}`")
             }
-            sb.appendLine("📦 Versiones: Java 1.20 – 26.4.1 (0 mods necesarios)")
+            if (cfg.kind == ServerKind.MODS) {
+                sb.appendLine("📦 Versión: Java ${UserFiles.MINECRAFT} con Fabric")
+                if (modNames.isNotEmpty()) {
+                    sb.appendLine("🧩 Mods (${modNames.size}): ${modNames.take(12).joinToString(", ")}${if (modNames.size > 12) "…" else ""}")
+                    sb.appendLine("Si alguno añade bloques o criaturas, instálalo tú también.")
+                }
+            } else {
+                sb.appendLine("📦 Versiones: Java 1.20 – 26.4.1 (0 mods necesarios)")
+            }
             sb.appendLine("⚔️ Modo: $modeEs · Dificultad: $diffEs${if (cfg.hardcore) " · Hardcore" else ""}")
             if (isOnline) {
                 sb.appendLine("🟢 En línea ahora ($onlineCount/${cfg.maxPlayers} jugadores)")
@@ -1342,6 +1675,10 @@ class ServerRepository(private val context: Context) {
             logCount = logFiles.size
         )
     }
+
+    /** Nadie borra los registros viejos, y llevan las IP y el chat de quien ha entrado: se quedan los últimos. */
+    fun trimLogs(id: String) = File(serverDir(id), "logs").listFiles { f -> f.name.endsWith(".log.gz") }.orEmpty()
+        .sortedByDescending { it.lastModified() }.drop(KEPT_LOGS).forEach { it.delete() }
 
     fun cleanOldLogs(id: String): Long {
         val logsDir = File(serverDir(id), "logs")

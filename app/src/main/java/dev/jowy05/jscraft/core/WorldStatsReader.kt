@@ -20,11 +20,11 @@ object WorldStatsReader {
         }
 
         // Resolve player names from usercache.json, ops.json, whitelist.json
-        for (jsonFileName in listOf("usercache.json", "ops.json", "whitelist.json")) {
+        for (jsonFileName in listOf(PlayerIdentities.OLD_NAMES_FILE, "usercache.json", "ops.json", "whitelist.json")) {
             val f = File(serverDir, jsonFileName)
             if (!f.exists()) continue
             try {
-                val arr = JSONArray(f.readText())
+                val arr = foreignJsonArray(f.readSmall())
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val uuid = o.optString("uuid").trim().lowercase(Locale.ROOT)

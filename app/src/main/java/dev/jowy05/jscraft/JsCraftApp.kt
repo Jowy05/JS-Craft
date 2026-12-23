@@ -15,8 +15,10 @@ import dev.jowy05.jscraft.core.LocalWebPanelServer
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.core.ServerRepository
 import dev.jowy05.jscraft.core.TelemetryHistoryStore
+import dev.jowy05.jscraft.core.TunnelKeys
 import dev.jowy05.jscraft.kiosk.KioskManager
 import dev.jowy05.jscraft.kiosk.PowerAndNetworkReceiver
+import dev.jowy05.jscraft.model.ServerConfig
 import java.io.File
 
 class JsCraftApp : Application() {
@@ -32,6 +34,7 @@ class JsCraftApp : Application() {
         private set
     lateinit var kioskManager: KioskManager
         private set
+    val tunnelKeys: TunnelKeys by lazy { TunnelKeys(filesDir) }
     lateinit var webPanel: LocalWebPanelServer
         private set
 
@@ -41,11 +44,21 @@ class JsCraftApp : Application() {
         prefs = AppPrefs(this)
         repository = ServerRepository(this)
         repository.sweepLeftoversAsync()
-        repository.migrateEnableTunnelByDefault(prefs)
         historyStore = TelemetryHistoryStore(File(filesDir, "telemetry_history.csv"))
         adminAlerts = AdminAlertNotifier(this, prefs)
         kioskManager = KioskManager(this, prefs)
         serverManager = ServerManager(this, repository, prefs, historyStore, adminAlerts)
+        // Dos servidores con la misma clave solo los hay de antes de la 0.7.0: mientras quede el otro, sigue siendo suya.
+        repository.beforeDelete = { cfg -> if (repository.sharesKeyWith(cfg.id) == null) tunnelKeys.keep(repository.serverDir(cfg.id)) }
+        serverManager.beforeStart = { cfg ->
+            if (cfg.tunnelEnabled) {
+                // Con la clave compartida, pedir otro nombre dejaría sin el suyo al que se queda con el de antes.
+                if (changesName(cfg) && repository.sharesKeyWith(cfg.id) != null) repository.forgetKey(cfg.id)
+                tunnelKeys.equip(repository.serverDir(cfg.id), cfg.tunnelName)
+            }
+        }
+        serverManager.needsOtherKey = { cfg -> tunnelKeys.isKept(cfg.tunnelName) || changesName(cfg) && repository.sharesKeyWith(cfg.id) != null }
+        if (!prefs.tunnelNamesNoted) Thread { if (repository.noteOldTunnelNames()) prefs.tunnelNamesNoted = true }.start()
         webPanel = LocalWebPanelServer(repository, serverManager, prefs, historyStore)
         kioskManager.resumeSuspendedApps()
         if (prefs.webPanelEnabled) {
@@ -53,6 +66,8 @@ class JsCraftApp : Application() {
         }
         registerAutoResumeHooks()
     }
+
+    private fun changesName(cfg: ServerConfig) = cfg.tunnelName.isNotEmpty() && TunnelKeys.nameOfKey(repository.serverDir(cfg.id)) != cfg.tunnelName
 
     private fun registerAutoResumeHooks() {
         try {

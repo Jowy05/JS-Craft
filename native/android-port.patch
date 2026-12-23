@@ -10,6 +10,35 @@ index 6844f47..b226e85 100644
          "riscv64gc-unknown-linux-gnu": "riscv64", "linux", "gnu";
          "x86_64-apple-darwin": "x86_64", "macos", "";
          "aarch64-apple-darwin": "aarch64", "macos", "";
+diff --git a/crates/soulshale-bedrock/src/lib.rs b/crates/soulshale-bedrock/src/lib.rs
+index f5c1eb0..bb2f9c2 100644
+--- a/crates/soulshale-bedrock/src/lib.rs
++++ b/crates/soulshale-bedrock/src/lib.rs
+@@ -589,6 +589,9 @@ async fn listen(
+                 continue;
+             }
+         };
++        if soulshale_platform::net::home_only::refuses(from.ip()) {
++            continue;
++        }
+         let data = buf.get(..n).unwrap_or_default();
+         let Some(&kind) = data.first() else {
+             continue;
+diff --git a/crates/soulshale-bedrock/src/nethernet.rs b/crates/soulshale-bedrock/src/nethernet.rs
+index d2676b9..f919987 100644
+--- a/crates/soulshale-bedrock/src/nethernet.rs
++++ b/crates/soulshale-bedrock/src/nethernet.rs
+@@ -289,7 +289,9 @@ pub(crate) async fn serve(
+             }
+         };
+         retry.succeeded();
+-        if !rate.allow(from.ip(), soulshale_platform::time::now()) {
++        if soulshale_platform::net::home_only::refuses(from.ip())
++            || !rate.allow(from.ip(), soulshale_platform::time::now())
++        {
+             continue;
+         }
+         let Some(permit) = limiter.admit(from.ip()) else {
 diff --git a/crates/soulshale-chunk/src/slots.rs b/crates/soulshale-chunk/src/slots.rs
 index 6be815b..6c33482 100644
 --- a/crates/soulshale-chunk/src/slots.rs
@@ -25,6 +54,38 @@ index 6be815b..6c33482 100644
      /// Frees the buffers the generator reuses from job to job. Called when no generation step
      /// has run for a while (30 s) while players are online; must not change what `generate`
      /// produces.
+diff --git a/crates/soulshale-net/src/conn.rs b/crates/soulshale-net/src/conn.rs
+index 9ba8f00..fe61296 100644
+--- a/crates/soulshale-net/src/conn.rs
++++ b/crates/soulshale-net/src/conn.rs
+@@ -959,8 +959,12 @@ impl Conn {
+             n.bytes()
+                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+         };
++        // A vouched-for name is built by the server itself: a Bedrock player's may carry a prefix
++        // like `*` or a suffix like `-ab12`.
+         if !is_valid_player_name(&hello.name)
+-            || (self.shared.config.reasonable_player_names && !reasonable(&hello.name))
++            || (self.vouched.is_none()
++                && self.shared.config.reasonable_player_names
++                && !reasonable(&hello.name))
+         {
+             return Err(kick(Component::translatable(
+                 "multiplayer.disconnect.invalid_player_data",
+diff --git a/crates/soulshale-net/src/lib.rs b/crates/soulshale-net/src/lib.rs
+index 3201f84..cbd1c57 100644
+--- a/crates/soulshale-net/src/lib.rs
++++ b/crates/soulshale-net/src/lib.rs
+@@ -823,6 +823,9 @@ async fn accept_loop(listener: soulshale_platform::net::TcpListener, shared: Arc
+             }
+         };
+         retry.succeeded();
++        if soulshale_platform::net::home_only::refuses(addr.ip()) {
++            continue;
++        }
+         serve(socket, addr, &shared, 0);
+     }
+ }
 diff --git a/crates/soulshale-platform/src/native/limits.rs b/crates/soulshale-platform/src/native/limits.rs
 index 3850a4c..bb18212 100644
 --- a/crates/soulshale-platform/src/native/limits.rs
@@ -216,6 +277,79 @@ index 73dd54b..6a73b38 100644
  pub(crate) fn futex_wake(word: &std::sync::atomic::AtomicU32, all: bool) {
      let count: libc::c_int = if all { libc::c_int::MAX } else { 1 };
      // SAFETY: `word` is a live, aligned 32-bit atomic; waking touches no memory.
+diff --git a/crates/soulshale-platform/src/net.rs b/crates/soulshale-platform/src/net.rs
+index 4cacb34..7cfda36 100644
+--- a/crates/soulshale-platform/src/net.rs
++++ b/crates/soulshale-platform/src/net.rs
+@@ -12,6 +12,8 @@ use std::future::Future;
+ use std::io;
+ use std::net::SocketAddr;
+ 
++pub mod home_only;
++
+ pub use crate::backend::net::{TcpListener, TcpStream, UdpSocket, tcp};
+ 
+ use crate::Current;
+diff --git a/crates/soulshale-platform/src/net/home_only.rs b/crates/soulshale-platform/src/net/home_only.rs
+new file mode 100644
+index 0000000..2e94bf9
+--- /dev/null
++++ b/crates/soulshale-platform/src/net/home_only.rs
+@@ -0,0 +1,54 @@
++//! A server meant for the home network only. A forwarding rule left in the router from another
++//! day still leads here, so what comes from outside is dropped unread.
++
++use std::net::{IpAddr, Ipv4Addr};
++use std::path::PathBuf;
++use std::sync::OnceLock;
++
++/// Names the file that keeps outsiders out while it exists: whoever runs the server creates and
++/// deletes it, also while the server is up. Unset, everybody may connect.
++const MARKER: &str = "JSCRAFT_HOME_ONLY";
++
++/// Whether a direct connection (not the tunnel's) from `ip` must be dropped.
++pub fn refuses(ip: IpAddr) -> bool {
++    static FILE: OnceLock<Option<PathBuf>> = OnceLock::new();
++    !at_home(ip)
++        && FILE
++            .get_or_init(|| std::env::var_os(MARKER).map(PathBuf::from))
++            .as_ref()
++            .is_some_and(|file| file.exists())
++}
++
++/// Private networks and those of the usual VPN apps (100.64.0.0/10).
++fn at_home(ip: IpAddr) -> bool {
++    match ip.to_canonical() {
++        IpAddr::V4(ip) => {
++            ip.is_loopback()
++                || ip.is_private()
++                || ip.is_link_local()
++                || (Ipv4Addr::new(100, 64, 0, 0)..=Ipv4Addr::new(100, 127, 255, 255)).contains(&ip)
++        }
++        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::at_home;
++
++    #[test]
++    fn only_private_networks_are_home() {
++        for home in [
++            "127.0.0.1", "192.168.1.37", "10.0.0.8", "172.31.255.1", "169.254.1.1", "100.100.1.2",
++            "::1", "fd12::1", "fe80::1", "::ffff:192.168.1.37",
++        ] {
++            assert!(at_home(home.parse().expect("address")), "{home}");
++        }
++        for outside in [
++            "88.12.34.56", "172.32.0.1", "100.128.0.1", "100.63.255.255", "2001:db8::1",
++            "::ffff:88.12.34.56",
++        ] {
++            assert!(!at_home(outside.parse().expect("address")), "{outside}");
++        }
++    }
++}
 diff --git a/crates/soulshale-platform/src/thread/event.rs b/crates/soulshale-platform/src/thread/event.rs
 index 0452f94..2bb01b7 100644
 --- a/crates/soulshale-platform/src/thread/event.rs
@@ -504,10 +638,29 @@ index 2f93471..b7142c1 100644
          for (_, (_, ticket)) in run.admitted.drain() {
              world.chunks_mut().remove_ticket(ticket);
 diff --git a/crates/soulshale-server/src/server.rs b/crates/soulshale-server/src/server.rs
-index b65e8b1..ece1f71 100644
+index b65e8b1..5a5368a 100644
 --- a/crates/soulshale-server/src/server.rs
 +++ b/crates/soulshale-server/src/server.rs
-@@ -1292,7 +1292,23 @@ impl Server {
+@@ -240,7 +240,8 @@ pub struct Server {
+     generators_released: bool,
+     /// `performance.sleep`.
+     sleep: idle::Sleep,
+-    /// The tick of the last server-list ping that built ahead what a join needs.
++    /// How long the server had been empty at the last server-list ping that built ahead what a
++    /// join needs (the tick count stands still while it is paused).
+     last_join_hint: Option<u64>,
+     /// [`Server::warm_up`] ran after the start.
+     warmed_up: bool,
+@@ -757,7 +758,7 @@ impl Server {
+             .as_ref()
+             .is_some_and(|net| net.network.take_join_hint())
+         {
+-            self.last_join_hint = Some(self.tick_count);
++            self.last_join_hint = Some(self.empty_ticks);
+             self.warm_up();
+         }
+         self.take_logins();
+@@ -1292,7 +1293,23 @@ impl Server {
          for (world, dimension, _) in dimensions.iter() {
              let rules = Arc::new(new.world_rules(dimension));
              let max_chained = new.properties.max_chained_neighbor_updates;
@@ -532,7 +685,7 @@ index b65e8b1..ece1f71 100644
          }
          self.config = new;
          self.apply_tunnel();
-@@ -1446,7 +1462,7 @@ mod lent;
+@@ -1446,7 +1463,7 @@ mod lent;
  #[path = "server/settings.rs"]
  mod settings;
  pub(crate) use settings::structure_searches;
@@ -582,6 +735,27 @@ index 0a5d66d..86b9384 100644
 +    server.shutdown();
 +    let _ = fs::remove_dir_all(&dir);
 +}
+diff --git a/crates/soulshale-server/src/server/idle.rs b/crates/soulshale-server/src/server/idle.rs
+index 319df29..a1f533a 100644
+--- a/crates/soulshale-server/src/server/idle.rs
++++ b/crates/soulshale-server/src/server/idle.rs
+@@ -103,6 +103,7 @@ impl Server {
+     /// allocator hands the freed memory back to the system.
+     pub(super) fn release_memory_when_empty(&mut self) {
+         if self.empty_ticks == 0 {
++            self.last_join_hint = None;
+             self.memory_settle_ticks = 0;
+             self.budget.huge_pages().set_idle(false);
+             return;
+@@ -125,7 +126,7 @@ impl Server {
+         }
+         if self
+             .last_join_hint
+-            .is_some_and(|hint| self.tick_count.saturating_sub(hint) < HINT_HOLD_TICKS)
++            .is_some_and(|hint| self.empty_ticks.saturating_sub(hint) < HINT_HOLD_TICKS)
+         {
+             // Someone is watching the server list: keep what a join needs instead of building
+             // it again after every ping.
 diff --git a/crates/soulshale-server/src/server/settings.rs b/crates/soulshale-server/src/server/settings.rs
 index 526e68e..5af6bb2 100644
 --- a/crates/soulshale-server/src/server/settings.rs

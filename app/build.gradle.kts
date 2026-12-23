@@ -46,8 +46,8 @@ android {
         applicationId = "dev.jowy05.jscraft"
         minSdk = 29
         targetSdk = 34
-        versionCode = 15
-        versionName = "0.6.3"
+        versionCode = 16
+        versionName = "0.7.0"
 
         testInstrumentationRunner = "dev.jowy05.jscraft.live.EngineLiveRunner"
 
@@ -147,6 +147,8 @@ tasks.matching { it.name == "packageRelease" || it.name == "packageReleaseBundle
 }
 
 dependencies {
+    // Para abrir el paquete de Java, que viene en .tar.xz. Android no trae ese formato. Sin dependencias propias, unos 60 KB en la APK.
+    implementation("org.tukaani:xz:1.12")
     // Intencionalmente sin Jetpack Compose, sin Material3 ni AndroidX pesados:
     // usa unicamente el framework nativo de Android para consumo minimo de RAM (~15-25 MB PSS).
     testImplementation("junit:junit:4.13.2")

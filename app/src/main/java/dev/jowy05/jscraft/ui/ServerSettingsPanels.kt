@@ -22,13 +22,20 @@ import android.widget.Toast
 import dev.jowy05.jscraft.JsCraftApp
 import dev.jowy05.jscraft.R
 import dev.jowy05.jscraft.core.DeviceTuning
+import dev.jowy05.jscraft.core.HomeNetwork
 import dev.jowy05.jscraft.core.ExternalBackups
 import dev.jowy05.jscraft.core.LagTracker
 import dev.jowy05.jscraft.core.SafeFiles
 import dev.jowy05.jscraft.core.ServerManager
 import dev.jowy05.jscraft.core.ServerRepository
+import dev.jowy05.jscraft.core.DirectAccess
+import dev.jowy05.jscraft.core.TunnelKeys
+import dev.jowy05.jscraft.core.TunnelNames
+import dev.jowy05.jscraft.core.UserFiles
 import dev.jowy05.jscraft.model.DeviceTelemetry
+import dev.jowy05.jscraft.model.OutsideAccess
 import dev.jowy05.jscraft.model.ServerConfig
+import dev.jowy05.jscraft.model.ServerKind
 import dev.jowy05.jscraft.model.ServerProfile
 import dev.jowy05.jscraft.model.ServerRuntimeState
 import dev.jowy05.jscraft.model.ServerStatus
@@ -126,56 +133,82 @@ class ServerSettingsPanels(
     fun buildConnection(cfg: ServerConfig, state: ServerRuntimeState, tel: DeviceTelemetry): View {
         var draft = cfg
         var base = cfg
+        activity.unsaved = { draft != base }
         fun saveDraft(): Boolean {
             draft = activity.updateServerConfig(draft, base) ?: return false
             base = draft
             return true
         }
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        var address: AddressField? = null
+        var directAddress: AddressField? = null
+        /** La red en la que está el móvil y la IP con la que se ve la casa desde fuera, cuando se averigüe. */
+        var home: HomeNetwork? = null
+        var publicIp = ""
+        val dir = app.repository.serverDir(cfg.id)
+        lateinit var rebuild: () -> Unit
+        fun port() = app.serverManager.runningConfig(cfg.id)?.javaPort ?: draft.javaPort
 
-        fun rebuild() {
-            list.removeAllViews()
-            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Puerto Java", "TCP ${draft.javaPort}", monoSubtitle = true) {
-                editTextDialog("Puerto Java (TCP)", draft.javaPort.toString(), numeric = true) { v ->
-                    checkPort(cfg.id, v, except = draft.bedrockPort.takeIf { draft.bedrockEnabled })?.let { draft = draft.copy(javaPort = it); rebuild() }
-                }
-            })
-            list.addView(Ui.divider(activity))
+        var ipAskedAtMs = 0L
+        fun lookAtHome(): HomeNetwork? {
+            val now = app.serverManager.homeNetwork()
+            if (now != home) {
+                home = now
+                publicIp = ""
+                ipAskedAtMs = 0L
+                directAddress?.showFull()
+            }
+            // Con datos móviles saldría la de la operadora, por la que no se entra. Si no contesta nadie, se vuelve a probar al rato.
+            if (now == null || publicIp.isNotEmpty() || ipAskedAtMs != 0L && System.currentTimeMillis() - ipAskedAtMs < IP_RETRY_MS) return now
+            ipAskedAtMs = System.currentTimeMillis()
+            DirectUi.findIp(activity) {
+                if (home != now) return@findIp
+                publicIp = it
+                directAddress?.showFull()
+            }
+            return now
+        }
 
-            list.addView(Ui.switchRow(activity, R.drawable.ic_link, "Túnel", "Activado", "Desactivado", draft.tunnelEnabled) { on ->
-                if (on && !draft.onlineMode && !draft.tunnelConfirmOffline) {
-                    activity.showOfflineTunnelSheet(
-                        initialWhitelist = draft.whitelist,
-                        onConfirm = { enableWl ->
-                            draft = draft.copy(tunnelEnabled = true, tunnelConfirmOffline = true, whitelist = enableWl)
-                            if (saveDraft()) applyTunnel(draft)
-                            rebuild()
-                        },
-                        onCancel = { rebuild() }
+        /** Se abre a internet sin comprobar las cuentas, y en este móvil nadie ha dicho que lo acepta. */
+        fun riskPending() = draft.outside != OutsideAccess.HOME && !draft.onlineMode && !draft.tunnelConfirmOffline
+
+        fun choose(way: OutsideAccess) {
+            fun set(whitelist: Boolean, riskAccepted: Boolean) {
+                draft = draft.withOutside(way).copy(whitelist = whitelist, tunnelConfirmOffline = riskAccepted)
+                rebuild()
+            }
+            when {
+                way == draft.outside && !riskPending() -> {}
+                way != OutsideAccess.HOME && !draft.onlineMode && !draft.tunnelConfirmOffline ->
+                    activity.showOfflineTunnelSheet(initialWhitelist = true, onConfirm = { wl -> set(wl, true) }, onCancel = { rebuild() })
+                way != OutsideAccess.HOME && !draft.whitelist -> AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("¿Ponemos la lista blanca?")
+                    .setMessage(
+                        "Hay programas que recorren internet buscando servidores de Minecraft abiertos. Con la lista blanca solo entra quien apuntes en «Jugadores». Apúntate tú también." +
+                            if (draft.onlineMode) "" else "\n\nCon el Modo Online apagado ayuda menos: basta con saberse uno de esos nombres."
                     )
-                } else {
-                    draft = draft.copy(tunnelEnabled = on)
-                    rebuild()
-                }
-            })
-            list.addView(Ui.divider(activity))
+                    .setPositiveButton("Ponerla") { _, _ -> set(true, draft.tunnelConfirmOffline) }
+                    .setNegativeButton("Sin ella") { _, _ -> set(false, draft.tunnelConfirmOffline) }
+                    .setOnCancelListener { rebuild() }
+                    .show()
+                else -> set(draft.whitelist, draft.tunnelConfirmOffline)
+            }
+        }
 
-            list.addView(Ui.navRow(activity, R.drawable.ic_globe, "Subdominio", draft.tunnelName.ifEmpty { "Automático" }, monoSubtitle = draft.tunnelName.isNotEmpty()) {
-                editTextDialog("Subdominio del túnel (a-z, 0-9, -)", draft.tunnelName) { v ->
-                    val clean = v.trim().lowercase(Locale.ROOT)
-                    if (clean.isEmpty() || ServerRepository.isValidTunnelName(clean)) {
-                        draft = draft.copy(tunnelName = clean)
-                        rebuild()
-                    } else {
-                        Ui.toast(activity, "De 3 a 32 caracteres: letras a-z, números y guiones (no al principio ni al final)", long = true)
-                    }
-                }
-            })
-            list.addView(Ui.divider(activity))
+        fun text(value: String, color: Int = R.color.text_secondary) = TextView(activity).apply {
+            text = value
+            setTextColor(activity.getColor(color))
+            textSize = 12.5f
+            setPadding(Ui.dp(activity, 16), Ui.dp(activity, 2), Ui.dp(activity, 16), Ui.dp(activity, 12))
+        }
 
-            val tunnelHost = state.tunnelAddress.ifEmpty {
-                if (draft.tunnelName.isNotEmpty()) "${draft.tunnelName}.tunnel.soulshale.org"
-                else "Sin conectar aún"
+        /** La dirección que hay que dar, al día mientras se ve, con su botón de copiar. */
+        fun addressRow() {
+            fun now(): String {
+                val state = app.serverManager.getState(cfg.id)
+                // Con el servidor apagado, la IP de ahora vale más que la de la última vez.
+                if (base.directEnabled && state.direct == null && publicIp.isNotEmpty()) return DirectAccess.address(base.directName, publicIp, port())
+                return app.repository.friendAddress(base, state, tel).text
             }
             list.addView(LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -184,13 +217,9 @@ class ServerSettingsPanels(
                 setBackgroundResource(R.drawable.bg_row_ripple)
                 addView(ImageView(activity).apply {
                     setImageResource(R.drawable.ic_link)
-                    layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 20), Ui.dp(activity, 20)).apply {
-                        marginEnd = Ui.dp(activity, 14)
-                    }
+                    layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 20), Ui.dp(activity, 20)).apply { marginEnd = Ui.dp(activity, 14) }
                 })
-                addView(TextView(activity).apply {
-                    text = tunnelHost
-                    setTextColor(activity.getColor(R.color.text_primary))
+                addView(DirectUi.live(activity) { now().let { if (it.isEmpty()) "Se sabrá al encender el servidor" to R.color.text_secondary else Ui.breakable(it) to R.color.text_primary } }.apply {
                     textSize = 13.5f
                     typeface = Typeface.MONOSPACE
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -199,15 +228,105 @@ class ServerSettingsPanels(
                     setImageResource(R.drawable.ic_copy)
                     layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 18), Ui.dp(activity, 18))
                 })
-                setOnClickListener {
-                    if (tunnelHost.contains(".")) Ui.copyToClipboard(activity, "Dirección túnel", tunnelHost)
+                setOnClickListener { now().takeIf { it.isNotEmpty() }?.let { Ui.copyToClipboard(activity, "Dirección", it) } }
+            })
+            list.addView(Ui.divider(activity))
+        }
+
+        fun nameField(field: AddressField) {
+            (field.parent as? ViewGroup)?.removeView(field)
+            list.addView(field.apply { setPadding(Ui.dp(activity, 16), 0, Ui.dp(activity, 16), Ui.dp(activity, 14)) })
+            list.addView(Ui.divider(activity))
+        }
+
+        fun checkRow() {
+            list.addView(Ui.navRow(activity, R.drawable.ic_wifi, "Comprobar otra vez", "Mira si se llega desde fuera de casa", showChevron = false) {
+                val said = when {
+                    app.serverManager.checkDirect(cfg.id) -> "Comprobando… Si acabas de tocar el router, puede tardar un minuto en notarse."
+                    app.serverManager.getState(cfg.id).status != ServerStatus.ONLINE -> "Se comprobará solo cuando el servidor esté en línea."
+                    base.directEnabled -> "Todavía no está abierto a los de fuera. Dale a «Guardar»."
+                    else -> "Ya está mirado: por el puerto ${port()} no se entra."
+                }
+                Ui.toast(activity, said, long = true)
+            })
+            list.addView(Ui.divider(activity))
+        }
+
+        fun tunnelSection() {
+            val live = app.serverManager.getState(cfg.id)
+            val problem = live.tunnelProblem?.replace(" en Conexión", "")
+            val hasKey = java.io.File(dir, TunnelKeys.KEY_FILE).isFile
+            nameField(address ?: AddressField(
+                activity, R.id.input_address, current = base.tunnelName, full = TunnelNames::address, freeText = "Libre. Dale a «Guardar» para quedártela.",
+                mine = { app.repository.ownerOfAddress(it, except = cfg.id) },
+                notYet = when {
+                    problem != null -> problem to R.color.status_danger
+                    base.tunnelName.isEmpty() -> if (hasKey) "Sigue con la de siempre, que se ve al encenderlo. Escribe otra solo si la quieres cambiar." to R.color.text_secondary else null
+                    TunnelKeys.nameOfKey(dir) != base.tunnelName -> "Será la suya al encender el servidor." to R.color.text_secondary
+                    else -> null
+                },
+                look = { app.tunnelKeys.look(it, dir) }
+            ).also { address = it })
+            // Una que ya era suya lleva otra clave, y el motor la lee al arrancar.
+            if (app.tunnelKeys.isKept(base.tunnelName) && app.repository.isServerActive(cfg.id)) {
+                list.addView(Ui.navRow(activity, R.drawable.ic_play, "Reiniciar ahora", "${TunnelNames.address(base.tunnelName)} se estrena al reiniciar el servidor") {
+                    val restart = {
+                        app.serverManager.restartServer(cfg.id)
+                        activity.popToRootTab(0)
+                    }
+                    if (live.onlineCount == 0) restart() else Ui.confirm(activity, "Reiniciar el servidor", "Hay ${live.onlineCount} dentro y se les cortará un momento.", "Reiniciar") { restart() }
+                })
+                list.addView(Ui.divider(activity))
+            }
+            if (base.tunnelEnabled) addressRow()
+            if (live.tunnelCaptchaUrl != null) {
+                list.addView(Ui.navRow(activity, R.drawable.ic_shield, "Verificar túnel (QR)", "Se requiere verificación Turnstile") {
+                    activity.openSubPage(ServerDetailActivity.SubPage.TUNNEL_QR)
+                })
+                list.addView(Ui.divider(activity))
+            }
+        }
+
+        fun directSection() {
+            nameField(directAddress?.also { it.showFull() } ?: AddressField(
+                activity, R.id.input_direct_name, current = base.directName, full = { DirectAccess.address(it, publicIp.ifEmpty { "tu-ip" }, port()) }, refuse = Ui::refuseDirectName
+            ).also { directAddress = it })
+            if (base.directEnabled && base.directName.isNotEmpty()) addressRow()
+            list.addView(padded(DirectUi.statusView(activity, cfg.id).apply { setPadding(0, Ui.dp(activity, 12), 0, Ui.dp(activity, 12)) }))
+            val rule = DirectUi.live(activity, everyMs = 3000L) { DirectUi.rule(port(), lookAtHome()) to R.color.text_secondary }
+            list.addView(Ui.navRow(activity, R.drawable.ic_settings, "Qué abrir en tu router", liveSubtitle = rule) { DirectUi.showSteps(activity, port(), lookAtHome()) })
+            list.addView(Ui.divider(activity))
+            if (base.directEnabled && app.repository.isServerActive(cfg.id)) checkRow()
+        }
+
+        rebuild = {
+            list.removeAllViews()
+            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Puerto Java", "TCP ${draft.javaPort}", monoSubtitle = true) {
+                editTextDialog("Puerto Java (TCP)", draft.javaPort.toString(), numeric = true) { v ->
+                    checkPort(cfg.id, v, except = draft.bedrockPort.takeIf { draft.bedrockEnabled })?.let { draft = draft.copy(javaPort = it); rebuild() }
                 }
             })
             list.addView(Ui.divider(activity))
-
-            if (state.tunnelCaptchaUrl != null) {
-                list.addView(Ui.navRow(activity, R.drawable.ic_shield, "Verificar túnel (QR)", "Se requiere verificación Turnstile") {
-                    activity.openSubPage(ServerDetailActivity.SubPage.TUNNEL_QR)
+            list.addView(filesTitle("Cómo entran tus amigos"))
+            list.addView(padded(Ui.chips(activity, OutsideAccess.of(cfg.kind).map { it.name to it.label }, draft.outside.name) { choose(OutsideAccess.valueOf(it)) }))
+            list.addView(text(draft.outside.desc).apply { setPadding(paddingLeft, Ui.dp(activity, 8), paddingRight, paddingBottom) })
+            when (draft.outside) {
+                OutsideAccess.TUNNEL -> tunnelSection()
+                OutsideAccess.DIRECT -> directSection()
+                OutsideAccess.HOME -> list.addView(Ui.divider(activity))
+            }
+            if (base.outside != OutsideAccess.DIRECT && draft.outside == base.outside && app.prefs.mayBeOpen(port())) {
+                list.addView(padded(DirectUi.leftOpenView(activity, cfg.id, port()).apply { setPadding(0, Ui.dp(activity, 12), 0, Ui.dp(activity, 12)) }))
+                list.addView(Ui.divider(activity))
+                if (app.repository.isServerActive(cfg.id)) checkRow()
+                list.addView(Ui.navRow(activity, R.drawable.ic_shield, "Ya la he borrado", "Para que deje de recordártelo", showChevron = false) {
+                    if (app.serverManager.getState(cfg.id).leftOpen) {
+                        app.serverManager.checkDirect(cfg.id)
+                        Ui.toast(activity, "La última vez que se miró todavía se entraba. Se está mirando otra vez.", long = true)
+                    } else {
+                        app.prefs.notePort(port(), open = false)
+                        rebuild()
+                    }
                 })
                 list.addView(Ui.divider(activity))
             }
@@ -229,59 +348,111 @@ class ServerSettingsPanels(
             })
             list.addView(Ui.divider(activity))
 
-            list.addView(Ui.switchRow(activity, R.drawable.ic_gamepad, "Bedrock", "Activado", "Desactivado", draft.bedrockEnabled) {
-                val taken = it && draft.bedrockPort in app.repository.usedPorts(exceptId = cfg.id)
-                draft = draft.copy(bedrockEnabled = it, bedrockPort = if (taken) app.repository.nextFreeBedrockPort(cfg.id) else draft.bedrockPort)
-                rebuild()
-            })
-            list.addView(Ui.divider(activity))
+            if (cfg.kind != ServerKind.MODS) {
+                list.addView(Ui.switchRow(activity, R.drawable.ic_gamepad, "Bedrock", "Activado", "Desactivado", draft.bedrockEnabled) {
+                    val taken = it && draft.bedrockPort in app.repository.usedPorts(exceptId = cfg.id)
+                    draft = draft.copy(bedrockEnabled = it, bedrockPort = if (taken) app.repository.nextFreeBedrockPort(cfg.id) else draft.bedrockPort)
+                    rebuild()
+                })
+                list.addView(Ui.divider(activity))
 
-            list.addView(Ui.navRow(activity, R.drawable.ic_database, "Puerto UDP/TCP", draft.bedrockPort.toString(), monoSubtitle = true) {
-                editTextDialog("Puerto Bedrock (UDP/TCP)", draft.bedrockPort.toString(), numeric = true) { v ->
-                    checkPort(cfg.id, v, except = draft.javaPort)?.let { draft = draft.copy(bedrockPort = it); rebuild() }
-                }
-            })
-            list.addView(Ui.divider(activity))
-
-            list.addView(Ui.switchRow(activity, R.drawable.ic_globe, "Xbox Live", "Activado", "Sin verificar (solo LAN)", draft.bedrockOnlineMode) {
-                draft = draft.copy(bedrockOnlineMode = it); rebuild()
-            })
-            list.addView(Ui.divider(activity))
-
-            list.addView(Ui.navRow(activity, R.drawable.ic_sliders, "Prefijo", draft.bedrockPrefix.ifEmpty { "(ninguno)" }) {
-                editTextDialog("Prefijo de nombres Bedrock", draft.bedrockPrefix) { v ->
-                    if (ServerRepository.isValidBedrockPrefix(v)) {
-                        draft = draft.copy(bedrockPrefix = v); rebuild()
-                    } else {
-                        Ui.toast(activity, "De 1 a 8 caracteres y al menos un símbolo (ej. «.» o «*»): evita que un jugador Bedrock se llame igual que uno de Java", long = true)
-                    }
-                }
-            })
-            list.addView(Ui.divider(activity))
-
-            // Info banner matching mockup 3
-            list.addView(LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 4))
-                addView(ImageView(activity).apply {
-                    setImageResource(R.drawable.ic_warning)
-                    layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 18), Ui.dp(activity, 18)).apply {
-                        marginEnd = Ui.dp(activity, 12)
+                list.addView(Ui.navRow(activity, R.drawable.ic_database, "Puerto UDP/TCP", draft.bedrockPort.toString(), monoSubtitle = true) {
+                    editTextDialog("Puerto Bedrock (UDP/TCP)", draft.bedrockPort.toString(), numeric = true) { v ->
+                        checkPort(cfg.id, v, except = draft.javaPort)?.let { draft = draft.copy(bedrockPort = it); rebuild() }
                     }
                 })
-                addView(TextView(activity).apply {
-                    text = "El túnel solo admite Java. Bedrock externo requiere abrir el puerto UDP."
-                    setTextColor(activity.getColor(R.color.text_secondary))
-                    textSize = 12.5f
-                })
-            })
+                list.addView(Ui.divider(activity))
 
+                list.addView(Ui.switchRow(activity, R.drawable.ic_globe, "Xbox Live", "Activado", "Sin verificar: cualquiera puede decir que es otro", draft.bedrockOnlineMode) {
+                    draft = draft.copy(bedrockOnlineMode = it); rebuild()
+                })
+                list.addView(Ui.divider(activity))
+
+                list.addView(Ui.navRow(activity, R.drawable.ic_sliders, "Prefijo", draft.bedrockPrefix.ifEmpty { "(ninguno)" }) {
+                    editTextDialog("Prefijo de nombres Bedrock", draft.bedrockPrefix) { v ->
+                        if (ServerRepository.isValidBedrockPrefix(v)) {
+                            draft = draft.copy(bedrockPrefix = v); rebuild()
+                        } else {
+                            Ui.toast(activity, "De 1 a 8 letras o números y al menos un punto, un «+» o un guion: evita que un jugador Bedrock se llame igual que uno de Java", long = true)
+                        }
+                    }
+                })
+                list.addView(Ui.divider(activity))
+
+                // Info banner matching mockup 3
+                list.addView(LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(Ui.dp(activity, 16), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 4))
+                    addView(ImageView(activity).apply {
+                        setImageResource(R.drawable.ic_warning)
+                        layoutParams = LinearLayout.LayoutParams(Ui.dp(activity, 18), Ui.dp(activity, 18)).apply {
+                            marginEnd = Ui.dp(activity, 12)
+                        }
+                    })
+                    addView(TextView(activity).apply {
+                        text = when (draft.outside) {
+                            OutsideAccess.DIRECT -> "Para que entren con Bedrock desde fuera, abre además su puerto en el router, en UDP y en TCP. Es la misma dirección, con ese puerto."
+                            OutsideAccess.HOME -> "Los de Bedrock, igual: solo desde tu Wi-Fi."
+                            OutsideAccess.TUNNEL -> "Por el túnel solo se entra con Java. Con Bedrock, solo desde tu Wi-Fi."
+                        }
+                        setTextColor(activity.getColor(R.color.text_secondary))
+                        textSize = 12.5f
+                    })
+                })
+            }
+
+            fun saveAll() {
+                val before = base
+                fun save() {
+                    if (!saveDraft()) return
+                    if (draft.tunnelName != before.tunnelName) app.serverManager.clearTunnelProblem(cfg.id)
+                    app.serverManager.applyOutside(cfg.id) { problem -> if (problem != null) Ui.toast(activity, problem, long = true) }
+                    // La forma de entrar se cambia en marcha; los puertos y Bedrock, no. La dirección del túnel tiene su propio aviso.
+                    val live = draft == before.withOutside(draft.outside).copy(
+                        tunnelName = draft.tunnelName, directName = draft.directName, tunnelConfirmOffline = draft.tunnelConfirmOffline, whitelist = draft.whitelist
+                    )
+                    if (live) Ui.toast(activity, "Conexión guardada") else activity.toastSaved("Conexión guardada")
+                    if (before.directEnabled && !draft.directEnabled && app.prefs.mayBeOpen(port())) DirectUi.showClose(activity, port(), draft.outside)
+                    address = null
+                    directAddress = null
+                    rebuild()
+                }
+                val tunnel = address
+                val direct = directAddress
+                // Mientras se mira si la dirección está libre se puede haber cambiado otra cosa, y para eso ya no vale lo que se confirmó.
+                val asked = draft
+                // El botón está abajo del todo, y lo que le pasa a la dirección se dice arriba.
+                fun missed(field: AddressField) {
+                    field.requestRectangleOnScreen(android.graphics.Rect(0, 0, field.width, field.height))
+                    Ui.toast(activity, "No se ha guardado: mira la dirección.", long = true)
+                }
+                fun named(change: (ServerConfig) -> ServerConfig) {
+                    // Ni si se ha salido sin guardar mientras tanto.
+                    if (draft != asked || !list.isAttachedToWindow) return
+                    draft = change(draft)
+                    save()
+                }
+                when {
+                    // La que ya estaba guardada no se vuelve a mirar: aún puede no ser suya, y no por eso se deja de guardar lo demás.
+                    before.tunnelEnabled && draft.outside == OutsideAccess.TUNNEL && tunnel?.name == before.tunnelName -> save()
+                    // Con el campo vacío se queda la que genera el servicio.
+                    draft.outside == OutsideAccess.TUNNEL && tunnel != null && (tunnel.name.isNotEmpty() || before.tunnelName.isNotEmpty()) -> tunnel.require(onFail = { missed(tunnel) }) { name ->
+                        val had = java.io.File(dir, TunnelKeys.KEY_FILE).isFile && TunnelKeys.nameOfKey(dir) != name
+                        if (!had) named { it.copy(tunnelName = name) }
+                        else Ui.confirm(activity, "Cambiar de dirección", "Tus amigos tendrán que entrar con la nueva: la de ahora dejará de funcionar.", "Cambiarla") { named { it.copy(tunnelName = name) } }
+                    }
+                    draft.outside == OutsideAccess.DIRECT && direct != null -> direct.require(onFail = { missed(direct) }) { name -> named { it.copy(directName = name) } }
+                    else -> save()
+                }
+            }
             list.addView(bottomSaveButton("Guardar") {
-                if (saveDraft()) {
-                    applyTunnel(draft)
-                    activity.toastSaved("Conexión guardada")
-                }
+                // Pasa con uno traído de otro móvil: allí se aceptó, aquí no.
+                if (!riskPending()) return@bottomSaveButton saveAll()
+                activity.showOfflineTunnelSheet(initialWhitelist = true, onConfirm = { wl ->
+                    draft = draft.copy(whitelist = wl, tunnelConfirmOffline = true)
+                    saveAll()
+                }, onCancel = {})
             })
         }
 
@@ -301,28 +472,6 @@ class ServerSettingsPanels(
         }
         Ui.toast(activity, problem, long = true)
         return null
-    }
-
-    private fun applyTunnel(cfg: ServerConfig) {
-        if (app.serverManager.getState(cfg.id).status != ServerStatus.ONLINE) return
-        val sm = app.serverManager
-        if (!cfg.tunnelEnabled) {
-            sm.runCommand(cfg.id, "soulshale tunnel off") {}
-            return
-        }
-        val open = {
-            if (cfg.tunnelName.isNotEmpty()) sm.runCommand(cfg.id, "soulshale tunnel name ${cfg.tunnelName}") {}
-            sm.runCommand(cfg.id, if (cfg.onlineMode) "soulshale tunnel on" else "soulshale tunnel on confirm") {}
-        }
-        if (!cfg.whitelist) {
-            open()
-            return
-        }
-        // Primero cerrar la puerta y después abrir el servidor a internet.
-        sm.runCommand(cfg.id, "whitelist on") { fb ->
-            val (ok, msg) = ServerManager.translateCommandFeedback("whitelist on", fb)
-            if (ok) open() else Ui.toast(activity, "No se abre el túnel: la lista blanca no se pudo activar ($msg)", long = true)
-        }
     }
 
     fun buildTunnelQr(state: ServerRuntimeState): View {
@@ -499,19 +648,28 @@ class ServerSettingsPanels(
         )
         metricRow(
             R.drawable.ic_link,
-            "Relay",
-            if (state.tunnelRelayMs >= 0) "${state.tunnelRelayMs} ms" else if (state.tunnelAddress.isNotEmpty()) "Conectado" else "Inactivo"
+            "Desde fuera",
+            when {
+                state.tunnelRelayMs >= 0 -> "Túnel a ${state.tunnelRelayMs} ms"
+                state.direct != null -> when (state.direct.reachable) { true -> "Se puede entrar"; false -> "No se llega"; null -> "Sin comprobar" }
+                state.leftOpen -> "Se entra, y no debería"
+                state.tunnelAddress.isNotEmpty() -> "Se puede entrar"
+                cfg.outside == OutsideAccess.HOME -> "Solo en casa"
+                else -> "Cerrado"
+            }
         )
 
-        list.addView(Ui.navRow(
-            activity,
-            R.drawable.ic_cpu,
-            "Detector de lag",
-            "Analiza qué chunks o entidades consumen más MSPT"
-        ) {
-            activity.openSubPage(ServerDetailActivity.SubPage.LAG_DETECTOR)
-        })
-        list.addView(Ui.divider(activity))
+        if (cfg.kind != ServerKind.MODS) {
+            list.addView(Ui.navRow(
+                activity,
+                R.drawable.ic_cpu,
+                "Detector de lag",
+                "Analiza qué chunks o entidades consumen más MSPT"
+            ) {
+                activity.openSubPage(ServerDetailActivity.SubPage.LAG_DETECTOR)
+            })
+            list.addView(Ui.divider(activity))
+        }
 
         val power = app.serverManager.estimateServerPowerCost()
         list.addView(Ui.navRow(
@@ -524,7 +682,7 @@ class ServerSettingsPanels(
         })
         list.addView(Ui.divider(activity))
 
-        list.addView(Ui.navRow(activity, R.drawable.ic_sliders, "Recursos", "${cfg.profile.label} · Visión ${cfg.viewDistance} · ${cfg.computeThreads} hilos") {
+        list.addView(Ui.navRow(activity, R.drawable.ic_sliders, "Recursos", if (cfg.kind == ServerKind.MODS) "Visión ${cfg.viewDistance} · simulación ${cfg.simulationDistance}" else "${cfg.profile.label} · Visión ${cfg.viewDistance} · ${cfg.computeThreads} hilos") {
             activity.openSubPage(ServerDetailActivity.SubPage.RESOURCES)
         })
         list.addView(Ui.divider(activity))
@@ -740,6 +898,7 @@ class ServerSettingsPanels(
     }
 
     fun buildResources(cfg: ServerConfig): View {
+        val mods = cfg.kind == ServerKind.MODS
         var draft = cfg
         var base = cfg
         fun saveDraft(): Boolean {
@@ -822,10 +981,12 @@ class ServerSettingsPanels(
 
         fun rebuild() {
             list.removeAllViews()
-            for (p in ServerProfile.entries) {
-                list.addView(radioRow(p, draft.profile == p) { draft = draft.copy(profile = p); rebuild() })
+            if (!mods) {
+                for (p in ServerProfile.entries) {
+                    list.addView(radioRow(p, draft.profile == p) { draft = draft.copy(profile = p); rebuild() })
+                }
+                list.addView(Ui.divider(activity))
             }
-            list.addView(Ui.divider(activity))
             list.addView(sliderRow(R.drawable.ic_globe, "Visión", 4, 16, draft.viewDistance, "chunks") {
                 draft = draft.copy(viewDistance = it)
             })
@@ -834,16 +995,20 @@ class ServerSettingsPanels(
                 draft = draft.copy(simulationDistance = it)
             })
             list.addView(Ui.divider(activity))
-            list.addView(sliderRow(R.drawable.ic_cpu, "Hilos de cálculo", 1, 6, draft.computeThreads, "") {
-                draft = draft.copy(computeThreads = it)
-            })
-            list.addView(Ui.divider(activity))
-            val tuning = DeviceTuning.forThisDevice(app.serverManager.readDeviceTelemetry().totalRamMb)
+            if (!mods) {
+                list.addView(sliderRow(R.drawable.ic_cpu, "Hilos de cálculo", 1, 6, draft.computeThreads, "") {
+                    draft = draft.copy(computeThreads = it)
+                })
+                list.addView(Ui.divider(activity))
+            }
+            val ram = app.serverManager.readDeviceTelemetry().totalRamMb
+            val tuning = DeviceTuning.forThisDevice(ram).let { if (mods) it.withMods(ram) else it }
             list.addView(Ui.navRow(
                 activity,
                 R.drawable.ic_cpu,
                 "Ajustar a este móvil",
-                "Visión ${tuning.viewDistance} · simulación ${tuning.simulationDistance} · ${tuning.computeThreads} hilos. Más hilos no va más rápido y calienta más."
+                "Visión ${tuning.viewDistance} · simulación ${tuning.simulationDistance}" +
+                    if (mods) "" else " · ${tuning.computeThreads} hilos. Más hilos no va más rápido y calienta más."
             ) {
                 draft = draft.copy(
                     viewDistance = tuning.viewDistance,
@@ -868,6 +1033,7 @@ class ServerSettingsPanels(
     }
 
     fun buildMemory(cfg: ServerConfig): View {
+        val mods = cfg.kind == ServerKind.MODS
         var draft = cfg
         var base = cfg
         fun saveDraft(): Boolean {
@@ -926,7 +1092,11 @@ class ServerSettingsPanels(
                 })
             }
             list.addView(TextView(activity).apply {
-                text = "Al 85 % se reduce la distancia de visión, y también si al móvil le queda poca memoria."
+                text = if (mods) {
+                    "Ahora, ${app.serverManager.modsHeapMb(draft)} MB para Java. El servidor ocupa algo más que eso. Con muchos mods puede hacer falta más; si le das de más, Android puede cerrarlo."
+                } else {
+                    "Al 85 % se reduce la distancia de visión, y también si al móvil le queda poca memoria."
+                }
                 setTextColor(activity.getColor(R.color.text_secondary))
                 textSize = 12.5f
                 setPadding(Ui.dp(activity, 16), Ui.dp(activity, 4), Ui.dp(activity, 16), Ui.dp(activity, 14))
@@ -940,18 +1110,22 @@ class ServerSettingsPanels(
             })
             list.addView(Ui.divider(activity))
 
-            list.addView(Ui.switchRow(activity, R.drawable.ic_database, "Liberar caché en reposo", "Activado (60 s)", "Desactivado", draft.releaseWhenEmpty) {
-                draft = draft.copy(releaseWhenEmpty = it)
-            })
-            list.addView(Ui.divider(activity))
+            if (!mods) {
+                list.addView(Ui.switchRow(activity, R.drawable.ic_database, "Liberar caché en reposo", "Activado (60 s)", "Desactivado", draft.releaseWhenEmpty) {
+                    draft = draft.copy(releaseWhenEmpty = it)
+                })
+                list.addView(Ui.divider(activity))
+            }
 
-            list.addView(TextView(activity).apply {
+            if (!mods) list.addView(TextView(activity).apply {
                 text = "Formato del mundo"
                 setTextColor(activity.getColor(R.color.text_primary))
                 textSize = 15f
                 setPadding(Ui.dp(activity, 16), Ui.dp(activity, 14), Ui.dp(activity, 16), Ui.dp(activity, 4))
             })
-            if (app.repository.hasWorld(cfg.id)) {
+            if (mods) {
+                // Siempre el de Minecraft: no hay nada que elegir.
+            } else if (app.repository.hasWorld(cfg.id)) {
                 // El motor respeta el formato de un mundo que ya existe: cambiarlo aquí no hacía nada.
                 list.addView(Ui.navRow(activity, 0, cfg.worldFormat.label, "Se elige al crear el mundo. Para abrirlo en PC: Copias y migración → Exportar mundo a Vanilla", showChevron = false) {})
             } else {
@@ -1028,17 +1202,19 @@ class ServerSettingsPanels(
                 editTextDialog("Semilla (para mundos nuevos)", draft.seed) { draft = draft.copy(seed = it); rebuild() }
             })
             list.addView(Ui.divider(activity))
-            list.addView(Ui.navRow(activity, R.drawable.ic_server_stack, "Versiones Java aceptadas", draft.multiversion) {
-                editTextDialog("Versiones: «all» (1.20 a 26.4.1), «none» o una lista: 1.21.4, 26.3", draft.multiversion) {
-                    val v = ServerRepository.normalizeVersions(it)
-                    if (v != null) {
-                        draft = draft.copy(multiversion = v); rebuild()
-                    } else {
-                        Ui.toast(activity, "Escribe «all», «none» o versiones separadas por comas (ej. 1.21.4, 26.3). Admitidas: ${ServerRepository.SUPPORTED_VERSIONS.first()} a ${ServerRepository.SUPPORTED_VERSIONS.last()}", long = true)
+            if (cfg.kind != ServerKind.MODS) {
+                list.addView(Ui.navRow(activity, R.drawable.ic_server_stack, "Versiones Java aceptadas", draft.multiversion) {
+                    editTextDialog("Versiones: «all» (1.20 a 26.4.1), «none» o una lista: 1.21.4, 26.3", draft.multiversion) {
+                        val v = ServerRepository.normalizeVersions(it)
+                        if (v != null) {
+                            draft = draft.copy(multiversion = v); rebuild()
+                        } else {
+                            Ui.toast(activity, "Escribe «all», «none» o versiones separadas por comas (ej. 1.21.4, 26.3). Admitidas: ${ServerRepository.SUPPORTED_VERSIONS.first()} a ${ServerRepository.SUPPORTED_VERSIONS.last()}", long = true)
+                        }
                     }
-                }
-            })
-            list.addView(Ui.divider(activity))
+                })
+                list.addView(Ui.divider(activity))
+            }
 
             list.addView(Ui.navRow(activity, R.drawable.ic_database, "Almacenamiento del servidor", worldSize) {
                 activity.openSubPage(ServerDetailActivity.SubPage.STORAGE)
@@ -1144,7 +1320,10 @@ class ServerSettingsPanels(
                 list.addView(bottomSaveButton("Eliminar servidor") {
                     AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
                         .setTitle("Eliminar «${draft.name}»")
-                        .setMessage("Se borrarán el mundo, copias de seguridad y configuración. Esta acción no se puede deshacer.")
+                        .setMessage(
+                            "Se borrarán el mundo, copias de seguridad y configuración. Esta acción no se puede deshacer." +
+                                if (app.prefs.mayBeOpen(draft.javaPort)) "\n\nSi no vas a usar otro en su lugar, borra también en tu router la regla del puerto ${draft.javaPort}." else ""
+                        )
                         .setNegativeButton("Cancelar", null)
                         .setPositiveButton("Eliminar") { _, _ ->
                             Ui.work(activity, "Eliminando «${draft.name}»", { app.repository.deleteServer(draft.id) }) { ok ->
@@ -1173,6 +1352,7 @@ class ServerSettingsPanels(
     fun buildAccess(cfg: ServerConfig, state: ServerRuntimeState): View {
         var draft = cfg
         var base = cfg
+        activity.unsaved = { draft != base }
         fun saveDraft(): Boolean {
             draft = activity.updateServerConfig(draft, base) ?: return false
             base = draft
@@ -1182,9 +1362,9 @@ class ServerSettingsPanels(
 
         fun rebuild() {
             list.removeAllViews()
-            list.addView(Ui.switchRow(activity, R.drawable.ic_lock, "Modo Online (Premium)", "Autenticación Mojang", "Sin verificación (LAN/no-premium)", draft.onlineMode) { on ->
-                if (!on && draft.tunnelEnabled && !draft.tunnelConfirmOffline) {
-                    // Sin verificar y abierto a internet: la misma advertencia que al activar el túnel.
+            fun setOnline(on: Boolean) {
+                if (!on && draft.outside != OutsideAccess.HOME && !draft.tunnelConfirmOffline) {
+                    // Sin verificar y abierto a internet: la misma advertencia que al abrirlo.
                     activity.showOfflineTunnelSheet(
                         initialWhitelist = true,
                         onConfirm = { wl ->
@@ -1194,19 +1374,47 @@ class ServerSettingsPanels(
                         onCancel = { rebuild() }
                     )
                 } else {
-                    draft = draft.copy(onlineMode = on)
+                    // Lo aceptado valía mientras estaba apagado: si se vuelve a apagar, se pregunta otra vez.
+                    draft = draft.copy(onlineMode = on, tunnelConfirmOffline = draft.tunnelConfirmOffline && !on)
                 }
+            }
+            list.addView(Ui.switchRow(activity, R.drawable.ic_lock, "Modo Online (Premium)", "Autenticación Mojang", "Sin verificación (LAN/no-premium)", draft.onlineMode) { on ->
+                // Con lo que tiene puesto el servidor, y no con lo guardado: arrepentirse antes de reiniciar no le cambia nada a nadie.
+                if (on == (app.repository.appliedOnlineMode(cfg.id) ?: base.onlineMode) || !app.repository.knowsPlayers(cfg.id)) return@switchRow setOnline(on)
+                AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("Todos empezarán de cero")
+                    .setMessage(
+                        "Al cambiar esto, el servidor ve a cada jugador de Java como si fuera otra persona: pierde lo que lleva encima y su sitio, y deja de ser operador. Lo construido sigue igual, y " +
+                            "si lo vuelves a poner como estaba, recuperan sus cosas.\n\nLa lista blanca y los vetos se pasan solos, por nombre." +
+                            if (on) " A quien nunca haya entrado con su cuenta se le busca al encender el servidor."
+                            else " Sin comprobar cuentas importan las mayúsculas: si alguien no puede entrar, quítalo de la lista y apúntalo tal como se llama en su juego."
+                    )
+                    .setPositiveButton("Cambiarlo") { _, _ -> setOnline(on) }
+                    .setNegativeButton("Dejarlo como está") { _, _ -> rebuild() }
+                    .setOnCancelListener { rebuild() }
+                    .show()
             })
             list.addView(Ui.divider(activity))
-            list.addView(Ui.switchRow(activity, R.drawable.ic_shield, "Lista blanca (Whitelist)", "Solo jugadores permitidos", "Abierto", draft.whitelist) {
-                draft = draft.copy(whitelist = it)
+            fun setWhitelist(on: Boolean) {
+                draft = draft.copy(whitelist = on)
                 if (app.serverManager.getState(cfg.id).status == ServerStatus.ONLINE) {
-                    val cmd = if (it) "whitelist on" else "whitelist off"
+                    val cmd = if (on) "whitelist on" else "whitelist off"
                     app.serverManager.runCommand(draft.id, cmd) { fb ->
                         val (ok, msg) = ServerManager.translateCommandFeedback(cmd, fb)
-                        if (!ok) Ui.toast(activity, msg, long = true)
+                        // Con el servidor encendido se pone y se guarda al momento: ya no hay nada que guardar.
+                        if (ok) base = base.copy(whitelist = on) else Ui.toast(activity, msg, long = true)
                     }
                 }
+            }
+            list.addView(Ui.switchRow(activity, R.drawable.ic_shield, "Lista blanca (Whitelist)", "Solo jugadores permitidos", "Puede entrar cualquiera", draft.whitelist) { on ->
+                if (on || draft.outside == OutsideAccess.HOME) return@switchRow setWhitelist(on)
+                AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
+                    .setTitle("¿Quitar la lista blanca?")
+                    .setMessage("Este servidor está abierto a internet, y hay programas que buscan servidores de Minecraft abiertos. Sin ella puede entrar cualquiera que lo encuentre.")
+                    .setPositiveButton("Dejarla puesta") { _, _ -> rebuild() }
+                    .setNegativeButton("Quitarla") { _, _ -> setWhitelist(false) }
+                    .setOnCancelListener { rebuild() }
+                    .show()
             })
             list.addView(Ui.divider(activity))
             list.addView(Ui.switchRow(activity, R.drawable.ic_ban, "Forzar lista blanca", "Expulsa no autorizados al recargar", "Desactivado", draft.enforceWhitelist) {
@@ -1562,7 +1770,7 @@ class ServerSettingsPanels(
                         } else {
                             AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
                                 .setTitle("Restaurar copia")
-                                .setMessage("¿Restaurar ${b.name}? Se guardará antes el estado actual.")
+                                .setMessage("¿Restaurar ${b.name}? " + if (cfg.kind == ServerKind.MODS) "El mundo de ahora queda en Almacenamiento → Mundos anteriores." else "Se guardará antes el estado actual.")
                                 .setNegativeButton("Cancelar", null)
                                 .setPositiveButton("Restaurar") { _, _ ->
                                     Ui.toast(activity, "Restaurando copia…")
@@ -1583,18 +1791,8 @@ class ServerSettingsPanels(
 
     fun buildDatapacks(cfg: ServerConfig, state: ServerRuntimeState): View {
         val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        list.addView(Ui.navRow(
-            activity,
-            R.drawable.ic_globe,
-            "Catálogo Top 10 Modrinth (26.4.1)",
-            "Descarga e instala datapacks populares sin mods en cliente"
-        ) {
-            showModrinthCatalogDialog(cfg, state)
-        })
-        list.addView(Ui.divider(activity))
-
-        list.addView(Ui.navRow(activity, R.drawable.ic_puzzle, "Importar datapack (.zip)", "Se copiará en world/datapacks/") {
-            activity.launchDatapackPicker()
+        list.addView(Ui.navRow(activity, R.drawable.ic_puzzle, "Añadir datapacks (.zip)", "Puedes elegir varios a la vez") {
+            activity.launchUserFilesPicker(mods = false)
         })
         list.addView(Ui.divider(activity))
 
@@ -1612,7 +1810,7 @@ class ServerSettingsPanels(
             list.addView(Ui.divider(activity))
         }
 
-        if (state.status == ServerStatus.STOPPED || state.status == ServerStatus.ERROR) {
+        if (cfg.kind != ServerKind.MODS && (state.status == ServerStatus.STOPPED || state.status == ServerStatus.ERROR)) {
             list.addView(Ui.navRow(activity, R.drawable.ic_warning, "Iniciar en modo seguro (--safeMode)", "Arranca solo con el datapack Vanilla si alguno da error") {
                 app.serverManager.startServer(cfg.id, safeMode = true)
                 activity.popToRootTab(0)
@@ -1620,92 +1818,93 @@ class ServerSettingsPanels(
             list.addView(Ui.divider(activity))
         }
 
-        val packs = app.repository.listDatapacks(cfg.id)
-        list.addView(TextView(activity).apply {
-            text = "Datapacks instalados (${packs.size})"
-            setTextColor(activity.getColor(R.color.text_secondary))
-            textSize = 13f
-            setPadding(Ui.dp(activity, 16), Ui.dp(activity, 16), Ui.dp(activity, 16), Ui.dp(activity, 6))
-        })
-        if (packs.isEmpty()) {
-            list.addView(TextView(activity).apply {
-                text = "Ningún datapack adicional instalado."
-                setTextColor(activity.getColor(R.color.text_tertiary))
-                textSize = 13.5f
-                setPadding(Ui.dp(activity, 16), Ui.dp(activity, 8), Ui.dp(activity, 16), Ui.dp(activity, 16))
-            })
-        } else {
-            for (p in packs) {
-                list.addView(Ui.navRow(activity, R.drawable.ic_puzzle, p.name, "${p.length() / 1024} KB", trailingText = "Quitar", showChevron = false) {
-                    Ui.confirm(activity, "Quitar ${p.name}", "Las estructuras ya generadas se quedan; lo nuevo dejará de aparecer tras reiniciar.", "Quitar") {
-                        SafeFiles.deleteTree(p)
-                        Toast.makeText(activity, "Eliminado ${p.name}", Toast.LENGTH_SHORT).show()
-                        activity.refreshCurrentView()
-                    }
-                })
-                list.addView(Ui.divider(activity))
-            }
+        val packs = app.repository.listDatapackFiles(app.repository.serverDir(cfg.id))
+        list.addView(filesTitle(if (packs.isEmpty()) "Aún no hay ningún datapack" else "Datapacks (${packs.size})"))
+        for ((i, p) in packs.withIndex()) {
+            if (i > 0) list.addView(Ui.divider(activity))
+            list.addView(padded(UserFilesUi.row(activity, p, enabled = true, action = "Quitar", onAction = {
+                Ui.confirm(activity, "Quitar ${p.title}", "Las estructuras ya generadas se quedan; lo nuevo dejará de aparecer tras reiniciar.", "Quitar") {
+                    SafeFiles.deleteTree(p.file)
+                    activity.refreshCurrentView()
+                }
+            })))
         }
         return wrapScroll(list)
     }
 
-    private fun showModrinthCatalogDialog(cfg: ServerConfig, state: ServerRuntimeState) {
-        val packs = dev.jowy05.jscraft.core.ModrinthCatalog.TOP_10_PACKS
-        val installed = app.repository.listDatapacks(cfg.id).map { it.name.lowercase(Locale.ROOT) }.toSet()
-        val labels = packs.map { p ->
-            val tag = if (installed.contains(p.fileName.lowercase(Locale.ROOT))) " [Instalado]" else ""
-            "#${p.rank} ${p.title}$tag (${p.downloadsLabel} · ${p.sizeLabel})"
-        }.toTypedArray()
-        val checked = BooleanArray(packs.size) { false }
+    fun buildMods(cfg: ServerConfig, state: ServerRuntimeState): View {
+        val list = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val root = app.repository.serverDir(cfg.id)
+        val active = app.repository.isServerActive(cfg.id)
+        list.addView(Ui.navRow(activity, R.drawable.ic_puzzle, "Añadir mods", "Tus .jar de Fabric para ${UserFiles.MINECRAFT}, un .zip con varios o un paquete .mrpack") {
+            activity.launchUserFilesPicker(mods = true)
+        })
+        list.addView(Ui.divider(activity))
 
-        AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
-            .setTitle("Top 10 Modrinth (Datapacks 26.4.1)")
-            .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
-            .setNegativeButton("Cancelar", null)
-            .setPositiveButton("Instalar") { _, _ ->
-                val chosen = packs.filterIndexed { i, _ -> checked[i] }
-                if (chosen.isEmpty()) return@setPositiveButton
-                val tvStatus = TextView(activity).apply {
-                    text = "Descargando ${chosen.size} pack(s)…"
-                    setTextColor(activity.getColor(R.color.text_primary))
-                    setPadding(Ui.dp(activity, 14), 0, 0, 0)
+        if (!app.repository.modsSeen(root)) {
+            list.addView(filesTitle("Mirando tus mods…"))
+            Thread {
+                app.repository.listMods(root)
+                activity.runOnUiThread { if (Ui.alive(activity)) activity.refreshIfOn(ServerDetailActivity.SubPage.MODS) }
+            }.start()
+            return wrapScroll(list)
+        }
+        val mods = app.repository.listMods(root)
+        val on = mods.filter { !it.file.name.endsWith(ServerRepository.MOD_OFF) }
+        list.addView(filesTitle(when {
+            mods.isEmpty() -> "Aún no hay ningún mod"
+            on.size == mods.size -> "Mods (${mods.size})"
+            else -> "Mods (${on.size} encendidos de ${mods.size})"
+        }))
+        UserFilesUi.missingNotice(activity, on)?.let { list.addView(padded(it)) }
+        if (active) list.addView(Ui.navRow(activity, R.drawable.ic_play, "Reiniciar ahora", "El servidor está encendido: los cambios se notan al reiniciarlo") {
+            val restart = {
+                app.serverManager.restartServer(cfg.id)
+                activity.popToRootTab(0)
+            }
+            if (state.onlineCount == 0) restart() else {
+                Ui.confirm(activity, "Reiniciar el servidor", "Hay ${state.onlineCount} dentro y se les cortará un momento.", "Reiniciar") { restart() }
+            }
+        })
+        for ((i, m) in mods.withIndex()) {
+            val enabled = m in on
+            if (i > 0) list.addView(Ui.divider(activity))
+            list.addView(padded(UserFilesUi.row(activity, m, enabled, action = "Quitar", onAction = {
+                Ui.confirm(activity, "Quitar ${m.title}", "Si añadía bloques o criaturas, desaparecerán del mundo. Haz antes una copia si no estás seguro.", "Quitar") {
+                    m.file.delete()
+                    activity.refreshCurrentView()
                 }
-                val box = LinearLayout(activity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    val p = Ui.dp(activity, 20); setPadding(p, p, p, p)
-                    addView(ProgressBar(activity))
-                    addView(tvStatus)
+            }, onClick = {
+                fun toggle() {
+                    app.repository.setModEnabled(m, !enabled)
+                    activity.refreshCurrentView()
                 }
-                val dlg = AlertDialog.Builder(activity, android.R.style.Theme_Material_Dialog_Alert)
-                    .setTitle("Descargando desde Modrinth")
-                    .setView(box)
-                    .setCancelable(false)
-                    .show()
+                // Para un mundo ya hecho, arrancar sin un mod es lo mismo que quitarlo.
+                if (enabled && app.repository.hasWorld(cfg.id)) {
+                    Ui.confirm(activity, "Apagar ${m.title}", "Si añadía bloques o criaturas, desaparecerán del mundo al arrancar sin él, y no vuelven al encenderlo otra vez. Haz antes una copia si no estás seguro.", "Apagar") { toggle() }
+                } else {
+                    toggle()
+                }
+            })))
+        }
+        if (mods.isNotEmpty()) list.addView(padded(TextView(activity).apply {
+            text = "Toca un mod para apagarlo sin borrarlo."
+            setTextColor(activity.getColor(R.color.text_tertiary))
+            textSize = 12.5f
+            setPadding(0, Ui.dp(activity, 12), 0, Ui.dp(activity, 16))
+        }))
+        return wrapScroll(list)
+    }
 
-                val dpDir = File(app.repository.serverDir(cfg.id), "world/datapacks").apply { mkdirs() }
-                Thread {
-                    var okCount = 0
-                    for ((idx, pack) in chosen.withIndex()) {
-                        activity.runOnUiThread {
-                            tvStatus.text = "${idx + 1}/${chosen.size}: ${pack.title} (${pack.sizeLabel})…"
-                        }
-                        val (ok, _) = dev.jowy05.jscraft.core.ModrinthCatalog.downloadPack(pack, dpDir)
-                        if (ok) okCount++
-                    }
-                    activity.runOnUiThread {
-                        if (!Ui.alive(activity)) return@runOnUiThread
-                        dlg.dismiss()
-                        if (okCount > 0 && app.serverManager.getState(cfg.id).status == ServerStatus.ONLINE) {
-                            app.serverManager.runCommand(cfg.id, "reload") {}
-                            Toast.makeText(activity, "$okCount/${chosen.size} instalados y /reload enviado", Toast.LENGTH_LONG).show()
-                        } else {
-                            Toast.makeText(activity, "$okCount/${chosen.size} instalados en world/datapacks/", Toast.LENGTH_LONG).show()
-                        }
-                        activity.refreshCurrentView()
-                    }
-                }.start()
-            }.show()
+    private fun filesTitle(text: String): View = TextView(activity).apply {
+        this.text = text
+        setTextColor(activity.getColor(R.color.text_secondary))
+        textSize = 13f
+        setPadding(Ui.dp(activity, 16), Ui.dp(activity, 16), Ui.dp(activity, 16), Ui.dp(activity, 6))
+    }
+
+    private fun padded(v: View): View = v.apply {
+        setPadding(paddingLeft + Ui.dp(activity, 16), paddingTop, paddingRight + Ui.dp(activity, 16), paddingBottom)
     }
 
     // -------------------------------------------------------------------------
@@ -1895,7 +2094,7 @@ class ServerSettingsPanels(
                     }
                 })
                 addView(TextView(activity).apply {
-                    text = "Un .zip servido desde el móvil funciona directo en tu Wi-Fi (${tel.localIp}:${app.webPanel.currentPort()}). Si entran amigos por el túnel externo, usa una URL pública HTTPS."
+                    text = "Un .zip servido desde el móvil funciona directo en tu Wi-Fi (${tel.localIp}:${app.webPanel.currentPort()}). Para amigos de fuera de casa, usa una URL pública HTTPS: no abras este puerto en el router, que es también el del panel web."
                     setTextColor(activity.getColor(R.color.text_secondary))
                     textSize = 12f
                 })
@@ -1941,7 +2140,7 @@ class ServerSettingsPanels(
             trailingText = if (isOwner) "OK" else "ADB",
             showChevron = !isOwner
         ) {
-            if (!isOwner) Ui.copyToClipboard(activity, "ADB", app.kioskManager.adbProvisionCommand())
+            if (!isOwner) Ui.confirmDeviceOwner(activity) { Ui.copyToClipboard(activity, "ADB", app.kioskManager.adbProvisionCommand()) }
         })
         list.addView(Ui.divider(activity))
 
@@ -2098,5 +2297,9 @@ class ServerSettingsPanels(
         list.addView(Ui.divider(activity))
 
         return wrapScroll(list)
+    }
+
+    private companion object {
+        const val IP_RETRY_MS = 20_000L
     }
 }
